@@ -706,7 +706,7 @@ td{{border:1px solid #555;padding:6px 10px;}}
 """.format(company=company, body=body)
 
     def on_print_preview(self):
-        printing.preview_html(self, self.build_print_html(), "生产记录打印预览")
+        printing.preview_html(self, self.build_print_html(), "生产记录打印")
 
     def on_export(self):
         path = dialogs.choose_save_path(self, "生产明细_%s.xlsm" % QDate.currentDate().toString("yyyyMMdd"))
@@ -723,4 +723,4 @@ td{{border:1px solid #555;padding:6px 10px;}}
         return self.api.download("/api/export/production", save_path=path)
 
     def toolbar_buttons(self):
-        return [("打印预览", self.on_print_preview), ("导出生产明细", self.on_export)]
+        return [("打印", self.on_print_preview), ("导出生产明细", self.on_export)]
