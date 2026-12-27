@@ -9,7 +9,11 @@ from auth import get_current_user, require_roles
 from common import _require_reason
 from schemas import ScrapRequestIn, VoidIn
 from services.stock_tx import (_scrap_production_tx, _void_order_tx,
-                               _void_production_tx)
+                               _void_production_tx, freeze_finished_lot,
+                               get_active_order_for_lot,
+                               get_pending_scrap_request, get_production_lot,
+                               get_production_record,
+                               unfreeze_finished_lot)
 
 router = APIRouter()
 
@@ -186,45 +190,29 @@ def create_scrap_request(payload: ScrapRequestIn, user: Dict[str, Any] = Depends
     reason = _require_reason(payload.reason, "报废申请")
     now = database.now_str()
     with database.tx() as conn:
-        duplicate = conn.execute(
-            """SELECT id FROM scrap_requests
-               WHERE request_type=? AND target_id=? AND status='待审批' LIMIT 1""",
-            (request_type, payload.target_id),
-        ).fetchone()
+        duplicate = get_pending_scrap_request(conn, request_type, payload.target_id)
         if duplicate is not None:
             raise HTTPException(status_code=400, detail="该记录已有待审批的报废申请，请等待管理员处理")
         frozen_qty = 0.0
         if request_type == "production":
-            rec = conn.execute(
-                "SELECT * FROM production_records WHERE id=?", (payload.target_id,)
-            ).fetchone()
+            rec = get_production_record(conn, payload.target_id)
             if rec is None:
                 raise HTTPException(status_code=404, detail="生产记录不存在")
             if (rec["business_status"] or "正常").strip() != "正常":
                 raise HTTPException(status_code=400, detail="该生产记录%s，不能申请处理" % rec["business_status"])
-            lot = conn.execute(
-                "SELECT * FROM finished_lots WHERE production_id=? ORDER BY id LIMIT 1",
-                (payload.target_id,),
-            ).fetchone()
+            lot = get_production_lot(conn, payload.target_id)
             if lot is None:
                 raise HTTPException(status_code=400, detail="生产记录未关联成品批次，无法申请处理")
             if (lot["lot_status"] or "正常").strip() != "正常":
                 raise HTTPException(status_code=400, detail="成品批次%s，不能申请处理" % lot["lot_status"])
-            order = conn.execute(
-                """SELECT o.order_no FROM order_items oi JOIN orders o ON o.id=oi.order_id
-                   WHERE oi.finished_lot_id=? AND COALESCE(o.voided, 0)=0 ORDER BY oi.id LIMIT 1""",
-                (lot["id"],),
-            ).fetchone()
+            order = get_active_order_for_lot(conn, lot["id"])
             if order is not None:
                 raise HTTPException(
                     status_code=400,
                     detail="成品批次已用于有效出库单（%s），已出库不能申请处理；如为录入错误请先作废出库单"
                     % order["order_no"],
                 )
-            frozen_qty = round(float(lot["qty_remaining"] or 0), 3)
-            if frozen_qty <= 0.0005:
-                raise HTTPException(status_code=400, detail="成品批次已无可冻结库存")
-            conn.execute("UPDATE finished_lots SET qty_remaining=0 WHERE id=?", (lot["id"],))
+            frozen_qty = freeze_finished_lot(conn, lot)
             target_no = rec["batch_no"] or ""
             target_summary = "%s · 冻结成品 %.2f 吨" % (
                 rec["product_name"] or "", frozen_qty
@@ -286,22 +274,13 @@ def approve_scrap_request(request_id: int, user: Dict[str, Any] = Depends(get_cu
         auto_voided_reports = []
         if req["request_type"] == "production":
             action = (req["action"] if "action" in req.keys() else "scrap") or "scrap"
-            rec = conn.execute(
-                "SELECT * FROM production_records WHERE id=?", (req["target_id"],)
-            ).fetchone()
+            rec = get_production_record(conn, req["target_id"])
             if rec is None:
                 raise HTTPException(status_code=404, detail="生产记录不存在")
-            lot = conn.execute(
-                "SELECT * FROM finished_lots WHERE production_id=? ORDER BY id LIMIT 1",
-                (req["target_id"],),
-            ).fetchone()
+            lot = get_production_lot(conn, req["target_id"])
             if lot is None:
                 raise HTTPException(status_code=400, detail="生产记录未关联成品批次，无法执行")
-            order = conn.execute(
-                """SELECT o.order_no FROM order_items oi JOIN orders o ON o.id=oi.order_id
-                   WHERE oi.finished_lot_id=? AND COALESCE(o.voided, 0)=0 ORDER BY oi.id LIMIT 1""",
-                (lot["id"],),
-            ).fetchone()
+            order = get_active_order_for_lot(conn, lot["id"])
             if order is not None:
                 raise HTTPException(
                     status_code=400,
@@ -363,22 +342,10 @@ def reject_scrap_request(
         if req["request_type"] == "production":
             frozen_qty = float(req["frozen_qty"] or 0) if "frozen_qty" in req.keys() else 0.0
             if frozen_qty > 0.0005:
-                lot = conn.execute(
-                    "SELECT * FROM finished_lots WHERE production_id=? ORDER BY id LIMIT 1",
-                    (req["target_id"],),
-                ).fetchone()
+                lot = get_production_lot(conn, req["target_id"])
                 if lot is None:
                     raise HTTPException(status_code=400, detail="生产记录未关联成品批次，无法解冻")
-                if (lot["lot_status"] or "正常").strip() != "正常":
-                    raise HTTPException(status_code=400, detail="成品批次%s，无法解冻" % lot["lot_status"])
-                new_rem = round(float(lot["qty_remaining"] or 0) + frozen_qty, 3)
-                if new_rem > float(lot["qty_in"] or 0) + 0.001:
-                    raise HTTPException(status_code=400, detail="成品批次库存异常，无法解冻")
-                conn.execute(
-                    "UPDATE finished_lots SET qty_remaining=? WHERE id=?",
-                    (new_rem, lot["id"]),
-                )
-                restored_qty = frozen_qty
+                restored_qty = unfreeze_finished_lot(conn, lot, frozen_qty)
         now = database.now_str()
         reviewer = user.get("display_name") or user.get("username") or ""
         conn.execute(

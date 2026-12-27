@@ -10,7 +10,8 @@ from common import (_require_reason, get_settings_dict,
                     parse_business_date_or_400)
 from schemas import ProductionIn, VoidIn
 from services.queries import fetch_production_rows
-from services.stock_tx import _scrap_production_tx, _void_production_tx
+from services.stock_tx import (_scrap_production_tx, _void_production_tx,
+                               ensure_no_pending_production_request)
 
 router = APIRouter()
 
@@ -330,13 +331,7 @@ def void_production(
     require_roles(user, ["管理员"])
     reason = _require_reason(payload.reason if payload else "", "作废")
     with database.tx() as conn:
-        pending = conn.execute(
-            """SELECT id FROM scrap_requests
-               WHERE request_type='production' AND target_id=? AND status='待审批' LIMIT 1""",
-            (production_id,),
-        ).fetchone()
-        if pending is not None:
-            raise HTTPException(status_code=400, detail="该生产记录有待审批申请，请先在管理申请中审批")
+        ensure_no_pending_production_request(conn, production_id)
         result = _void_production_tx(conn, production_id, reason, user)
     return result
 
@@ -350,13 +345,7 @@ def scrap_production(
     require_roles(user, ["管理员"])
     reason = _require_reason(payload.reason if payload else "", "报废")
     with database.tx() as conn:
-        pending = conn.execute(
-            """SELECT id FROM scrap_requests
-               WHERE request_type='production' AND target_id=? AND status='待审批' LIMIT 1""",
-            (production_id,),
-        ).fetchone()
-        if pending is not None:
-            raise HTTPException(status_code=400, detail="该生产记录有待审批申请，请先在管理申请中审批")
+        ensure_no_pending_production_request(conn, production_id)
         result = _scrap_production_tx(conn, production_id, reason, user)
     return result
 

@@ -11,7 +11,7 @@ from common import (_require_reason, get_settings_dict,
                     parse_business_date_or_400)
 from schemas import OrderIn, VoidIn
 from services.queries import fetch_order_detail
-from services.stock_tx import _void_order_tx
+from services.stock_tx import _void_order_tx, get_pending_production_scrap_for_lot
 
 router = APIRouter()
 
@@ -58,13 +58,7 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
             lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (it.finished_lot_id,)).fetchone()
             if lot is None:
                 raise HTTPException(status_code=400, detail="第 %d 行成品批次不存在" % idx)
-            pending = conn.execute(
-                """SELECT sr.id FROM scrap_requests sr
-                   JOIN finished_lots fl ON fl.production_id=sr.target_id
-                   WHERE sr.request_type='production' AND sr.status='待审批' AND fl.id=?
-                   LIMIT 1""",
-                (lot["id"],),
-            ).fetchone()
+            pending = get_pending_production_scrap_for_lot(conn, lot["id"])
             if pending is not None:
                 raise HTTPException(
                     status_code=400,
