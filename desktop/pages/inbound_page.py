@@ -124,6 +124,7 @@ class InboundPage(BasePage):
         self.inbound_date = QDateEdit()
         self.inbound_date.setCalendarPopup(True)
         self.inbound_date.setDisplayFormat("yyyy-MM-dd")
+        self.inbound_date.setMaximumDate(QDate.currentDate())
         self.inbound_date.setDate(QDate.currentDate())
 
         self.variety_combo = QComboBox()
@@ -961,8 +962,10 @@ class InboundPage(BasePage):
             return "毛重必须大于 0"
         if round(payload["gross_weight"] - payload["tare_weight"], 3) <= 0:
             return "净重必须大于 0，请检查毛重和皮重"
-        if payload["unit_price"] < 0:
-            return "单价不能为负数"
+        if payload["inbound_date"] > QDate.currentDate().toString("yyyy-MM-dd"):
+            return "入库日期不能为未来日期"
+        if payload["unit_price"] <= 0:
+            return "入库单价必须大于 0"
         return None
 
     def submit(self, confirm_duplicate=False, confirm_over_40=False):
