@@ -245,6 +245,13 @@ def copy_project(dest):
             os.path.join(ROOT, name), os.path.join(dest, name),
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
+    for name in ["api", "services"]:
+        src = os.path.join(ROOT, name)
+        if os.path.isdir(src):
+            shutil.copytree(
+                src, os.path.join(dest, name),
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
     for name in ["data", "backups", "out"]:
         os.makedirs(os.path.join(dest, name), exist_ok=True)
 

@@ -39,7 +39,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
 PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
-DIRS = ["static", "desktop", "templates"]
+DIRS = ["static", "desktop", "templates", "api", "services"]
 
 _passed = [0]
 _failures = []

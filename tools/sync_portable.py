@@ -21,7 +21,7 @@ FILES = [
     "AGENTS.md",
     "CLAUDE.md",
 ]
-DIRS = ["static", "desktop", "templates", "docs"]
+DIRS = ["static", "desktop", "templates", "docs", "api", "services"]
 EXCLUDE_DIRS = {"__pycache__"}
 EXCLUDE_EXTS = {".pyc", ".pyo"}
 
