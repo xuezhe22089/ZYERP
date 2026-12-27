@@ -136,6 +136,14 @@ def parse_date_or_400(value, field_name):
     return text
 
 
+def parse_business_date_or_400(value, field_name):
+    """业务单据日期（入库/生产/出库）：格式合法且不允许填未来日期。"""
+    text = parse_date_or_400(value, field_name)
+    if text > database.today_str():
+        raise HTTPException(status_code=400, detail="%s不能为未来日期" % field_name)
+    return text
+
+
 def get_settings_dict(conn):
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     return {r["key"]: r["value"] for r in rows}
@@ -295,7 +303,7 @@ class RawInboundIn(BaseModel):
     address: str = ""
     gross_weight: float = Field(gt=0)
     tare_weight: float = Field(ge=0)
-    unit_price: float = Field(ge=0)
+    unit_price: float
     manager: str = ""
     handler: str = ""
     buyer: str = ""
@@ -355,8 +363,8 @@ class ProductionIn(BaseModel):
 
 class OrderItemIn(BaseModel):
     finished_lot_id: int
-    bags: float = Field(gt=0)
-    unit_price: float = Field(ge=0)
+    bags: float
+    unit_price: float
     remark: str = ""
 
 
@@ -799,7 +807,9 @@ def list_raw_inbound(
 @app.post("/api/raw/inbound")
 def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员"])
-    inbound_date = parse_date_or_400(payload.inbound_date, "入库日期")
+    inbound_date = parse_business_date_or_400(payload.inbound_date, "入库日期")
+    if payload.unit_price <= 0:
+        raise HTTPException(status_code=400, detail="入库单价必须大于 0")
     farmer_name = payload.farmer_name.strip()
     if not farmer_name:
         raise HTTPException(status_code=400, detail="请填写农户姓名")
@@ -1021,7 +1031,7 @@ def list_production(user: Dict[str, Any] = Depends(get_current_user)):
 @app.post("/api/production")
 def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员", "生产员"])
-    production_date = parse_date_or_400(payload.production_date, "生产日期")
+    production_date = parse_business_date_or_400(payload.production_date, "生产日期")
     if not payload.usages:
         raise HTTPException(status_code=400, detail="请至少填写一组原粮领用")
     if len(payload.usages) > 2:
@@ -1275,7 +1285,7 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
         raise HTTPException(status_code=400, detail="请至少添加一行产品")
     if len(payload.items) > 8:
         raise HTTPException(status_code=400, detail="出库单最多 8 行产品")
-    order_date = parse_date_or_400(payload.order_date, "出库日期")
+    order_date = parse_business_date_or_400(payload.order_date, "出库日期")
 
     with database.tx() as conn:
         norm_items = []
@@ -1286,10 +1296,16 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
                 raise HTTPException(status_code=400, detail="第 %d 行成品批次不存在" % idx)
             report = inspection_api.assert_lot_shippable(conn, lot)
             spec_jin = round(float(lot["spec_kg"]) * 2, 2)
+            if float(it.bags) <= 0:
+                raise HTTPException(status_code=400, detail="第 %d 行袋数必须为正整数" % idx)
             bags = round(float(it.bags), 2)
             weight_tons = round(spec_jin * bags / 2000.0, 3)
             if weight_tons <= 0:
                 raise HTTPException(status_code=400, detail="第 %d 行重量必须大于 0" % idx)
+            if not float(it.bags).is_integer():
+                raise HTTPException(status_code=400, detail="第 %d 行袋数必须为正整数，不能填小数" % idx)
+            if float(it.unit_price) <= 0:
+                raise HTTPException(status_code=400, detail="第 %d 行单价必须大于 0" % idx)
             amount = round(spec_jin * bags * float(it.unit_price), 2)
             norm_items.append(
                 {
