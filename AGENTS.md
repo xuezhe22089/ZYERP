@@ -1,0 +1,36 @@
+# ZYERP 项目协作约定
+## 修改前先输出三行
+1. 改哪里：要改的文件与函数或页面。
+2. 影响哪些文件：可能连带修改的接口、页面、测试、文档。
+3. 跑什么测试：计划执行的测试命令。
+先看本文件和文档目录，再按章节读取；不要每次全量读取 `README.md` 与 `docs\开发契约.md`。改代码优先用 SpannerCG 索引查调用关系，改完执行 `spannercg sync`。
+## 目录职责
+- 源码目录：`D:\ALL_project\ZYERP`，所有源码、网页、桌面端、测试、模板和文档都在这里修改并提交 Git。
+- 便携版目录：`D:\ALL_project\ZYERP\dist\ZYERP绿色便携版`，是同步产物和运行目录，内含实际数据库与启动脚本，不当源码目录改。
+- Git 只管理源码目录，`dist` 不进入源码版本管理；测试通过后再同步源码到便携版并重启，且不要覆盖 `data\zyerp.db`。
+## 常见改动位置
+- 后端接口、库存、生产、出库、报废申请审批：`main.py`
+- 数据库表结构、迁移、备份、清空：`database.py`
+- 出厂检验报告、报告作废、批次校验：`inspection_api.py`
+- Excel 导出与打印 HTML：`excel_export.py`
+- 桌面端导航与角色权限：`desktop\main_window.py`
+- 桌面端业务页面：`desktop\pages\*.py`；通用弹窗表格：`desktop\widgets\`
+- 网页端：`static\*.html`、`static\js\common.js`
+- 测试：`tests\test_*.py`；导出模板：`templates\`
+- 文档：`README.md`、`docs\开发契约.md`、`ZYERP功能缺口清单.md`、便携版 `使用说明.txt`
+## 兼容性要求
+- 必须兼容 Python 3.8，不使用 3.9 及以上语法或标准库特性。
+- 必须兼容 Windows 7、Office 2016；导出使用无宏 xlsm 或模板指定格式。
+- 桌面端保持 PyQt5 原生界面，不擅自引入重型新依赖。
+## 文档按章节读
+- 功能、启动、角色、打印导出、测试：先看 `README.md` 的二级目录，只读对应章节。
+- 接口字段、权限、事务约定、桌面端约定：按章读 `docs\开发契约.md`，重点看 3.1、3.2、3.3、4、5。
+- 变更范围和待办：看 `ZYERP功能缺口清单.md` 对应条目。
+## 常用测试命令
+```powershell
+cd D:\ALL_project\ZYERP
+.\.venv38\Scripts\python.exe tests\test_split_calculator.py
+.\.venv38\Scripts\python.exe tests\test_split_acceptance.py
+$env:QT_QPA_PLATFORM='offscreen'; .\.venv38\Scripts\python.exe tests\test_desktop_smoke.py
+```
+`tests\test_e2e.py` 会清空业务数据，只能在隔离临时副本服务上运行，禁止直接指向正式库。
