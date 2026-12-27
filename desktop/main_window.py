@@ -275,7 +275,7 @@ class MainWindow(QMainWindow):
             return btn
 
         self.save_button = _ghost("保存", self.on_save, "Ctrl+S")
-        self.print_button = _ghost("打印预览", self.on_print_preview, "Ctrl+P")
+        self.print_button = _ghost("打印", self.on_print_preview, "Ctrl+P")
         self.export_button = _ghost("导出", self.on_export, "Ctrl+E")
         self.refresh_button = _ghost("刷新", self.on_refresh, "F5")
         toolbar_layout.addWidget(self.save_button)
@@ -572,7 +572,7 @@ class MainWindow(QMainWindow):
         is_dashboard = (self.current_key == "dashboard")
         page_labels = set(label for label, _cb in buttons)
         show_save = self._page_supports(page, "on_save") and "保存" not in page_labels
-        show_print = self._page_supports(page, "on_print_preview") and "打印预览" not in page_labels
+        show_print = self._page_supports(page, "on_print_preview") and "打印" not in page_labels
         show_export = self._page_supports(page, "on_export") and "导出" not in page_labels
         show_refresh = (not self._is_placeholder(page)) and not is_dashboard
         self.save_button.setVisible(show_save)
@@ -609,7 +609,7 @@ class MainWindow(QMainWindow):
         self._page_call("on_save", "保存")
 
     def on_print_preview(self):
-        self._page_call("on_print_preview", "打印预览")
+        self._page_call("on_print_preview", "打印")
 
     def on_export(self):
         self._page_call("on_export", "导出")
