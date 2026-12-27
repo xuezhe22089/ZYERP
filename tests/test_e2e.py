@@ -726,6 +726,15 @@ def main():
     }
     check(all(lo <= float(cell_values.get(ref, "nan")) <= hi for ref, (lo, hi) in raw_ranges.items()),
           "稻谷检验报告序号 2 至 8 检验结果均在技术要求范围内")
+    with zipfile.ZipFile(io.BytesIO(content)) as raw_zf:
+        raw_wb_xml = raw_zf.read("xl/workbook.xml").decode("utf-8")
+    check(
+        "$A$1:$F$18" in raw_wb_xml
+        and 'fitToWidth="1"' in raw_sheet_xml
+        and 'fitToHeight="1"' in raw_sheet_xml
+        and 'fitToPage="1"' in raw_sheet_xml,
+        "稻谷检验报告打印区域到第 18 行并缩放为单页，避免导出空白页",
+    )
     status, _, content_again = admin.request(
         "GET", "/api/export/raw-grain-inspection?ids=%d" % inbound_ticket_id, raw=True)
     values_again = xlsx_cell_values(content_again)

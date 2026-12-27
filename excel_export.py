@@ -1489,6 +1489,14 @@ def _fill_raw_grain_inspection_sheet(ws, report):
         ws.cell(row=row, column=6, value="符合")
     ws["A17"] = report.get("conclusion") or RAW_INSPECTION_CONCLUSION
 
+    # 模板第 19 至 20 行为空白样式行，若不限定打印区域会单独溢出成一张空白页。
+    ws.print_area = "A1:F18"
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
 
 def build_raw_grain_inspections_xlsx(reports):
     """按模板生成稻谷检验报告，一条入库明细一个工作表。"""
