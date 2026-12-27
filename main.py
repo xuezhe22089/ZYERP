@@ -1159,7 +1159,15 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
         )
         database.log_action(conn, user, "原粮检斤入库", "%s %s %.3f吨" % (ticket_no, variety["name"], net_weight))
 
-    return {"ok": True, "ticket_no": ticket_no, "raw_lot_id": raw_lot_id, "duplicate_tare": duplicate_tare}
+    return {
+        "ok": True,
+        "ticket_id": ticket_id,
+        "ticket_no": ticket_no,
+        "net_weight": net_weight,
+        "amount": amount,
+        "raw_lot_id": raw_lot_id,
+        "duplicate_tare": duplicate_tare,
+    }
 
 
 @app.get("/api/raw/lots")
@@ -2155,6 +2163,27 @@ def print_order(order_id: int, user: Dict[str, Any] = Depends(get_current_user))
     finally:
         conn.close()
     return HTMLResponse(excel_export.render_print_order(order, company))
+
+
+@app.get("/print/inbound/{ticket_id}", response_class=HTMLResponse)
+def print_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
+        row = conn.execute(
+            """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no
+               FROM weigh_tickets w
+               JOIN raw_varieties v ON v.id = w.variety_id
+               LEFT JOIN raw_lots l ON l.id = w.raw_lot_id
+               WHERE w.id = ?""",
+            (ticket_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="检斤单不存在")
+        ticket = dict(row)
+        company = get_settings_dict(conn).get("company_name", "五常市志盈米业有限公司")
+    finally:
+        conn.close()
+    return HTMLResponse(excel_export.render_print_ticket(ticket, company, for_web=True))
 
 
 # ----------------------------- 管理功能 -----------------------------
