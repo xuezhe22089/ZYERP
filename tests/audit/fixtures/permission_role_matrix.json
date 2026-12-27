@@ -1,0 +1,1523 @@
+{
+  "bypass": [
+    {
+      "expect": 403,
+      "id": "prod_users_query",
+      "method": "GET",
+      "path": "/api/users?limit=1",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "prod_users_trailing_slash",
+      "method": "GET",
+      "path": "/api/users/",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_users_query",
+      "method": "GET",
+      "path": "/api/users?limit=1",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "prod_admin_backup",
+      "method": "POST",
+      "path": "/api/admin/backup",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_admin_settings",
+      "method": "POST",
+      "path": "/api/admin/settings",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "prod_void_production",
+      "method": "POST",
+      "path": "/api/production/999999/void",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_void_order",
+      "method": "POST",
+      "path": "/api/orders/999999/void",
+      "role": "out"
+    },
+    {
+      "expect": 405,
+      "id": "prod_delete_production",
+      "method": "DELETE",
+      "path": "/api/production",
+      "role": "prod"
+    },
+    {
+      "expect": 405,
+      "id": "out_delete_orders",
+      "method": "DELETE",
+      "path": "/api/orders",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "prod_orders_create",
+      "method": "POST",
+      "path": "/api/orders",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_raw_inbound_create",
+      "method": "POST",
+      "path": "/api/raw/inbound",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "prod_raw_inbound_create",
+      "method": "POST",
+      "path": "/api/raw/inbound",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "prod_scrap_wrong_type",
+      "method": "POST",
+      "path": "/api/scrap-requests",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_scrap_wrong_type",
+      "method": "POST",
+      "path": "/api/scrap-requests",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "admin_scrap_wrong_type",
+      "method": "POST",
+      "path": "/api/scrap-requests",
+      "role": "admin"
+    },
+    {
+      "expect": 403,
+      "id": "prod_export_sales",
+      "method": "GET",
+      "path": "/api/export/sales",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_export_production",
+      "method": "GET",
+      "path": "/api/export/production",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "out_settings_put",
+      "method": "PUT",
+      "path": "/api/settings",
+      "role": "out"
+    },
+    {
+      "expect": 403,
+      "id": "prod_settings_put",
+      "method": "PUT",
+      "path": "/api/settings",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "prod_dashboard",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "role": "prod"
+    },
+    {
+      "expect": 403,
+      "id": "out_logs",
+      "method": "GET",
+      "path": "/api/logs",
+      "role": "out"
+    }
+  ],
+  "cases": [
+    {
+      "domain": "用户管理",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "users.list",
+      "method": "GET",
+      "path": "/api/users"
+    },
+    {
+      "domain": "用户管理",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "users.create",
+      "method": "POST",
+      "path": "/api/users"
+    },
+    {
+      "domain": "用户管理",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "users.update",
+      "method": "PUT",
+      "path": "/api/users/{prod_user_id}"
+    },
+    {
+      "domain": "系统设置",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 200
+      },
+      "id": "settings.get",
+      "method": "GET",
+      "path": "/api/settings"
+    },
+    {
+      "domain": "系统设置",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "settings.put",
+      "method": "PUT",
+      "path": "/api/settings"
+    },
+    {
+      "domain": "系统设置",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "settings.admin_post",
+      "method": "POST",
+      "path": "/api/admin/settings"
+    },
+    {
+      "domain": "备份恢复",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "backups.list",
+      "method": "GET",
+      "path": "/api/admin/backups"
+    },
+    {
+      "domain": "备份恢复",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "backups.create",
+      "method": "POST",
+      "path": "/api/admin/backup"
+    },
+    {
+      "domain": "备份恢复",
+      "expect": {
+        "admin": 404,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "backups.restore",
+      "method": "POST",
+      "path": "/api/admin/restore"
+    },
+    {
+      "domain": "清空业务数据",
+      "expect": {
+        "admin": 400,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "clear_data.confirm_false",
+      "method": "POST",
+      "path": "/api/admin/clear-data"
+    },
+    {
+      "domain": "日志",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "logs.list",
+      "method": "GET",
+      "path": "/api/logs"
+    },
+    {
+      "domain": "系统设置",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "report_margins.get",
+      "method": "GET",
+      "path": "/api/report-margins"
+    },
+    {
+      "domain": "看板",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "dashboard.get",
+      "method": "GET",
+      "path": "/api/dashboard"
+    },
+    {
+      "domain": "库存",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "stock_ledger.list",
+      "method": "GET",
+      "path": "/api/stock-ledger"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.inbound.list",
+      "method": "GET",
+      "path": "/api/raw/inbound"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.inbound.create",
+      "method": "POST",
+      "path": "/api/raw/inbound"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.inbound.void",
+      "method": "POST",
+      "path": "/api/raw/inbound/{matrix_ticket_id}/void"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.inbound.used_tares",
+      "method": "GET",
+      "path": "/api/raw/inbound/used-tares"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "raw.lots.list",
+      "method": "GET",
+      "path": "/api/raw/lots"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.scraps.create",
+      "method": "POST",
+      "path": "/api/raw/scraps"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.scraps.revert",
+      "method": "POST",
+      "path": "/api/raw/scraps/{scrap_id}/revert"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw.scraps.list",
+      "method": "GET",
+      "path": "/api/raw/scraps"
+    },
+    {
+      "domain": "原粮",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "raw_grain_inspections.list",
+      "method": "GET",
+      "path": "/api/raw-grain-inspections"
+    },
+    {
+      "domain": "基础资料",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "raw.varieties.list",
+      "method": "GET",
+      "path": "/api/raw-varieties"
+    },
+    {
+      "domain": "基础资料",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "standards.list",
+      "method": "GET",
+      "path": "/api/standards"
+    },
+    {
+      "domain": "基础资料",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "products.list",
+      "method": "GET",
+      "path": "/api/products"
+    },
+    {
+      "domain": "生产",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "production.list",
+      "method": "GET",
+      "path": "/api/production"
+    },
+    {
+      "domain": "生产",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "production.create",
+      "method": "POST",
+      "path": "/api/production"
+    },
+    {
+      "domain": "生产",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "production.void",
+      "method": "POST",
+      "path": "/api/production/{matrix_prod_admin_id}/void"
+    },
+    {
+      "domain": "生产",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "production.scrap",
+      "method": "POST",
+      "path": "/api/production/{matrix_prod_prod_id}/scrap"
+    },
+    {
+      "domain": "生产",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 200
+      },
+      "id": "finished_lots.list",
+      "method": "GET",
+      "path": "/api/finished-lots"
+    },
+    {
+      "domain": "出库",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "order.list",
+      "method": "GET",
+      "path": "/api/orders"
+    },
+    {
+      "domain": "出库",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "order.create",
+      "method": "POST",
+      "path": "/api/orders"
+    },
+    {
+      "domain": "出库",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "order.get",
+      "method": "GET",
+      "path": "/api/orders/{orderA_id}"
+    },
+    {
+      "domain": "出库",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "order.export",
+      "method": "GET",
+      "path": "/api/orders/{orderA_id}/export"
+    },
+    {
+      "domain": "出库",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "order.void",
+      "method": "POST",
+      "path": "/api/orders/{orderB_id}/void"
+    },
+    {
+      "domain": "销售",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "sales.list",
+      "method": "GET",
+      "path": "/api/sales"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "scrap_request.list",
+      "method": "GET",
+      "path": "/api/scrap-requests"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 200
+      },
+      "id": "scrap_request.mine",
+      "method": "GET",
+      "path": "/api/scrap-requests/mine"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 403,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "scrap_request.create_production_reject",
+      "method": "POST",
+      "path": "/api/scrap-requests"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "scrap_request.get",
+      "method": "GET",
+      "path": "/api/scrap-requests/{scrap_req_reject_id}"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "scrap_request.reject",
+      "method": "POST",
+      "path": "/api/scrap-requests/{scrap_req_reject_id}/reject"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 403,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "scrap_request.create_production_approve",
+      "method": "POST",
+      "path": "/api/scrap-requests"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "scrap_request.approve",
+      "method": "POST",
+      "path": "/api/scrap-requests/{scrap_req_approve_id}/approve"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 403,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "scrap_request.create_order",
+      "method": "POST",
+      "path": "/api/scrap-requests"
+    },
+    {
+      "domain": "报废申请",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "scrap_request.reject_order",
+      "method": "POST",
+      "path": "/api/scrap-requests/{scrap_req_order_id}/reject"
+    },
+    {
+      "domain": "追溯",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "trace.search",
+      "method": "GET",
+      "path": "/api/trace"
+    },
+    {
+      "domain": "检验报告",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "inspection.list",
+      "method": "GET",
+      "path": "/api/inspection-reports"
+    },
+    {
+      "domain": "检验报告",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "inspection.get",
+      "method": "GET",
+      "path": "/api/inspection-reports/{report1_id}"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 200
+      },
+      "id": "export.production",
+      "method": "GET",
+      "path": "/api/export/production"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 200,
+        "prod": 403
+      },
+      "id": "export.combined",
+      "method": "POST",
+      "path": "/api/export/combined"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.sales",
+      "method": "GET",
+      "path": "/api/export/sales"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.workbook",
+      "method": "GET",
+      "path": "/api/export/workbook"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.full_data",
+      "method": "GET",
+      "path": "/api/export/full-data"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.inbound",
+      "method": "GET",
+      "path": "/api/export/inbound"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.inspection",
+      "method": "GET",
+      "path": "/api/export/inspection"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.inspection_reports",
+      "method": "GET",
+      "path": "/api/export/inspection-reports"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.retention_ledger",
+      "method": "GET",
+      "path": "/api/export/retention-ledger"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.raw_ledger",
+      "method": "GET",
+      "path": "/api/export/raw-ledger"
+    },
+    {
+      "domain": "导出",
+      "expect": {
+        "admin": 200,
+        "anonymous": 401,
+        "out": 403,
+        "prod": 403
+      },
+      "id": "export.regulatory",
+      "method": "GET",
+      "path": "/api/export/regulatory"
+    }
+  ],
+  "mobile": [
+    {
+      "expect_location": "/login",
+      "expect_status": 307,
+      "id": "anon_root",
+      "method": "GET",
+      "path": "/",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "/login",
+      "expect_status": 307,
+      "id": "anon_entry",
+      "method": "GET",
+      "path": "/entry",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "/login",
+      "expect_status": 307,
+      "id": "anon_dashboard",
+      "method": "GET",
+      "path": "/dashboard",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "anon_login_page",
+      "method": "GET",
+      "path": "/login",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "anon_account_page",
+      "method": "GET",
+      "path": "/account",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "/login",
+      "expect_status": 307,
+      "id": "anon_print",
+      "method": "GET",
+      "path": "/print/1",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "anon_api_health",
+      "method": "GET",
+      "path": "/api/health",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 401,
+      "id": "anon_api_me",
+      "method": "GET",
+      "path": "/api/me",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 401,
+      "id": "anon_api_settings",
+      "method": "GET",
+      "path": "/api/settings",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "anon_api_users",
+      "method": "GET",
+      "path": "/api/users",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "anon_api_dashboard",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 401,
+      "id": "anon_api_raw_lots",
+      "method": "GET",
+      "path": "/api/raw/lots",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 401,
+      "id": "anon_api_used_tares",
+      "method": "GET",
+      "path": "/api/raw/inbound/used-tares",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 401,
+      "id": "anon_api_finished_lots",
+      "method": "GET",
+      "path": "/api/finished-lots",
+      "role": "anonymous"
+    },
+    {
+      "expect_location": "/entry",
+      "expect_status": 307,
+      "id": "admin_root",
+      "method": "GET",
+      "path": "/",
+      "role": "admin"
+    },
+    {
+      "expect_location": "/inbound",
+      "expect_status": 307,
+      "id": "admin_entry",
+      "method": "GET",
+      "path": "/entry",
+      "role": "admin"
+    },
+    {
+      "expect_location": "/inbound",
+      "expect_status": 307,
+      "id": "admin_dashboard_page",
+      "method": "GET",
+      "path": "/dashboard",
+      "role": "admin"
+    },
+    {
+      "expect_location": "/inbound",
+      "expect_status": 307,
+      "id": "admin_admin_page",
+      "method": "GET",
+      "path": "/admin",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_inbound_page",
+      "method": "GET",
+      "path": "/inbound",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_production_page",
+      "method": "GET",
+      "path": "/production",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_account_page",
+      "method": "GET",
+      "path": "/account",
+      "role": "admin"
+    },
+    {
+      "expect_location": "/inbound",
+      "expect_status": 307,
+      "id": "admin_print",
+      "method": "GET",
+      "path": "/print/1",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_login_page",
+      "method": "GET",
+      "path": "/login",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_me",
+      "method": "GET",
+      "path": "/api/me",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_settings",
+      "method": "GET",
+      "path": "/api/settings",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_standards",
+      "method": "GET",
+      "path": "/api/standards",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_raw_varieties",
+      "method": "GET",
+      "path": "/api/raw-varieties",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_products",
+      "method": "GET",
+      "path": "/api/products",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_raw_lots",
+      "method": "GET",
+      "path": "/api/raw/lots",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_finished_lots",
+      "method": "GET",
+      "path": "/api/finished-lots",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_used_tares",
+      "method": "GET",
+      "path": "/api/raw/inbound/used-tares",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "admin_api_raw_inbound_create",
+      "method": "POST",
+      "path": "/api/raw/inbound",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_raw_inbound_list",
+      "method": "GET",
+      "path": "/api/raw/inbound",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_users",
+      "method": "GET",
+      "path": "/api/users",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_dashboard",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_export_sales",
+      "method": "GET",
+      "path": "/api/export/sales",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_logs",
+      "method": "GET",
+      "path": "/api/logs",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_orders",
+      "method": "GET",
+      "path": "/api/orders",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_production_list",
+      "method": "GET",
+      "path": "/api/production",
+      "role": "admin"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "admin_api_scrap_requests",
+      "method": "GET",
+      "path": "/api/scrap-requests",
+      "role": "admin"
+    },
+    {
+      "expect_location": "/entry",
+      "expect_status": 307,
+      "id": "prod_root",
+      "method": "GET",
+      "path": "/",
+      "role": "prod"
+    },
+    {
+      "expect_location": "/production",
+      "expect_status": 307,
+      "id": "prod_entry",
+      "method": "GET",
+      "path": "/entry",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_production_page",
+      "method": "GET",
+      "path": "/production",
+      "role": "prod"
+    },
+    {
+      "expect_location": "/production",
+      "expect_status": 307,
+      "id": "prod_dashboard_page",
+      "method": "GET",
+      "path": "/dashboard",
+      "role": "prod"
+    },
+    {
+      "expect_location": "/production",
+      "expect_status": 307,
+      "id": "prod_inbound_page",
+      "method": "GET",
+      "path": "/inbound",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_account_page",
+      "method": "GET",
+      "path": "/account",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_me",
+      "method": "GET",
+      "path": "/api/me",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_settings",
+      "method": "GET",
+      "path": "/api/settings",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_raw_lots",
+      "method": "GET",
+      "path": "/api/raw/lots",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_products",
+      "method": "GET",
+      "path": "/api/products",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_finished_lots",
+      "method": "GET",
+      "path": "/api/finished-lots",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "prod_api_production_create",
+      "method": "POST",
+      "path": "/api/production",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_production_list",
+      "method": "GET",
+      "path": "/api/production",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_orders",
+      "method": "GET",
+      "path": "/api/orders",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_dashboard",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_export_production",
+      "method": "GET",
+      "path": "/api/export/production",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_scrap_requests_mine",
+      "method": "GET",
+      "path": "/api/scrap-requests/mine",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_users",
+      "method": "GET",
+      "path": "/api/users",
+      "role": "prod"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "prod_api_used_tares",
+      "method": "GET",
+      "path": "/api/raw/inbound/used-tares",
+      "role": "prod"
+    },
+    {
+      "expect_location": "/entry",
+      "expect_status": 307,
+      "id": "out_root",
+      "method": "GET",
+      "path": "/",
+      "role": "out"
+    },
+    {
+      "expect_location": "/outbound",
+      "expect_status": 307,
+      "id": "out_entry",
+      "method": "GET",
+      "path": "/entry",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_outbound_page",
+      "method": "GET",
+      "path": "/outbound",
+      "role": "out"
+    },
+    {
+      "expect_location": "/outbound",
+      "expect_status": 307,
+      "id": "out_dashboard_page",
+      "method": "GET",
+      "path": "/dashboard",
+      "role": "out"
+    },
+    {
+      "expect_location": "/outbound",
+      "expect_status": 307,
+      "id": "out_production_page",
+      "method": "GET",
+      "path": "/production",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_account_page",
+      "method": "GET",
+      "path": "/account",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_api_me",
+      "method": "GET",
+      "path": "/api/me",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_api_settings",
+      "method": "GET",
+      "path": "/api/settings",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_api_finished_lots",
+      "method": "GET",
+      "path": "/api/finished-lots",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 200,
+      "id": "out_api_order_create",
+      "method": "POST",
+      "path": "/api/orders",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_orders_list",
+      "method": "GET",
+      "path": "/api/orders",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_order_export",
+      "method": "GET",
+      "path": "/api/orders/{orderA_id}/export",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_raw_lots",
+      "method": "GET",
+      "path": "/api/raw/lots",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_sales",
+      "method": "GET",
+      "path": "/api/sales",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_users",
+      "method": "GET",
+      "path": "/api/users",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_dashboard",
+      "method": "GET",
+      "path": "/api/dashboard",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_used_tares",
+      "method": "GET",
+      "path": "/api/raw/inbound/used-tares",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_production",
+      "method": "GET",
+      "path": "/api/production",
+      "role": "out"
+    },
+    {
+      "expect_location": "",
+      "expect_status": 403,
+      "id": "out_api_export_combined",
+      "method": "POST",
+      "path": "/api/export/combined",
+      "role": "out"
+    }
+  ],
+  "roles": {
+    "admin": "admin",
+    "anonymous": "未登录",
+    "out": "out_audit",
+    "prod": "prod_audit"
+  },
+  "setup": {
+    "create_out_user": 200,
+    "create_prod_user": 200,
+    "create_product": 200,
+    "inbound_ticket1": 200,
+    "inbound_ticket2": 200,
+    "inbound_ticket3": 200,
+    "list_products_setup": 200,
+    "list_users_setup": 200,
+    "list_varieties_setup": 200,
+    "login_out": 200,
+    "login_prod": 200,
+    "order_a": 200,
+    "order_b": 200,
+    "production_admin_auto_report": 200,
+    "production_prod_1": 200,
+    "production_prod_2": 200
+  }
+}
