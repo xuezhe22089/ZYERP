@@ -27,7 +27,7 @@
       <button type="button" class="btn btn-sm" id="addLineBtn">+ 添加一行</button>
     </div>
     <div id="linesBox"></div>
-    <div class="calc-box" id="summaryBox">共 0 行　总袋数 0　总重量 0.000 吨　总金额 ¥0.00</div>
+    <div class="calc-box" id="summaryBox">共 0 行　总袋数 0　总重量 0.00 吨　总金额 ¥0.00</div>
     <div class="form-actions">
       <button type="button" class="btn btn-primary" id="saveOrderBtn">保存出库单</button>
       <button type="button" class="btn" id="clearOrderBtn">清空</button>
@@ -126,7 +126,7 @@
             '<div class="stock-warn" data-idx="' + idx + '"' + (stock ? '' : ' style="display:none;"') + '>' + (stock ? stock.text : '') + '</div></div>' +
           '<div class="field"><label>袋数</label><input type="number" class="line-bags' + (stock ? ' input-error' : '') + '" data-idx="' + idx + '" step="1" min="1" inputmode="numeric" value="' + ZY.esc(bags) + '" placeholder="正整数"></div>' +
           '<div class="field"><label>单价（元/斤）</label><input type="number" class="line-price" data-idx="' + idx + '" step="0.01" min="0" value="' + ZY.esc(price) + '" placeholder="0.00"></div>' +
-          '<div class="field"><label>重量（吨）</label><input type="text" class="line-weight" data-idx="' + idx + '" value="' + w.toFixed(3) + '" readonly></div>' +
+          '<div class="field"><label>重量（吨）</label><input type="text" class="line-weight" data-idx="' + idx + '" value="' + w.toFixed(2) + '" readonly></div>' +
           '<div class="field"><label>金额（元）</label><input type="text" class="line-amount" data-idx="' + idx + '" value="' + ZY.money(amt) + '" readonly></div>' +
           '<div class="field"><label>备注</label><input type="text" class="line-remark" data-idx="' + idx + '" value="' + ZY.esc(line.remark) + '" placeholder="选填"></div>' +
         '</div>' +
@@ -156,7 +156,7 @@
           totalAmount += c.amount;
         }
       });
-      document.getElementById('summaryBox').textContent = '共 ' + validLines + ' 行　总袋数 ' + totalBags + '　总重量 ' + totalWeight.toFixed(3) + ' 吨　总金额 ¥' + ZY.money(totalAmount);
+      document.getElementById('summaryBox').textContent = '共 ' + validLines + ' 行　总袋数 ' + totalBags + '　总重量 ' + totalWeight.toFixed(2) + ' 吨　总金额 ¥' + ZY.money(totalAmount);
     }
     function refreshLine(idx) {
       var box = document.querySelector('.outline-card[data-idx="' + idx + '"]');
@@ -192,7 +192,7 @@
       var c = lineCalc(line);
       var wEl = linesBox.querySelector('.line-weight[data-idx="' + idx + '"]');
       var aEl = linesBox.querySelector('.line-amount[data-idx="' + idx + '"]');
-      if (wEl) wEl.value = c.weight.toFixed(3);
+      if (wEl) wEl.value = c.weight.toFixed(2);
       if (aEl) aEl.value = ZY.money(c.amount);
       if (t.classList.contains('line-bags')) {
         var stock = stockInfo(line);

@@ -186,9 +186,12 @@ class TraceWidget(QWidget):
             )
             prod_item = QTreeWidgetItem([prod_text])
             for usage in prod.get("usages") or []:
-                usage_text = "领用 %s · %s · 投放 %s 吨 · 扣减原粮 %s 吨" % (
+                ratio = usage.get("ratio_percent")
+                ratio_text = (" · 比例 %.2f%%" % float(ratio)) if ratio is not None else ""
+                usage_text = "领用 %s · %s%s · 成品分摊 %s 吨 · 扣减原粮 %s 吨" % (
                     usage.get("raw_batch_no") or usage.get("raw_variety_name") or "",
                     usage.get("raw_variety_name") or "",
+                    ratio_text,
                     _num(usage.get("input_qty")),
                     _num(usage.get("raw_used_tons")),
                 )

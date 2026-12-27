@@ -47,6 +47,13 @@ def _fmt_money(value):
         return str(value if value is not None else "")
 
 
+def _fmt_weight(value):
+    try:
+        return "%.2f" % float(value)
+    except (TypeError, ValueError):
+        return str(value if value is not None else "")
+
+
 class OutboundPage(BasePage):
     """出库单录入、列表、销售记录与打印导出。"""
 
@@ -147,7 +154,7 @@ class OutboundPage(BasePage):
             self._build_row(row)
         layout.addWidget(self.detail_table, 1)
 
-        self.summary_label = QLabel("共 0 行　总袋数 0　总重量 0.000 吨　总金额 ¥0.00")
+        self.summary_label = QLabel("共 0 行　总袋数 0　总重量 0.00 吨　总金额 ¥0.00")
         layout.addWidget(self.summary_label)
 
         # 底部标签表格在 bottom_tabs() 中创建
@@ -167,6 +174,8 @@ class OutboundPage(BasePage):
         self.sales_table = DataTable(self)
         self.sales_table.set_columns([
             {"key": "seq", "title": "序号", "width": 60, "align": "center", "kind": "int"},
+            {"key": "print_action", "title": "打印", "width": 70, "align": "center",
+             "kind": "action", "action_label": "打印"},
             {"key": "order_no", "title": "出库单号", "width": 130},
             {"key": "product_name", "title": "产品名称", "width": 150},
             {"key": "batch_no", "title": "批次", "width": 120},
@@ -179,6 +188,7 @@ class OutboundPage(BasePage):
             {"key": "report_no", "title": "检验报告号", "width": 130},
             {"key": "remark", "title": "备注", "width": 140},
         ])
+        self.sales_table.action_triggered.connect(self._on_sales_action)
 
     def _build_row(self, row):
         # 第一级：可搜索产品下拉（只列有合格可出库库存的产品）
@@ -283,7 +293,7 @@ class OutboundPage(BasePage):
             ]
             for lot in lots:
                 label = "%s · 余 %s 吨 · 报告 %s" % (
-                    lot.get("batch_no") or "", _fmt_qty(lot.get("qty_remaining")),
+                    lot.get("batch_no") or "", _fmt_weight(lot.get("qty_remaining")),
                     lot.get("latest_report_no") or "-",
                 )
                 combo.addItem(label, lot)
@@ -360,7 +370,7 @@ class OutboundPage(BasePage):
 
     def _recalc_row(self, row):
         values = self._row_values(row)
-        self._set_row_text(row, 5, _fmt_qty(values["weight"]))
+        self._set_row_text(row, 5, _fmt_weight(values["weight"]))
         self._set_row_text(row, 6, _fmt_money(values["amount"]))
         # 库存不足标红
         lot = values["lot"]
@@ -373,7 +383,7 @@ class OutboundPage(BasePage):
                 bags_spin = self.detail_table.cellWidget(row, 3)
                 if bags_spin:
                     bags_spin.setToolTip("库存不足，最多可出 %s 袋（剩余 %s 吨）" % (
-                        _fmt_qty(max_bags), _fmt_qty(remaining)))
+                        _fmt_qty(max_bags), _fmt_weight(remaining)))
         else:
             bags_spin = self.detail_table.cellWidget(row, 3)
             if bags_spin:
@@ -397,7 +407,7 @@ class OutboundPage(BasePage):
                 total_weight += values["weight"]
                 total_amount += values["amount"]
         self.summary_label.setText(
-            "共 %d 行　总袋数 %s　总重量 %.3f 吨　总金额 ¥%.2f" % (
+            "共 %d 行　总袋数 %s　总重量 %.2f 吨　总金额 ¥%.2f" % (
                 valid, _fmt_qty(total_bags), total_weight, total_amount)
         )
 
@@ -539,7 +549,7 @@ class OutboundPage(BasePage):
             dialogs.error(self, exc.message)
             return
         self.result_label.setText(
-            "出库单 %s　企业：%s　总重量 %.3f 吨　总金额 ¥%.2f" % (
+            "出库单 %s　企业：%s　总重量 %.2f 吨　总金额 ¥%.2f" % (
                 order.get("order_no"), order.get("customer_name"),
                 float(order.get("total_weight") or 0),
                 float(order.get("total_amount") or 0))
@@ -591,7 +601,7 @@ class OutboundPage(BasePage):
             "双击填入当前行", rows,
             lambda lot: "%s · %s · 余 %s 吨" % (
                 lot.get("batch_no") or "", lot.get("product_name") or "",
-                _fmt_qty(lot.get("qty_remaining"))),
+                _fmt_weight(lot.get("qty_remaining"))),
             on_activate=lambda lot: self._fill_lot_into_active_row(lot),
         )
 
@@ -668,7 +678,7 @@ class OutboundPage(BasePage):
                         _esc(str(it.get("product_name") or "")),
                         _esc(_fmt_qty(it.get("spec_jin"))),
                         _esc(_fmt_qty(it.get("bags"))),
-                        _esc(_fmt_qty(it.get("weight_tons"))),
+                        _esc(_fmt_weight(it.get("weight_tons"))),
                         _esc(_fmt_qty(it.get("unit_price"))),
                         _esc(_fmt_money(it.get("amount"))),
                         _esc(str(it.get("remark") or "")),
@@ -726,7 +736,7 @@ table.form td.left, table.form th.left { text-align: left; }
             _esc(order.get("contact") or ""), _esc(order.get("phone") or ""),
             _esc(order.get("order_no") or ""),
             rows_html,
-            _fmt_qty(order.get("total_weight")), _fmt_money(order.get("total_amount")),
+            _fmt_weight(order.get("total_weight")), _fmt_money(order.get("total_amount")),
             _esc(order.get("handler") or ""), _esc(order.get("keeper") or ""),
         )
 
@@ -764,6 +774,20 @@ table.form td.left, table.form th.left { text-align: left; }
 
     def on_print_preview(self):
         order = self._last_order or self._build_current_order_dict()
+        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
+
+    def _on_sales_action(self, row, key):
+        if key != "print_action" or not row:
+            return
+        order_id = row.get("order_id")
+        if not order_id:
+            dialogs.warn(self, "该销售记录没有关联出库单")
+            return
+        try:
+            order = self.api.get("/api/orders/%d" % int(order_id))
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
         printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
 
     def export_order_to(self, order_id, path):

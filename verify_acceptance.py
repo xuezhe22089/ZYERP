@@ -237,7 +237,7 @@ def save_evidence_file(name, content):
 
 
 def copy_project(dest):
-    for name in ["main.py", "database.py", "inspection_api.py", "excel_export.py",
+    for name in ["main.py", "database.py", "inspection_api.py", "excel_export.py", "print_screenshot.py",
                  "security.py", "run_server.py"]:
         shutil.copy2(os.path.join(ROOT, name), os.path.join(dest, name))
     for name in ["static", "desktop"]:
@@ -896,16 +896,19 @@ def test_EF_inspection_outbound():
 
     st, _, tpl, _ = admin.call("GET", "/api/inspection-reports/template",
                                params={"finished_lot_id": fl1})
-    check("E-01", "检验报告模板 12 项且默认人员/检验依据正确",
+    check("E-01", "检验报告模板 12 项且默认人员/执行标准/质量等级正确",
           st == 200 and len(tpl.get("items", [])) == 12
           and tpl["report"]["sampler"] == "许国庆"
           and tpl["report"]["inspector"] == "李顺志"
           and tpl["report"]["approver"] == "许国庆"
-          and tpl["report"]["inspection_basis"] == "GB/T19266-2024",
+          and tpl["report"]["standard"] == "GB/T19266-2024"
+          and tpl["report"]["quality_grade"] == "优质一等"
+          and tpl["report"]["sampling_qty"] == "2kg"
+          and "inspection_basis" not in tpl["report"],
           {"status": st, "items": len(tpl.get("items", [])),
            "report": {k: tpl.get("report", {}).get(k) for k in
-                      ("sampler", "inspector", "approver", "inspection_basis", "report_no")}},
-          "12项/默认人员/GB/T19266-2024")
+                      ("sampler", "inspector", "approver", "standard", "quality_grade", "sampling_qty", "report_no")}},
+          "12项/默认人员/GB/T19266-2024/优质一等/2kg")
     check("E-02", "报告编号自动生成格式 YYYYMMDD-ZYnn",
           re.match(r"^\d{8}-ZY\d{2}$", str(tpl["report"]["report_no"])) is not None,
           tpl["report"]["report_no"], "YYYYMMDD-ZYnn")

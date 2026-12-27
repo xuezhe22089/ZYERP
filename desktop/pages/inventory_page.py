@@ -27,7 +27,7 @@ def _to_float(value):
 
 
 def _fmt_qty(value):
-    return "%.3f" % _to_float(value)
+    return "%.2f" % _to_float(value)
 
 
 class InventoryPage(BasePage):

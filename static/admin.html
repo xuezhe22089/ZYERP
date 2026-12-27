@@ -20,7 +20,7 @@
       <div class="field"><label>产品名称</label><input type="text" id="pName" placeholder="如：五常大米 稻花香2号"></div>
       <div class="field"><label>规格（kg）</label><input type="number" id="pSpec" step="0.01" min="0" placeholder="如：10"></div>
       <div class="field"><label>执行标准</label><select id="pStandard"></select></div>
-      <div class="field"><label>质量等级</label><input type="text" id="pGrade" value="优质一等"></div>
+      <div class="field"><label>质量等级</label><input type="text" id="pGrade" value="优质一等" readonly title="质量等级跟随执行标准，在电脑端系统管理→执行标准统一维护"></div>
       <div class="field checkbox-line"><label><input type="checkbox" id="pEagle"> 使用鹰标</label></div>
       <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="addProductBtn">新增产品</button></div>
     </div>
@@ -86,15 +86,30 @@
     await ZY.initShell('admin');
     if (!ZY.requireRole(['管理员'])) return;
 
+    var standardGrades = {};
+    function syncProductGrade() {
+      var std = document.getElementById('pStandard').value;
+      var grade = standardGrades[std] || '';
+      if (!grade) {
+        var norm = String(std || '').toUpperCase().replace(/\s+/g, '');
+        if (norm.indexOf('19266') >= 0) grade = '优质一等';
+        else if (norm.indexOf('1354') >= 0) grade = '一级';
+      }
+      if (grade) document.getElementById('pGrade').value = grade;
+    }
     async function loadStandards() {
       var rows = await ZY.api('/api/standards');
       var sel = document.getElementById('pStandard');
       var cur = sel.value;
+      standardGrades = {};
+      rows.forEach(function (s) { standardGrades[s.name] = s.quality_grade || ''; });
       sel.innerHTML = rows.map(function (s) {
         return '<option value="' + ZY.esc(s.name) + '">' + ZY.esc(s.name) + '</option>';
       }).join('');
       if (cur && Array.prototype.some.call(sel.options, function (o) { return o.value === cur; })) sel.value = cur;
+      syncProductGrade();
     }
+    document.getElementById('pStandard').addEventListener('change', syncProductGrade);
     async function loadProducts() {
       var rows = await ZY.api('/api/products');
       var html = '';

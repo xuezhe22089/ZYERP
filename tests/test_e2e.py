@@ -144,10 +144,20 @@ def main():
     status, _, products = admin.get("/api/products")
     check(any(p["name"] == "测试五常大米" for p in products), "产品列表出现新产品")
     product_id = [p["id"] for p in products if p["name"] == "测试五常大米"][0]
+    created_product = [p for p in products if p["name"] == "测试五常大米"][0]
+    check(
+        created_product["standard"] == "GB/T19266-2024"
+        and created_product["quality_grade"] == "优质一等",
+        "新增产品统一归一为完整执行标准并按标准关联质量等级",
+    )
     check(all("active" in p and "spec_jin" in p for p in products), "产品列表含 active/spec_jin 字段")
 
     status, _, data = admin.put("/api/products/%d" % product_id, {"quality_grade": "二等", "eagle_mark": False})
-    check(status == 200 and data["product"]["quality_grade"] == "二等", "PUT 编辑产品等级与商标成功")
+    check(
+        status == 200 and data["product"]["quality_grade"] == "优质一等"
+        and data["product"]["eagle_mark"] is False,
+        "产品等级由执行标准统一维护，编辑鹰标成功",
+    )
     status, _, data = admin.put("/api/products/%d" % product_id, {"standard": "GB/XXX"})
     check(status == 400, "非法执行标准被拒绝")
 
@@ -165,8 +175,26 @@ def main():
     ticket_html = content.decode("utf-8")
     check(
         status == 200 and "入库检斤单" in ticket_html and "测试农户" in ticket_html
-        and "/static/seal.png" in ticket_html and "window.print" in ticket_html,
-        "原粮入库检斤单网页打印页含原表版式和印章",
+        and "/static/seal.png" in ticket_html and "window.print" in ticket_html
+        and "地址：" not in ticket_html,
+        "原粮入库检斤单网页打印页含原表版式和印章且不显示地址",
+    )
+    status, shot_headers, shot_content = admin.request(
+        "GET", "/api/raw/inbound/%d/screenshot" % inbound_ticket_id, raw=True
+    )
+    check(
+        status == 200
+        and shot_content[:8] == b"\x89PNG\r\n\x1a\n"
+        and len(shot_content) > 10000
+        and "image/png" in str(shot_headers.get("content-type", "")),
+        "检斤单截图接口返回打印预览 PNG 图片",
+    )
+    status, _, content = admin.request("GET", "/print/inspection-record/%d" % inbound_ticket_id, raw=True)
+    record_html = content.decode("utf-8")
+    check(
+        status == 200 and "进货查验记录" in record_html and "测试农户" in record_html
+        and "同意入库✔" in record_html and "window.print" in record_html,
+        "进货查验记录网页打印页含标题、农户与入库判定",
     )
     inbound2 = dict(inbound_base)
     inbound2["gross_weight"] = 2.0
@@ -237,6 +265,10 @@ def main():
     fl1 = [f for f in finished if f["batch_no"] == today][0]
     fl2 = [f for f in finished if f["batch_no"] == today + "-2"][0]
     check(abs(fl1["qty_remaining"] - 2.0) < 1e-6 and abs(fl2["qty_remaining"] - 1.5) < 1e-6, "成品批次库存正确")
+    check(
+        fl1["standard"] == "GB/T19266-2024" and fl1["quality_grade"] == "优质一等",
+        "生产及成品批次统一保存完整执行标准和标准关联的质量等级",
+    )
     for f in finished:
         for key in ("inspection_status", "latest_report_id", "latest_report_no", "production_seq",
                     "shippable", "status_reason"):
@@ -252,6 +284,13 @@ def main():
     check(tpl["report"]["sampler"] == "许国庆", "模板默认抽样人为许国庆")
     check(tpl["report"]["inspector"] == "李顺志", "模板默认检验员为李顺志")
     check(tpl["report"]["approver"] == "许国庆", "模板默认批准人为许国庆")
+    check(
+        tpl["report"]["standard"] == "GB/T19266-2024"
+        and tpl["report"]["quality_grade"] == "优质一等"
+        and tpl["report"]["sampling_qty"] == "2kg"
+        and "inspection_basis" not in tpl["report"],
+        "检验报告模板带出完整执行标准、优质一等与固定抽样数量 2kg，且不再包含检验依据",
+    )
     tpl_report_no = tpl["report"]["report_no"]
 
     # 待检批次直接出库被拦截（写库前）
@@ -562,6 +601,26 @@ def main():
     status, _, html = admin.request("GET", "/print/%d" % order_id, raw=True)
     check(status == 200 and order["order_no"] in html.decode("utf-8") and "测试购货企业" in html.decode("utf-8"), "出库单网页打印页正常")
 
+    status, _, html = admin.request("GET", "/print/inspection/%d" % r1_id, raw=True)
+    report_html = html.decode("utf-8")
+    check(
+        status == 200 and "出厂检验报告" in report_html and r1_no in report_html
+        and r1["product_name"] in report_html and "黄粒米" in report_html
+        and "10kg" in report_html,
+        "出厂检验报告网页打印页含标题、报告编号、规格与检验项目",
+    )
+    check(
+        "负责人（批准人）" in report_html and "签发日期：" in report_html,
+        "出厂检验报告打印页保留负责人与签发日期落款行",
+    )
+    check(
+        "GB/T19266-2024" in report_html and "优质一等" in report_html
+        and "2kg" in report_html and "检验依据" not in report_html,
+        "出厂检验报告打印页使用完整执行标准、优质一等与固定抽样数量且无检验依据",
+    )
+    status, _, html = admin.request("GET", "/print/inspection/999999", raw=True)
+    check(status == 404, "不存在的检验报告打印返回 404")
+
     status, headers, content = admin.request("GET", "/api/export/raw-ledger", raw=True)
     check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""), "原粮收购记录导出返回 xlsm")
     names, strings, _ = read_xlsx_parts(content)
@@ -594,6 +653,14 @@ def main():
     # 单份出厂检验报告导出
     status, headers, content = admin.request("GET", "/api/inspection-reports/%d/export" % r1_id, raw=True)
     check(status == 200 and content[:2] == b"PK", "出厂检验报告导出返回 xlsm")
+    names, strings, _ = read_xlsx_parts(content)
+    check(
+        "出厂检验报告" in names and "批准人" not in strings and "签发日期" not in strings
+        and "检验依据" not in strings and "负责人：" in strings and "签发日期：" in strings
+        and "10kg" in strings and "GB/T19266-2024" in strings
+        and "优质一等" in strings and "2kg" in strings,
+        "出厂检验报告导出删除中间批准人/签发日期/检验依据行，使用完整执行标准、优质一等、固定抽样数量并保留落款行",
+    )
 
     # 追溯导出：四表
     status, headers, content = admin.request("GET", "/api/trace/export?q=%s" % fl1["batch_no"], raw=True)
@@ -642,6 +709,72 @@ def main():
     status, _, data = prod3.post("/api/login", {"username": "prod1", "password": "abc12345"})
     check(status == 200, "重置后的密码可登录")
 
+    # ---------------- 生产记录：按成品数量与投放比例分摊原粮 ----------------
+    status, _, data = admin2.post("/api/raw/inbound", {
+        "inbound_date": today, "variety_id": variety_id, "farmer_name": "比例测试一户",
+        "gross_weight": 25.0, "tare_weight": 0.03, "unit_price": 5000.0,
+    })
+    check(status == 200, "比例测试原粮一入库成功")
+    ratio_lot1 = data["raw_lot_id"]
+    varieties = admin2.get("/api/raw-varieties")[2]
+    v2 = [v for v in varieties if v["id"] != variety_id][0]
+    status, _, data = admin2.post("/api/raw/inbound", {
+        "inbound_date": today, "variety_id": v2["id"], "farmer_name": "比例测试二户",
+        "gross_weight": 25.0, "tare_weight": 0.04, "unit_price": 5000.0,
+    })
+    check(status == 200, "比例测试原粮二入库成功")
+    ratio_lot2 = data["raw_lot_id"]
+
+    status, _, data = admin2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "batch_no": "比例测试-单",
+        "finished_tons": 2.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": ratio_lot1, "ratio_percent": 90}],
+    })
+    check(status == 400 and "100%" in data.get("detail", ""), "单品种投放比例不是100%被拒绝")
+    status, _, data = admin2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "batch_no": "比例测试-错",
+        "finished_tons": 2.0,
+        "usages": [
+            {"raw_variety_id": variety_id, "raw_lot_id": ratio_lot1, "ratio_percent": 70},
+            {"raw_variety_id": v2["id"], "raw_lot_id": ratio_lot2, "ratio_percent": 20},
+        ],
+    })
+    check(status == 400 and "100%" in data.get("detail", ""), "双品种投放比例合计不等于100%被拒绝")
+
+    status, _, p_single = admin2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "batch_no": "比例测试-单",
+        "finished_tons": 2.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": ratio_lot1, "ratio_percent": 100}],
+    })
+    check(status == 200, "单品种按100%投放比例保存成功")
+    exp_single = round(2.0 / yield_rate + 1e-9, 2)
+    rows = admin2.get("/api/production")[2]
+    r_single = [r for r in rows if r.get("batch_no") == "比例测试-单"][0]
+    check(r_single["raw_ratio1"] == 100 and abs(r_single["raw_used1"] - exp_single) < 1e-6,
+          "单品种扣减原粮 = 成品数量 ÷ 出米率")
+    check(abs(r_single["usages"][0]["input_qty"] - 2.0) < 1e-6,
+          "单品种成品分摊量为 2.00 吨")
+
+    status, _, p_dual = admin2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "batch_no": "比例测试-双",
+        "finished_tons": 2.0,
+        "usages": [
+            {"raw_variety_id": variety_id, "raw_lot_id": ratio_lot1, "ratio_percent": 70},
+            {"raw_variety_id": v2["id"], "raw_lot_id": ratio_lot2, "ratio_percent": 30},
+        ],
+    })
+    check(status == 200, "双品种按70%与30%投放比例保存成功")
+    exp1 = round(2.0 * 0.7 / yield_rate + 1e-9, 2)
+    exp2 = round(2.0 * 0.3 / float(v2["yield_rate"]) + 1e-9, 2)
+    rows = admin2.get("/api/production")[2]
+    r_dual = [r for r in rows if r.get("batch_no") == "比例测试-双"][0]
+    check(r_dual["raw_ratio1"] == 70 and r_dual["raw_ratio2"] == 30,
+          "双品种投放比例保存为 70% 与 30%")
+    check(abs(r_dual["raw_used1"] - exp1) < 1e-6 and abs(r_dual["raw_used2"] - exp2) < 1e-6,
+          "双品种原粮扣减分别按成品数量×比例÷出米率计算")
+    check(abs(r_dual["usages"][0]["input_qty"] - 1.4) < 1e-6 and abs(r_dual["usages"][1]["input_qty"] - 0.6) < 1e-6,
+          "双品种成品分摊量分别为 1.40 吨与 0.60 吨")
+
     # ---------------- 手机端仅录入 ----------------
     anon_mob = Client(user_agent=MOBILE_UA)
     status, _, body = anon_mob.request("GET", "/", raw=True)
@@ -662,6 +795,8 @@ def main():
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问出库单打印页被重定向到录入页")
     status, _, body = mob.request("GET", "/print/inbound/%d" % inbound_ticket_id, raw=True)
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检斤单打印页被重定向到录入页")
+    status, _, body = mob.request("GET", "/print/inspection/%d" % r1_id, raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检验报告打印页被重定向到录入页")
     status, _, body = mob.request("GET", "/inspection", raw=True)
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检验页被重定向到录入页")
     for path, label in [

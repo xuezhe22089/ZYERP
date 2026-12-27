@@ -82,9 +82,9 @@ class HomePage(BasePage):
         stats_row = QHBoxLayout()
         stats_row.setSpacing(theme.SPACE_CARD_GAP)
         stat_defs = [
-            ("total_tons", "总计入库重量（吨）", "0.000"),
+            ("total_tons", "总计入库重量（吨）", "0.00"),
             ("total_count", "总计入库笔数", "0"),
-            ("today_tons", "今日入库重量（吨）", "0.000"),
+            ("today_tons", "今日入库重量（吨）", "0.00"),
             ("today_count", "今日入库笔数", "0"),
         ]
         for key, title, placeholder in stat_defs:
@@ -122,7 +122,7 @@ class HomePage(BasePage):
         range_row = QHBoxLayout()
         range_row.setSpacing(theme.SPACE_CARD_GAP)
         range_defs = [
-            ("range_tons", "区间入库重量（吨）", "0.000"),
+            ("range_tons", "区间入库重量（吨）", "0.00"),
             ("range_count", "区间入库笔数", "0"),
             ("range_avg", "区间日均（吨）", "0.00"),
         ]
@@ -164,7 +164,7 @@ class HomePage(BasePage):
                           "占比 = 该品种累计入库 ÷ 总入库。")
         note_one.setProperty("typ", "caption")
         note_one.setWordWrap(True)
-        note_two = QLabel("库内剩余 = 累计入库 − 生产原粮领用；原粮用量 = 投放数量 ÷ 出米率。")
+        note_two = QLabel("库内剩余 = 累计入库 − 生产原粮领用；原粮用量 = 成品数量 × 投放比例 ÷ 出米率，单品种投放比例固定 100%。")
         note_two.setProperty("typ", "caption")
         note_two.setWordWrap(True)
         note_layout.addWidget(note_one)
@@ -268,11 +268,11 @@ class HomePage(BasePage):
         days = max(1, (self.end_edit.date().toPyDate() - self.start_edit.date().toPyDate()).days + 1)
         range_avg = range_tons / days if days > 0 else 0.0
 
-        self.metric_labels["total_tons"].setText("%.3f" % total_tons)
+        self.metric_labels["total_tons"].setText("%.2f" % total_tons)
         self.metric_labels["total_count"].setText(str(total_count))
-        self.metric_labels["today_tons"].setText("%.3f" % today_tons)
+        self.metric_labels["today_tons"].setText("%.2f" % today_tons)
         self.metric_labels["today_count"].setText(str(today_count))
-        self.metric_labels["range_tons"].setText("%.3f" % range_tons)
+        self.metric_labels["range_tons"].setText("%.2f" % range_tons)
         self.metric_labels["range_count"].setText(str(range_count))
         self.metric_labels["range_avg"].setText("%.2f" % range_avg)
 
@@ -292,24 +292,24 @@ class HomePage(BasePage):
             ratio = (total_tons / total_inbound * 100.0) if total_inbound > 0 else 0.0
             rows.append({
                 "name": item.get("name") or "",
-                "today_tons": "%.3f" % today_tons,
-                "range_tons": "%.3f" % range_tons,
-                "total_tons": "%.3f" % total_tons,
+                "today_tons": "%.2f" % today_tons,
+                "range_tons": "%.2f" % range_tons,
+                "total_tons": "%.2f" % total_tons,
                 "total_count": str(total_count),
                 "ratio": "%.2f%%" % ratio,
-                "remaining": "%.3f" % remaining,
+                "remaining": "%.2f" % remaining,
             })
             sum_remaining += remaining
 
         total_count = _as_int(stats.get("total_inbound_count"))
         rows.append({
             "name": "合计",
-            "today_tons": "%.3f" % _as_float(stats.get("today_inbound")),
-            "range_tons": "%.3f" % _as_float(stats.get("range_inbound_tons")),
-            "total_tons": "%.3f" % total_inbound,
+            "today_tons": "%.2f" % _as_float(stats.get("today_inbound")),
+            "range_tons": "%.2f" % _as_float(stats.get("range_inbound_tons")),
+            "total_tons": "%.2f" % total_inbound,
             "total_count": str(total_count),
             "ratio": "100.00%" if total_inbound > 0 else "0.00%",
-            "remaining": "%.3f" % sum_remaining,
+            "remaining": "%.2f" % sum_remaining,
         })
         self.variety_table.set_rows(rows)
 

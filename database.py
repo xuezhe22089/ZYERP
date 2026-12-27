@@ -25,23 +25,39 @@ DEFAULT_VARIETIES = [
 ]
 
 DEFAULT_STANDARDS = [
-    ("GB/T19266", "GB/T19266-2024"),
-    ("GB/T1354", "GB/T1354-2018"),
+    ("GB/T19266-2024", "优质一等"),
+    ("GB/T1354-2018", "一级"),
 ]
+
+FIXED_SAMPLING_QTY = "2kg"
 
 
 def guess_standard_basis(name):
-    """没有单独维护检验依据时，按常见执行标准名给出默认检验依据。"""
+    """兼容旧的无年份标准号，统一转换为完整执行标准。"""
     text = (name or "").strip().upper()
-    if text == "GB/T19266":
+    if text in ("GB/T19266", "GB/T 19266"):
         return "GB/T19266-2024"
-    if text == "GB/T1354":
+    if text in ("GB/T1354", "GB/T 1354"):
         return "GB/T1354-2018"
     return (name or "").strip()
 
 
+def standard_full_name(standard, basis=""):
+    """执行标准统一显示带年份的完整标准号。"""
+    text = (standard or "").strip()
+    norm = text.upper().replace(" ", "")
+    if "19266" in norm:
+        return "GB/T19266-2024"
+    if "1354" in norm:
+        return "GB/T1354-2018"
+    basis_text = (basis or "").strip()
+    if basis_text:
+        return basis_text
+    return guess_standard_basis(text)
+
+
 def default_quality_grade_for_standard(name):
-    """生产管理按执行标准自动带出的质量等级。"""
+    """执行标准对应的默认质量等级。"""
     text = (name or "").strip().upper().replace(" ", "")
     if "19266" in text:
         return "优质一等"
@@ -50,16 +66,53 @@ def default_quality_grade_for_standard(name):
     return ""
 
 
+def canonical_standard_name(conn, name):
+    """把用户传入的旧标准号或别名归一到 standards 表中维护的完整执行标准。"""
+    text = (name or "").strip()
+    if not text:
+        return ""
+    try:
+        row = conn.execute("SELECT name FROM standards WHERE name=?", (text,)).fetchone()
+        if row is not None:
+            return row["name"]
+        full = standard_full_name(text)
+        row = conn.execute("SELECT name FROM standards WHERE name=?", (full,)).fetchone()
+        if row is not None:
+            return row["name"]
+        norm = text.upper().replace(" ", "")
+        for item in conn.execute("SELECT name FROM standards ORDER BY id").fetchall():
+            row_name = (item["name"] or "").strip()
+            row_norm = row_name.upper().replace(" ", "")
+            if "19266" in norm and "19266" in row_norm:
+                return row_name
+            if "1354" in norm and "1354" in row_norm:
+                return row_name
+    except sqlite3.OperationalError:
+        pass
+    return standard_full_name(text)
+
+
 def standard_basis(conn, name):
-    """优先读取执行标准表维护的检验依据，未配置时回退到默认规则。"""
-    row = conn.execute("SELECT basis FROM standards WHERE name=?", (name or "",)).fetchone()
-    if row is not None and (row["basis"] or "").strip():
-        return row["basis"].strip()
-    return guess_standard_basis(name)
+    """执行标准统一以 standards 表的完整标准号为准。"""
+    if conn is not None:
+        return canonical_standard_name(conn, name)
+    return standard_full_name(name)
+
+
+def standard_quality_grade(conn, name, fallback=""):
+    """质量等级统一读取 standards 表；未维护时回退到默认映射。"""
+    canonical = canonical_standard_name(conn, name)
+    row = conn.execute(
+        "SELECT quality_grade FROM standards WHERE name=?", (canonical,)
+    ).fetchone()
+    if row is not None and (row["quality_grade"] or "").strip():
+        return row["quality_grade"].strip()
+    return (fallback or "").strip() or default_quality_grade_for_standard(canonical)
 
 
 def ensure_standard_exists(conn, name):
-    row = conn.execute("SELECT id FROM standards WHERE name=?", ((name or "").strip(),)).fetchone()
+    canonical = canonical_standard_name(conn, name)
+    row = conn.execute("SELECT id FROM standards WHERE name=?", (canonical,)).fetchone()
     if row is None:
         raise HTTPException(status_code=400, detail="执行标准不存在，请先在系统管理维护执行标准")
     return row["id"]
@@ -70,10 +123,10 @@ def _ensure_standards(conn):
     count = conn.execute("SELECT COUNT(*) AS c FROM standards").fetchone()["c"]
     now = now_str()
     if count == 0:
-        for name, basis in DEFAULT_STANDARDS:
+        for name, quality_grade in DEFAULT_STANDARDS:
             conn.execute(
-                "INSERT OR IGNORE INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
-                (name, basis, now),
+                "INSERT OR IGNORE INTO standards(name, basis, quality_grade, created_at) VALUES (?, ?, ?, ?)",
+                (name, name, quality_grade, now),
             )
     existing = {
         r["name"] for r in conn.execute("SELECT name FROM standards").fetchall()
@@ -94,13 +147,82 @@ def _ensure_standards(conn):
         except sqlite3.OperationalError:
             rows = []
         for row in rows:
-            name = (row["standard"] or "").strip()
+            raw = (row["standard"] or "").strip()
+            name = standard_full_name(raw)
             if name and name not in existing:
                 conn.execute(
-                    "INSERT INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
-                    (name, guess_standard_basis(name), now),
+                    "INSERT INTO standards(name, basis, quality_grade, created_at) VALUES (?, ?, ?, ?)",
+                    (name, name, default_quality_grade_for_standard(name), now),
                 )
                 existing.add(name)
+
+
+def _unify_stands_and_grades(conn):
+    """把历史无年份标准号升级为完整标准号，并统一由 standards 表维护质量等级。"""
+    rows = conn.execute("SELECT * FROM standards ORDER BY id").fetchall()
+    if not rows:
+        return
+    grade_col = "quality_grade" in _table_columns(conn, "standards")
+    entries = []
+    merged_grades = {}
+    for row in rows:
+        old_name = (row["name"] or "").strip()
+        if not old_name:
+            continue
+        basis = (row["basis"] or "").strip()
+        new_name = standard_full_name(old_name, basis)
+        existing_grade = (row["quality_grade"] or "").strip() if grade_col else ""
+        grade = existing_grade or default_quality_grade_for_standard(new_name)
+        entries.append((row["id"], old_name, new_name, grade))
+        if grade and not merged_grades.get(new_name):
+            merged_grades[new_name] = grade
+
+    keepers = {}
+    for row_id, old_name, new_name, grade in entries:
+        if new_name not in keepers or old_name == new_name:
+            keepers[new_name] = row_id
+        elif keepers[new_name] is not None:
+            keep_row_id = keepers[new_name]
+            # 保留质量等级非空的记录作为主记录
+            keep_entry = [e for e in entries if e[0] == keep_row_id][0]
+            if not keep_entry[3] and grade:
+                keepers[new_name] = row_id
+
+    all_tables = [
+        "products",
+        "production_records",
+        "finished_lots",
+        "inspection_reports",
+        "order_items",
+        "sales_records",
+    ]
+    for row_id, old_name, new_name, grade in entries:
+        if old_name != new_name:
+            for table in all_tables:
+                conn.execute(
+                    "UPDATE %s SET standard=? WHERE standard=?" % table, (new_name, old_name)
+                )
+    for new_name in keepers:
+        grade = merged_grades.get(new_name, "")
+        conn.execute(
+            "UPDATE inspection_reports SET inspection_basis=? WHERE standard=?", (new_name, new_name)
+        )
+        if grade:
+            for table in ("products", "production_records", "finished_lots", "inspection_reports"):
+                conn.execute(
+                    "UPDATE %s SET quality_grade=? WHERE standard=?" % table, (grade, new_name)
+                )
+
+    keep_ids = set(keepers.values())
+    for row_id, _, _, _ in entries:
+        if row_id not in keep_ids:
+            conn.execute("DELETE FROM standards WHERE id=?", (row_id,))
+    for new_name, row_id in keepers.items():
+        grade = merged_grades.get(new_name, "")
+        conn.execute(
+            "UPDATE standards SET name=?, basis=?, quality_grade=? WHERE id=?",
+            (new_name, new_name, grade, row_id),
+        )
 
 
 DEFAULT_SETTINGS = {
@@ -192,6 +314,7 @@ CREATE TABLE IF NOT EXISTS standards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     basis TEXT NOT NULL DEFAULT '',
+    quality_grade TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -199,7 +322,7 @@ CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     spec_kg REAL NOT NULL,
-    standard TEXT NOT NULL DEFAULT 'GB/T1354',
+    standard TEXT NOT NULL DEFAULT 'GB/T1354-2018',
     eagle_mark INTEGER NOT NULL DEFAULT 0,
     quality_grade TEXT NOT NULL DEFAULT '优质一等',
     active INTEGER NOT NULL DEFAULT 1,
@@ -275,6 +398,7 @@ CREATE TABLE IF NOT EXISTS production_raw_usage (
     raw_lot_id INTEGER NOT NULL,
     raw_batch_date TEXT,
     raw_batch_no TEXT,
+    ratio_percent REAL,
     input_qty REAL NOT NULL,
     raw_used_tons REAL NOT NULL
 );
@@ -423,6 +547,10 @@ def _table_columns(conn, table):
 
 def _migrate(conn):
     """老库平滑迁移：缺列则 ALTER，建索引，回填历史数据，幂等可重复执行。"""
+    cols = _table_columns(conn, "standards")
+    if "quality_grade" not in cols:
+        conn.execute("ALTER TABLE standards ADD COLUMN quality_grade TEXT NOT NULL DEFAULT ''")
+
     cols = _table_columns(conn, "finished_lots")
     if "inspection_status" not in cols:
         conn.execute("ALTER TABLE finished_lots ADD COLUMN inspection_status TEXT NOT NULL DEFAULT '待检'")
@@ -440,6 +568,10 @@ def _migrate(conn):
     cols = _table_columns(conn, "order_items")
     if "inspection_report_id" not in cols:
         conn.execute("ALTER TABLE order_items ADD COLUMN inspection_report_id INTEGER")
+
+    cols = _table_columns(conn, "production_raw_usage")
+    if "ratio_percent" not in cols:
+        conn.execute("ALTER TABLE production_raw_usage ADD COLUMN ratio_percent REAL")
 
     cols = _table_columns(conn, "sales_records")
     if "finished_lot_id" not in cols:
@@ -511,6 +643,7 @@ def init_db():
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQL)
         _migrate(conn)
+        _unify_stands_and_grades(conn)
         _ensure_standards(conn)
 
         for name, rate in DEFAULT_VARIETIES:

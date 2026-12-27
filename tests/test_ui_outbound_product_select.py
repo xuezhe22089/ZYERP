@@ -17,7 +17,7 @@ import traceback
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py"]
+PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop"]
 _passed = 0
 _failed = []
@@ -170,7 +170,7 @@ def main():
                   and l_combo.currentData().get("id") == lot_p1,
                   "单一合格批次产品选择后自动带出该批次")
             check(page.detail_table.item(0, 2).text() == "10"
-                  and page.detail_table.item(0, 7).text() == "GB/T1354"
+                  and page.detail_table.item(0, 7).text() == "GB/T1354-2018"
                   and page.detail_table.item(0, 8).text() == "否"
                   and page.detail_table.item(0, 9).text() != "",
                   "选中批次后自动带出规格/执行标准/鹰标/检验报告号")
@@ -193,7 +193,7 @@ def main():
             l_combo.setCurrentIndex(2)
             ctx.app.processEvents()
             check(page.detail_table.item(0, 2).text() == "20"
-                  and page.detail_table.item(0, 7).text() == "GB/T19266"
+                  and page.detail_table.item(0, 7).text() == "GB/T19266-2024"
                   and page.detail_table.item(0, 8).text() == "是",
                   "选择具体批次后规格/标准/鹰标联动正确")
 
@@ -245,7 +245,7 @@ def main():
             p_combo.selection_changed.emit(p_combo.current_product())
             ctx.app.processEvents()
             check(page.detail_table.item(0, 2).text() == "15"
-                  and page.detail_table.item(0, 7).text() == "GB/T19266",
+                  and page.detail_table.item(0, 7).text() == "GB/T19266-2024",
                   "产品资料更新后新规格/标准在出库批次联动中生效")
         finally:
             try:

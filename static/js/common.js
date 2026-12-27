@@ -20,7 +20,7 @@
     return Number(n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   };
   ZY.tons = function (n) {
-    return Number(n || 0).toFixed(3);
+    return Number(n || 0).toFixed(2);
   };
   ZY.today = function () {
     var d = new Date();

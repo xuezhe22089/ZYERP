@@ -308,14 +308,14 @@ async function main() {
   await click('#lotPickerList .pick-item');
   await sleep(150);
   check((await ev("document.getElementById('lot1').value")) !== '' && (await ev("document.getElementById('v1').value")) !== '', '点选批次自动回填品种和批次');
-  await fill('#input1', '1.5');
-  check((await ev("document.getElementById('used1').value")).indexOf('吨') >= 0, '投放数量自动计算扣减原粮');
+  await fill('#finished_tons', '1.5');
+  check((await ev("document.getElementById('input1').value")) === '100' && (await ev("document.getElementById('used1').value")).indexOf('吨') >= 0, '单品种投放比例固定100%并自动计算扣减原粮');
   await checkNoOverflow('生产记录页');
   await shot('05_production_picked');
 
   await click('#clearBtn');
   await sleep(150);
-  check((await ev("document.getElementById('input1').value")) === '' && (await ev("document.getElementById('used1').value")) === '', '生产页清空按钮清空投放和扣减');
+  check((await ev("document.getElementById('input1').value")) === '100' && (await ev("document.getElementById('used1').value")) === '', '生产页清空按钮重置投放比例和扣减');
   check((await ev("document.getElementById('useSecond').checked")) === false, '生产页清空后第二组关闭');
 
   await fill('#finished_tons', '1');
@@ -327,11 +327,10 @@ async function main() {
   await waitFor("document.getElementById('zy-modal').classList.contains('open') && document.querySelectorAll('#lotPickerList .pick-item').length >= 1", '重新选择原粮批次');
   await click('#lotPickerList .pick-item');
   await sleep(150);
-  await fill('#input1', '1.5');
   await fill('#finished_tons', '1');
   await click('#saveBtn');
   await waitToast('生产记录已保存', '生产记录保存');
-  check((await ev("document.getElementById('input1').value")) === '' && (await ev("document.getElementById('batch_no').value")) === '', '生产保存后清空投放数量和自动批次号');
+  check((await ev("document.getElementById('input1').value")) === '100' && (await ev("document.getElementById('batch_no').value")) === '', '生产保存后重置投放比例和自动批次号');
   check((await ev("document.getElementById('useSecond').checked")) === false && (await ev("document.getElementById('usage2').style.display")) === 'none', '生产保存后第二组关闭');
   await shot('06_production_saved');
 

@@ -62,7 +62,7 @@ class FinishedLotPickerDialog(QDialog):
                 str(lot.get("spec_kg", "")),
                 lot.get("batch_no", ""),
                 lot.get("production_date", ""),
-                "%.3f" % float(lot.get("qty_remaining") or 0),
+                "%.2f" % float(lot.get("qty_remaining") or 0),
                 status_text,
                 lot.get("latest_report_no") or "",
             ]
@@ -141,7 +141,7 @@ class RawLotPickerDialog(QDialog):
                 lot.get("variety_name", ""),
                 lot.get("batch_date", ""),
                 lot.get("batch_no", ""),
-                "%.3f" % float(lot.get("qty_remaining") or 0),
+                "%.2f" % float(lot.get("qty_remaining") or 0),
                 str(lot.get("yield_rate", "")),
             ]
             for col, text in enumerate(values):

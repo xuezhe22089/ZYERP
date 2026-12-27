@@ -38,7 +38,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py"]
+PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop"]
 
 _passed = [0]
@@ -306,8 +306,8 @@ def main():
               "最后一车金额 = 总价款 - 前车金额")
 
         for i, car in enumerate(cars):
-            check(page.split_table.item(i, 2).text() == "%.3f" % car["weight"],
-                  "清单第 %d 行净重显示 %.3f" % (i + 1, car["weight"]))
+            check(page.split_table.item(i, 2).text() == "%.2f" % car["weight"],
+                  "清单第 %d 行净重显示 %.2f" % (i + 1, car["weight"]))
             expected_price = ("%.4f" % car["unit_price"]
                               if i == len(cars) - 1 else "%.2f" % car["unit_price"])
             check(page.split_table.item(i, 3).text() == expected_price,
@@ -316,7 +316,7 @@ def main():
                   "清单第 %d 行金额显示 %.2f" % (i + 1, car["amount"]))
         totals_text = page.split_totals_label.text()
         check("合计：2 车" in totals_text, "合计行显示车数 2")
-        check("合计车重：53.190 吨" in totals_text, "合计行显示车重 53.190 吨")
+        check("合计车重：53.19 吨" in totals_text, "合计行显示车重 53.19 吨")
         check("合计金额：150000.00 元" in totals_text, "合计行显示金额 150000.00 元")
 
         page.variety_combo.setCurrentIndex(vidx)

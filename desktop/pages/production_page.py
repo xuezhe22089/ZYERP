@@ -28,7 +28,7 @@ def _to_float(value):
 
 
 def _fmt_qty(value):
-    return "%.3f" % _to_float(value)
+    return "%.2f" % _to_float(value)
 
 
 class ProductionPage(BasePage):
@@ -78,6 +78,8 @@ class ProductionPage(BasePage):
 
         self.standard_combo = QComboBox()
         self.grade_edit = QLineEdit("优质一等")
+        self.grade_edit.setReadOnly(True)
+        self.grade_edit.setToolTip("质量等级跟随执行标准，在系统管理→执行标准统一维护")
         self.eagle_check = QCheckBox("使用鹰标")
         self.quality_manager_edit = QLineEdit()
         self.remark_edit = QLineEdit()
@@ -87,9 +89,11 @@ class ProductionPage(BasePage):
         self.lot1_combo = QComboBox()
         self.lot1_pick = QPushButton("选择批次")
         self.input1_edit = QDoubleSpinBox()
-        self.input1_edit.setDecimals(3)
-        self.input1_edit.setRange(0, 99999)
-        self.input1_edit.setSingleStep(0.1)
+        self.input1_edit.setDecimals(2)
+        self.input1_edit.setRange(0, 100)
+        self.input1_edit.setSingleStep(1)
+        self.input1_edit.setSuffix(" %")
+        self.input1_edit.setValue(100)
         self.used1_label = QLabel("扣减原粮：0.00 吨")
 
         # 第二组原粮领用
@@ -98,9 +102,10 @@ class ProductionPage(BasePage):
         self.lot2_combo = QComboBox()
         self.lot2_pick = QPushButton("选择批次")
         self.input2_edit = QDoubleSpinBox()
-        self.input2_edit.setDecimals(3)
-        self.input2_edit.setRange(0, 99999)
-        self.input2_edit.setSingleStep(0.1)
+        self.input2_edit.setDecimals(2)
+        self.input2_edit.setRange(0, 100)
+        self.input2_edit.setSingleStep(1)
+        self.input2_edit.setSuffix(" %")
         self.used2_label = QLabel("扣减原粮：0.00 吨")
 
         grid.addWidget(QLabel("生产日期"), 0, 0)
@@ -123,7 +128,7 @@ class ProductionPage(BasePage):
         grid.addWidget(self.quality_manager_edit, 3, 2)
 
         # 第一组
-        grid.addWidget(QLabel("原粮领用 1"), 4, 0)
+        grid.addWidget(QLabel("原粮领用 1 投放比例"), 4, 0)
         row1 = QHBoxLayout()
         row1.addWidget(self.v1_combo)
         row1.addWidget(self.lot1_combo)
@@ -150,8 +155,10 @@ class ProductionPage(BasePage):
         self.save_button.clicked.connect(self.on_save)
         self.clear_button = QPushButton("清空")
         self.clear_button.clicked.connect(self._clear_form)
+        self.ratio_sum_label = QLabel("投放比例合计：100%")
         btn_row.addWidget(self.save_button)
         btn_row.addWidget(self.clear_button)
+        btn_row.addWidget(self.ratio_sum_label)
         btn_row.addStretch(1)
         grid.addLayout(btn_row, 7, 0, 1, 4)
 
@@ -162,8 +169,9 @@ class ProductionPage(BasePage):
         self.v2_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(2))
         self.lot1_combo.currentIndexChanged.connect(lambda: self._mark_active(1))
         self.lot2_combo.currentIndexChanged.connect(lambda: self._mark_active(2))
-        self.input1_edit.valueChanged.connect(lambda: self._recalc_used(1))
-        self.input2_edit.valueChanged.connect(lambda: self._recalc_used(2))
+        self.finished_tons_edit.valueChanged.connect(lambda: self._recalc_all())
+        self.input1_edit.valueChanged.connect(lambda: self._recalc_all())
+        self.input2_edit.valueChanged.connect(lambda: self._recalc_all())
         self.use_second_check.toggled.connect(self._toggle_second)
         self.lot1_pick.clicked.connect(lambda: self._pick_lot(1))
         self.lot2_pick.clicked.connect(lambda: self._pick_lot(2))
@@ -179,9 +187,9 @@ class ProductionPage(BasePage):
             {"key": "production_date", "title": "生产日期", "width": 100},
             {"key": "product_name", "title": "产品", "width": 130},
             {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right"},
-            {"key": "standard", "title": "执行标准", "width": 100},
+            {"key": "standard", "title": "执行标准", "width": 130},
             {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center", "kind": "bool"},
-            {"key": "quality_grade", "title": "等级", "width": 70},
+            {"key": "quality_grade", "title": "等级", "width": 80},
             {"key": "finished_tons", "title": "成品(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "raw_variety1", "title": "原粮品种1", "width": 100},
             {"key": "raw_batch1", "title": "原粮批次1", "width": 120},
@@ -200,9 +208,9 @@ class ProductionPage(BasePage):
             {"key": "batch_no", "title": "批次号", "width": 130},
             {"key": "product_name", "title": "产品", "width": 130},
             {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right"},
-            {"key": "standard", "title": "执行标准", "width": 100},
+            {"key": "standard", "title": "执行标准", "width": 130},
             {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center", "kind": "bool"},
-            {"key": "quality_grade", "title": "等级", "width": 70},
+            {"key": "quality_grade", "title": "等级", "width": 80},
             {"key": "qty_in", "title": "入库(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "inspection_status", "title": "检验状态", "width": 80, "align": "center", "kind": "status"},
@@ -258,6 +266,8 @@ class ProductionPage(BasePage):
             if idx >= 0:
                 self.standard_combo.setCurrentIndex(idx)
         self.standard_combo.blockSignals(False)
+        if self.standard_combo.count() > 0:
+            self._on_standard_changed()
 
     def _load_products(self):
         old_current = self.product_combo.current_product()
@@ -378,9 +388,44 @@ class ProductionPage(BasePage):
         self.lot2_combo.setEnabled(checked)
         self.lot2_pick.setEnabled(checked)
         self.input2_edit.setEnabled(checked)
+        self.input1_edit.setEnabled(True)
         if checked:
+            if abs(self.input1_edit.value() - 100.0) < 0.001 and self.input2_edit.value() <= 0.001:
+                self.input1_edit.blockSignals(True)
+                self.input2_edit.blockSignals(True)
+                self.input1_edit.setValue(70)
+                self.input2_edit.setValue(30)
+                self.input1_edit.blockSignals(False)
+                self.input2_edit.blockSignals(False)
             self._active_group = 2
+        else:
+            self.input1_edit.blockSignals(True)
+            self.input2_edit.blockSignals(True)
+            self.input1_edit.setValue(100)
+            self.input2_edit.setValue(0)
+            self.input1_edit.blockSignals(False)
+            self.input2_edit.blockSignals(False)
+            self._active_group = 1
+        self.input1_edit.setEnabled(checked)
+        self._recalc_all()
+
+    def _recalc_all(self):
+        self._recalc_used(1)
         self._recalc_used(2)
+        self._update_ratio_sum()
+
+    def _update_ratio_sum(self):
+        if not self.use_second_check.isChecked():
+            self.ratio_sum_label.setText("投放比例合计：100%")
+            self.ratio_sum_label.setStyleSheet("")
+            return
+        total = self.input1_edit.value() + self.input2_edit.value()
+        if abs(total - 100.0) < 0.001:
+            self.ratio_sum_label.setText("投放比例合计：100%")
+            self.ratio_sum_label.setStyleSheet("")
+        else:
+            self.ratio_sum_label.setText("投放比例合计：%.2f%%（需等于 100%%）" % total)
+            self.ratio_sum_label.setStyleSheet("color: #C0392B;")
 
     def _mark_active(self, group):
         self._active_group = group
@@ -395,20 +440,27 @@ class ProductionPage(BasePage):
     def _recalc_used(self, group):
         input_edit = self.input1_edit if group == 1 else self.input2_edit
         used_label = self.used1_label if group == 1 else self.used2_label
-        qty = input_edit.value()
+        finished = self.finished_tons_edit.value()
+        ratio = 100.0 if (group == 1 and not self.use_second_check.isChecked()) else input_edit.value()
         rate = self._current_yield_rate(group)
-        if rate > 0:
-            used = round(qty / rate, 2)
+        if rate > 0 and finished > 0 and ratio > 0:
+            allocated = finished * ratio / 100.0
+            used = round(allocated / rate + 1e-9, 2)
             used_label.setText("扣减原粮：%.2f 吨" % used)
         else:
             used_label.setText("扣减原粮：0.00 吨")
 
-    @staticmethod
-    def _grade_for_standard(std):
-        text = str(std or "").upper().replace(" ", "")
-        if "19266" in text:
+    def _grade_for_standard(self, std):
+        text = str(std or "").strip()
+        for row in self.standards or []:
+            if isinstance(row, dict) and row.get("name") == text:
+                grade = (row.get("quality_grade") or "").strip()
+                if grade:
+                    return grade
+        norm = text.upper().replace(" ", "")
+        if "19266" in norm:
             return "优质一等"
-        if "1354" in text:
+        if "1354" in norm:
             return "一级"
         return ""
 
@@ -421,11 +473,23 @@ class ProductionPage(BasePage):
     def _on_product_changed(self, product):
         if not product:
             return
-        std = product.get("standard") or "GB/T1354"
+        std = product.get("standard") or "GB/T1354-2018"
         idx = self.standard_combo.findData(std)
         if idx < 0:
-            self.standard_combo.addItem(std, std)
-            idx = self.standard_combo.count() - 1
+            matched = None
+            for name in [self.standard_combo.itemData(i) for i in range(self.standard_combo.count())]:
+                if self._grade_for_standard(name) and (
+                    ("19266" in std and "19266" in str(name))
+                    or ("1354" in std and "1354" in str(name))
+                ):
+                    matched = name
+                    break
+            if matched:
+                std = matched
+                idx = self.standard_combo.findData(std)
+            else:
+                self.standard_combo.addItem(std, std)
+                idx = self.standard_combo.count() - 1
         self.standard_combo.setCurrentIndex(idx)
         grade = self._grade_for_standard(std) or product.get("quality_grade") or "优质一等"
         self.grade_edit.setText(grade)
@@ -481,7 +545,11 @@ class ProductionPage(BasePage):
             input_edit = self.input1_edit if group == 1 else self.input2_edit
             vid = usage.get("raw_variety_id")
             lot_id = usage.get("raw_lot_id")
-            qty = usage.get("input_qty", 0)
+            ratio = usage.get("ratio_percent")
+            if ratio is None:
+                finished = self.finished_tons_edit.value()
+                legacy_qty = _to_float(usage.get("input_qty", 0))
+                ratio = legacy_qty / finished * 100.0 if finished > 0 and legacy_qty > 0 else (100.0 if group == 1 else 0.0)
             for i in range(v_combo.count()):
                 if v_combo.itemData(i) == vid:
                     v_combo.setCurrentIndex(i)
@@ -492,8 +560,8 @@ class ProductionPage(BasePage):
                 if item and item.get("id") == lot_id:
                     lot_combo.setCurrentIndex(i)
                     break
-            input_edit.setValue(_to_float(qty))
-            self._recalc_used(group)
+            input_edit.setValue(_to_float(ratio))
+            self._recalc_all()
 
         if usages:
             fill_group(1, usages[0])
@@ -503,23 +571,28 @@ class ProductionPage(BasePage):
     def _collect_usages(self):
         usages = []
         groups = [(1, self.v1_combo, self.lot1_combo, self.input1_edit)]
-        if self.use_second_check.isChecked():
+        second = self.use_second_check.isChecked()
+        if second:
             groups.append((2, self.v2_combo, self.lot2_combo, self.input2_edit))
+        ratios = []
         for group, v_combo, lot_combo, input_edit in groups:
             vid = v_combo.currentData()
             lot = lot_combo.currentData()
-            qty = round(input_edit.value(), 3)
-            if vid is None or not lot or qty <= 0:
+            ratio = 100.0 if (group == 1 and not second) else round(input_edit.value(), 2)
+            if vid is None or not lot or ratio <= 0:
                 if group == 1:
-                    return None, "请完整填写第一组原粮领用（品种、批次、投放数量）"
-                continue
+                    return None, "请完整填写第一组原粮领用（品种、批次、投放比例）"
+                return None, "已启用第二组原粮领用，请把品种、批次、投放比例填写完整"
+            ratios.append(ratio)
             usages.append({
                 "raw_variety_id": vid,
                 "raw_lot_id": lot.get("id"),
-                "input_qty": qty,
+                "ratio_percent": ratio,
             })
         if not usages:
             return None, "请至少填写一组原粮领用"
+        if second and abs(sum(ratios) - 100.0) > 0.001:
+            return None, "两组原粮领用的投放比例合计必须等于 100%"
         return usages, None
 
     def submit(self):
@@ -568,8 +641,6 @@ class ProductionPage(BasePage):
     def _clear_form(self):
         self.batch_no_edit.clear()
         self.finished_tons_edit.setValue(0)
-        self.input1_edit.setValue(0)
-        self.input2_edit.setValue(0)
         self.use_second_check.setChecked(False)
         self._toggle_second(False)
         self.remark_edit.clear()
@@ -671,8 +742,10 @@ class ProductionPage(BasePage):
         usages = record.get("usages") or []
         usage_lines = []
         for u in usages:
-            usage_lines.append("%s %s 投放 %s 吨，扣减原粮 %s 吨" % (
-                u.get("raw_variety_name", ""), u.get("raw_batch_no", ""),
+            ratio = u.get("ratio_percent")
+            ratio_text = "投放比例 %.2f%%，" % _to_float(ratio) if ratio is not None else ""
+            usage_lines.append("%s %s %s成品分摊 %s 吨，扣减原粮 %s 吨" % (
+                u.get("raw_variety_name", ""), u.get("raw_batch_no", ""), ratio_text,
                 _fmt_qty(u.get("input_qty")), "%.2f" % _to_float(u.get("raw_used_tons"))))
         usage_text = "；".join(usage_lines) or "-"
         rows = [

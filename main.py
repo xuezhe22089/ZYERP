@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 import database
 import excel_export
 import inspection_api
+import print_screenshot
 import security
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -250,9 +251,11 @@ def fetch_production_rows(conn):
         item["raw_variety1"] = ""
         item["raw_batch1"] = ""
         item["raw_used1"] = None
+        item["raw_ratio1"] = None
         item["raw_variety2"] = ""
         item["raw_batch2"] = ""
         item["raw_used2"] = None
+        item["raw_ratio2"] = None
         item["usages"] = [dict(u) for u in usages]
         for idx, u in enumerate(usages):
             n = idx + 1
@@ -260,6 +263,7 @@ def fetch_production_rows(conn):
                 item["raw_variety%d" % n] = u["raw_variety_name"]
                 item["raw_batch%d" % n] = u["raw_batch_date"] or u["raw_batch_no"] or ""
                 item["raw_used%d" % n] = u["raw_used_tons"]
+                item["raw_ratio%d" % n] = u["ratio_percent"]
         out.append(item)
     return out
 
@@ -292,7 +296,7 @@ class ChangePasswordIn(BaseModel):
 class ProductIn(BaseModel):
     name: str
     spec_kg: float = Field(gt=0)
-    standard: str = "GB/T1354"
+    standard: str = "GB/T1354-2018"
     eagle_mark: bool = False
     quality_grade: str = "优质一等"
 
@@ -352,11 +356,13 @@ class ProductUpdateIn(BaseModel):
 
 class StandardIn(BaseModel):
     name: str
+    quality_grade: str = ""
     basis: str = ""
 
 
 class StandardUpdateIn(BaseModel):
     name: Optional[str] = None
+    quality_grade: Optional[str] = None
     basis: Optional[str] = None
 
 
@@ -369,7 +375,8 @@ class UserUpdateIn(BaseModel):
 class UsageIn(BaseModel):
     raw_variety_id: int
     raw_lot_id: int
-    input_qty: float = Field(gt=0)
+    input_qty: Optional[float] = None
+    ratio_percent: Optional[float] = None
 
 
 class ProductionIn(BaseModel):
@@ -693,21 +700,21 @@ def list_standards(user: Dict[str, Any] = Depends(get_current_user)):
 @app.post("/api/standards")
 def create_standard(payload: StandardIn, user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员"])
-    name = payload.name.strip()
+    name = database.standard_full_name(payload.name.strip(), payload.basis.strip())
     if not name:
-        raise HTTPException(status_code=400, detail="请填写执行标准名称")
+        raise HTTPException(status_code=400, detail="请填写执行标准")
     if len(name) > 50:
-        raise HTTPException(status_code=400, detail="执行标准名称不能超过 50 个字")
-    basis = payload.basis.strip() or database.guess_standard_basis(name)
+        raise HTTPException(status_code=400, detail="执行标准不能超过 50 个字")
+    quality_grade = payload.quality_grade.strip() or database.default_quality_grade_for_standard(name) or "优质一等"
     with database.tx() as conn:
         exists = conn.execute("SELECT id FROM standards WHERE name=?", (name,)).fetchone()
         if exists is not None:
             raise HTTPException(status_code=400, detail="执行标准已存在")
         cur = conn.execute(
-            "INSERT INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
-            (name, basis, database.now_str()),
+            "INSERT INTO standards(name, basis, quality_grade, created_at) VALUES (?, ?, ?, ?)",
+            (name, name, quality_grade, database.now_str()),
         )
-        database.log_action(conn, user, "新增执行标准", "%s（%s）" % (name, basis))
+        database.log_action(conn, user, "新增执行标准", "%s（%s）" % (name, quality_grade))
         row = conn.execute("SELECT * FROM standards WHERE id=?", (cur.lastrowid,)).fetchone()
     return {"ok": True, "standard": dict(row)}
 
@@ -720,19 +727,19 @@ def update_standard(standard_id: int, payload: StandardUpdateIn, user: Dict[str,
         if target is None:
             raise HTTPException(status_code=404, detail="执行标准不存在")
         old_name = target["name"]
-        old_basis = target["basis"] or database.guess_standard_basis(old_name)
-        new_name = old_name
-        if payload.name is not None:
-            new_name = payload.name.strip()
-            if not new_name:
-                raise HTTPException(status_code=400, detail="请填写执行标准名称")
-            if len(new_name) > 50:
-                raise HTTPException(status_code=400, detail="执行标准名称不能超过 50 个字")
-        new_basis = old_basis
-        if payload.basis is not None:
-            new_basis = payload.basis.strip() or database.guess_standard_basis(new_name)
-        if payload.basis is None and new_name != old_name and not target["basis"]:
-            new_basis = database.guess_standard_basis(new_name)
+        old_grade = (target["quality_grade"] or "").strip() or database.default_quality_grade_for_standard(old_name)
+        candidate_name = old_name if payload.name is None else payload.name.strip()
+        if not candidate_name:
+            raise HTTPException(status_code=400, detail="请填写执行标准")
+        new_name = database.standard_full_name(candidate_name, payload.basis.strip() if payload.basis else "")
+        if len(new_name) > 50:
+            raise HTTPException(status_code=400, detail="执行标准不能超过 50 个字")
+        if payload.quality_grade is not None:
+            new_grade = payload.quality_grade.strip()
+        else:
+            new_grade = old_grade
+        if not new_grade:
+            new_grade = database.default_quality_grade_for_standard(new_name) or "优质一等"
 
         if new_name != old_name:
             dup = conn.execute(
@@ -743,13 +750,6 @@ def update_standard(standard_id: int, payload: StandardUpdateIn, user: Dict[str,
 
         counts = {}
         if new_name != old_name:
-            if old_basis and new_basis != old_basis:
-                cur = conn.execute(
-                    """UPDATE inspection_reports SET inspection_basis=?
-                       WHERE standard=? AND inspection_basis=?""",
-                    (new_basis, old_name, old_basis),
-                )
-                counts["inspection_basis"] = cur.rowcount
             for table in (
                 "products",
                 "production_records",
@@ -763,25 +763,26 @@ def update_standard(standard_id: int, payload: StandardUpdateIn, user: Dict[str,
                     (new_name, old_name),
                 )
                 counts[table] = cur.rowcount
-            conn.execute(
-                "UPDATE standards SET name=?, basis=? WHERE id=?",
-                (new_name, new_basis, target["id"]),
+            cur = conn.execute(
+                "UPDATE inspection_reports SET inspection_basis=? WHERE standard=?",
+                (new_name, new_name),
             )
-            database.log_action(conn, user, "修改执行标准", "%s -> %s（全局同步）" % (old_name, new_name))
-        else:
-            if old_basis and new_basis != old_basis:
+            counts["inspection_basis"] = cur.rowcount
+        if new_grade != old_grade or new_name != old_name:
+            for table in ("products", "production_records", "finished_lots", "inspection_reports"):
                 cur = conn.execute(
-                    """UPDATE inspection_reports SET inspection_basis=?
-                       WHERE standard=? AND inspection_basis=?""",
-                    (new_basis, new_name, old_basis),
+                    "UPDATE %s SET quality_grade=? WHERE standard=?" % table,
+                    (new_grade, new_name),
                 )
-                counts["inspection_basis"] = cur.rowcount
-            conn.execute(
-                "UPDATE standards SET basis=? WHERE id=?",
-                (new_basis, target["id"]),
-            )
-            database.log_action(conn, user, "修改执行标准依据", "%s：%s -> %s" % (new_name, old_basis, new_basis))
-
+                counts["grade_" + table] = cur.rowcount
+        conn.execute(
+            "UPDATE standards SET name=?, basis=?, quality_grade=? WHERE id=?",
+            (new_name, new_name, new_grade, target["id"]),
+        )
+        detail = "%s（%s）" % (old_name, old_grade)
+        if new_name != old_name or new_grade != old_grade:
+            detail += " -> %s（%s），全局同步" % (new_name, new_grade)
+        database.log_action(conn, user, "修改执行标准", detail)
         row = conn.execute("SELECT * FROM standards WHERE id=?", (target["id"],)).fetchone()
     return {"ok": True, "standard": dict(row), "updated": counts}
 
@@ -812,11 +813,13 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="请填写产品名称")
-    standard = payload.standard.strip() or "GB/T1354"
-    if not standard:
-        raise HTTPException(status_code=400, detail="请选择执行标准")
+    raw_standard = payload.standard.strip() or "GB/T1354-2018"
     with database.tx() as conn:
+        standard = database.canonical_standard_name(conn, raw_standard)
+        if not standard:
+            raise HTTPException(status_code=400, detail="请选择执行标准")
         database.ensure_standard_exists(conn, standard)
+        quality_grade = database.standard_quality_grade(conn, standard, payload.quality_grade.strip())
         exists = conn.execute(
             "SELECT id FROM products WHERE name=? AND spec_kg=?", (name, round(payload.spec_kg, 2))
         ).fetchone()
@@ -830,7 +833,7 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
                 round(payload.spec_kg, 2),
                 standard,
                 1 if payload.eagle_mark else 0,
-                payload.quality_grade.strip() or "优质一等",
+                quality_grade,
                 database.now_str(),
             ),
         )
@@ -857,16 +860,23 @@ def update_product(product_id: int, payload: ProductUpdateIn, user: Dict[str, An
             new_spec = round(float(payload.spec_kg), 2)
         new_standard = target["standard"]
         if payload.standard is not None:
-            new_standard = payload.standard.strip()
-            if not new_standard:
+            raw_standard = payload.standard.strip()
+            if not raw_standard:
                 raise HTTPException(status_code=400, detail="请选择执行标准")
+            new_standard = database.canonical_standard_name(conn, raw_standard)
             database.ensure_standard_exists(conn, new_standard)
+        else:
+            new_standard = database.canonical_standard_name(conn, new_standard)
         new_eagle = target["eagle_mark"]
         if payload.eagle_mark is not None:
             new_eagle = 1 if payload.eagle_mark else 0
-        new_grade = target["quality_grade"]
-        if payload.quality_grade is not None:
+        standard_grade = database.standard_quality_grade(conn, new_standard)
+        if standard_grade:
+            new_grade = standard_grade
+        elif payload.quality_grade is not None:
             new_grade = payload.quality_grade.strip() or "优质一等"
+        else:
+            new_grade = target["quality_grade"]
         new_active = target["active"]
         if payload.active is not None:
             new_active = 1 if payload.active else 0
@@ -1015,7 +1025,7 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
     if net_weight > 40.000 and not payload.confirm_over_40:
         raise HTTPException(
             status_code=409,
-            detail="净重 %.3f 吨超过单车 40 吨上限，确认要按这一车保存吗？" % net_weight,
+            detail="净重 %.2f 吨超过单车 40 吨上限，确认要按这一车保存吗？" % net_weight,
         )
 
     tare3 = round(tare_weight, 3)
@@ -1054,7 +1064,7 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
             if not payload.confirm_duplicate_tare:
                 raise HTTPException(
                     status_code=409,
-                    detail="同日同品种已有皮重 %.3f 吨的记录（%s），确认要重复录入吗？" % (tare3, dup["ticket_no"]),
+                    detail="同日同品种已有皮重 %.2f 吨的记录（%s），确认要重复录入吗？" % (tare3, dup["ticket_no"]),
                 )
         settings = get_settings_dict(conn)
         manager = payload.manager.strip() or ""
@@ -1157,7 +1167,7 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
                 "农户：%s" % farmer_name,
             ),
         )
-        database.log_action(conn, user, "原粮检斤入库", "%s %s %.3f吨" % (ticket_no, variety["name"], net_weight))
+        database.log_action(conn, user, "原粮检斤入库", "%s %s %.2f吨" % (ticket_no, variety["name"], net_weight))
 
     return {
         "ok": True,
@@ -1208,6 +1218,21 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
         raise HTTPException(status_code=400, detail="原粮领用最多两组")
     if payload.standard is not None and not payload.standard.strip():
         raise HTTPException(status_code=400, detail="请选择执行标准")
+    finished_tons = round(float(payload.finished_tons), 3)
+    if finished_tons <= 0:
+        raise HTTPException(status_code=400, detail="成品数量必须大于 0")
+    ratio_mode = any(u.ratio_percent is not None for u in payload.usages)
+    if ratio_mode:
+        if any(u.ratio_percent is None for u in payload.usages):
+            raise HTTPException(status_code=400, detail="每组原粮领用都要填写投放比例")
+        ratios = [round(float(u.ratio_percent), 4) for u in payload.usages]
+        for idx, ratio in enumerate(ratios, start=1):
+            if ratio <= 0:
+                raise HTTPException(status_code=400, detail="第 %d 组投放比例必须大于 0" % idx)
+        if len(ratios) == 1 and abs(ratios[0] - 100.0) > 0.001:
+            raise HTTPException(status_code=400, detail="只有一组原粮领用时，投放比例必须为 100%")
+        if len(ratios) == 2 and abs(sum(ratios) - 100.0) > 0.001:
+            raise HTTPException(status_code=400, detail="两组原粮领用的投放比例合计必须等于 100%")
 
     with database.tx() as conn:
         product = conn.execute("SELECT * FROM products WHERE id=? AND active=1", (payload.product_id,)).fetchone()
@@ -1216,10 +1241,11 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
         settings = get_settings_dict(conn)
 
         eagle_mark = bool(payload.eagle_mark) if payload.eagle_mark is not None else bool(product["eagle_mark"])
-        standard = (payload.standard or product["standard"]).strip()
+        raw_standard = (payload.standard or product["standard"]).strip()
+        standard = database.canonical_standard_name(conn, raw_standard)
         database.ensure_standard_exists(conn, standard)
-        standard_grade = database.default_quality_grade_for_standard(standard)
-        quality_grade = (payload.quality_grade or standard_grade or product["quality_grade"] or "优质一等").strip()
+        standard_grade = database.standard_quality_grade(conn, standard)
+        quality_grade = (standard_grade or payload.quality_grade or product["quality_grade"] or "优质一等").strip()
         quality_manager = payload.quality_manager.strip() or settings.get("default_quality_manager", "")
 
         batch_no = payload.batch_no.strip()
@@ -1242,7 +1268,21 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
             if lot is None or lot["variety_id"] != u.raw_variety_id:
                 raise HTTPException(status_code=400, detail="第 %d 组原粮批次不属于所选品种" % idx)
             rate = float(variety["yield_rate"])
-            raw_used = round(float(u.input_qty) / rate + 1e-9, 2)
+            if rate <= 0:
+                raise HTTPException(status_code=400, detail="第 %d 组原粮品种出米率必须大于 0" % idx)
+            if ratio_mode:
+                ratio = round(float(u.ratio_percent), 4)
+                allocated = round(finished_tons * ratio / 100.0, 3)
+                if allocated <= 0:
+                    raise HTTPException(status_code=400, detail="第 %d 组成品分摊量必须大于 0" % idx)
+                input_qty = allocated
+                raw_used = round(allocated / rate + 1e-9, 2)
+            else:
+                if u.input_qty is None or float(u.input_qty) <= 0:
+                    raise HTTPException(status_code=400, detail="第 %d 组原粮扣减量必须大于 0" % idx)
+                ratio = None
+                input_qty = round(float(u.input_qty), 3)
+                raw_used = round(input_qty / rate + 1e-9, 2)
             if raw_used <= 0:
                 raise HTTPException(status_code=400, detail="第 %d 组原粮扣减量必须大于 0" % idx)
             usage_rows.append(
@@ -1254,7 +1294,8 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                     "raw_lot_id": lot["id"],
                     "raw_batch_date": lot["batch_date"],
                     "raw_batch_no": lot["batch_no"],
-                    "input_qty": round(float(u.input_qty), 3),
+                    "ratio_percent": ratio,
+                    "input_qty": input_qty,
                     "raw_used_tons": raw_used,
                 }
             )
@@ -1265,14 +1306,11 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
             if float(lot["qty_remaining"]) + 1e-6 < need:
                 raise HTTPException(
                     status_code=400,
-                    detail="原粮批次 %s 剩余 %.3f 吨，不够扣减 %.3f 吨" % (lot["batch_date"], lot["qty_remaining"], need),
+                    detail="原粮批次 %s 剩余 %.2f 吨，不够扣减 %.2f 吨" % (lot["batch_date"], lot["qty_remaining"], need),
                 )
 
         seq_row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM production_records").fetchone()
         seq = int(seq_row["m"]) + 1
-        finished_tons = round(float(payload.finished_tons), 3)
-        if finished_tons <= 0:
-            raise HTTPException(status_code=400, detail="成品数量必须大于 0")
         now = database.now_str()
         cur = conn.execute(
             """INSERT INTO production_records(seq, batch_no, production_date, product_id, product_name, spec_kg,
@@ -1302,8 +1340,8 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
             conn.execute(
                 """INSERT INTO production_raw_usage(production_id, line_no, raw_variety_id, raw_variety_name,
                                                     yield_rate, raw_lot_id, raw_batch_date, raw_batch_no,
-                                                    input_qty, raw_used_tons)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                    ratio_percent, input_qty, raw_used_tons)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     production_id,
                     ur["line_no"],
@@ -1313,6 +1351,7 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                     ur["raw_lot_id"],
                     ur["raw_batch_date"],
                     ur["raw_batch_no"],
+                    ur["ratio_percent"],
                     ur["input_qty"],
                     ur["raw_used_tons"],
                 ),
@@ -1337,7 +1376,10 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                     production_id,
                     batch_no,
                     user["username"],
-                    "投放 %.3f 吨 ÷ 出米率 %.2f" % (ur["input_qty"], ur["yield_rate"]),
+                    "成品 %.2f 吨 × 投放比例 %.2f%% ÷ 出米率 %.2f"
+                    % (ur["input_qty"], ur["ratio_percent"], ur["yield_rate"])
+                    if ur["ratio_percent"] is not None
+                    else "投放 %.2f 吨 ÷ 出米率 %.2f" % (ur["input_qty"], ur["yield_rate"]),
                 ),
             )
 
@@ -1378,7 +1420,7 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                 "规格 %skg，鹰标：%s" % (product["spec_kg"], "是" if eagle_mark else "否"),
             ),
         )
-        database.log_action(conn, user, "生产记录保存", "批次 %s %s %.3f吨" % (batch_no, product["name"], finished_tons))
+        database.log_action(conn, user, "生产记录保存", "批次 %s %s %.2f吨" % (batch_no, product["name"], finished_tons))
 
     return {"ok": True, "production_id": production_id, "batch_no": batch_no, "finished_lot_id": finished_lot_id, "inspection_status": "待检"}
 
@@ -1535,7 +1577,7 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
             if float(lot["qty_remaining"]) + 1e-6 < need:
                 raise HTTPException(
                     status_code=400,
-                    detail="成品批次 %s 剩余 %.3f 吨，不够出库 %.3f 吨" % (lot["batch_no"], lot["qty_remaining"], need),
+                    detail="成品批次 %s 剩余 %.2f 吨，不够出库 %.2f 吨" % (lot["batch_no"], lot["qty_remaining"], need),
                 )
 
         total_weight = round(sum(i["weight_tons"] for i in norm_items), 3)
@@ -1650,7 +1692,7 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
                     "企业：%s" % customer_name,
                 ),
             )
-        database.log_action(conn, user, "出库单保存", "%s %s %.3f吨 %.2f元" % (order_no, customer_name, total_weight, total_amount))
+        database.log_action(conn, user, "出库单保存", "%s %s %.2f吨 %.2f元" % (order_no, customer_name, total_weight, total_amount))
 
     conn = database.connect()
     try:
@@ -1802,12 +1844,12 @@ def dashboard(start_date: str = "", end_date: str = "", user: Dict[str, Any] = D
             if float(raw_stock) <= 0:
                 alerts.append({"level": "red", "text": "原粮库存为 0"})
             elif float(raw_stock) < raw_threshold:
-                alerts.append({"level": "warn", "text": "原粮库存 %.3f 吨，低于预警阈值 %.3f 吨" % (float(raw_stock), raw_threshold)})
+                alerts.append({"level": "warn", "text": "原粮库存 %.2f 吨，低于预警阈值 %.2f 吨" % (float(raw_stock), raw_threshold)})
         if finished_threshold is not None:
             if float(finished_stock) <= 0:
                 alerts.append({"level": "red", "text": "成品库存为 0"})
             elif float(finished_stock) < finished_threshold:
-                alerts.append({"level": "warn", "text": "成品库存 %.3f 吨，低于预警阈值 %.3f 吨" % (float(finished_stock), finished_threshold)})
+                alerts.append({"level": "warn", "text": "成品库存 %.2f 吨，低于预警阈值 %.2f 吨" % (float(finished_stock), finished_threshold)})
 
         return {
             "today": today,
@@ -2165,25 +2207,92 @@ def print_order(order_id: int, user: Dict[str, Any] = Depends(get_current_user))
     return HTMLResponse(excel_export.render_print_order(order, company))
 
 
+def _load_inbound_print_data(conn, ticket_id):
+    row = conn.execute(
+        """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no
+           FROM weigh_tickets w
+           JOIN raw_varieties v ON v.id = w.variety_id
+           LEFT JOIN raw_lots l ON l.id = w.raw_lot_id
+           WHERE w.id = ?""",
+        (ticket_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="检斤单不存在")
+    ticket = dict(row)
+    company = get_settings_dict(conn).get("company_name", "五常市志盈米业有限公司")
+    return ticket, company
+
+
 @app.get("/print/inbound/{ticket_id}", response_class=HTMLResponse)
 def print_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
+        ticket, company = _load_inbound_print_data(conn, ticket_id)
+    finally:
+        conn.close()
+    return HTMLResponse(excel_export.render_print_ticket(ticket, company, for_web=True))
+
+
+@app.get("/api/raw/inbound/{ticket_id}/screenshot")
+def screenshot_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
+        ticket, company = _load_inbound_print_data(conn, ticket_id)
+    finally:
+        conn.close()
+    try:
+        png = print_screenshot.ticket_preview_png(ticket, company)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    filename = "检斤单_%s.png" % (ticket.get("ticket_no") or ticket_id)
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Disposition": "inline; filename*=UTF-8''%s" % quote(filename),
+    }
+    return Response(content=png, media_type="image/png", headers=headers)
+
+
+@app.get("/print/inspection/{report_id}", response_class=HTMLResponse)
+def print_inspection_report(report_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
+        report = conn.execute(
+            "SELECT * FROM inspection_reports WHERE id=?", (report_id,)
+        ).fetchone()
+        if report is None:
+            raise HTTPException(status_code=404, detail="检验报告不存在")
+        items = conn.execute(
+            "SELECT * FROM inspection_report_items WHERE report_id=? ORDER BY line_no",
+            (report_id,),
+        ).fetchall()
+        settings = get_settings_dict(conn)
+        company = settings.get("company_name", "五常市志盈米业有限公司")
+    finally:
+        conn.close()
+    report_dict = dict(report)
+    items_dict = [dict(i) for i in items]
+    return HTMLResponse(excel_export.render_print_inspection_report(report_dict, items_dict, company))
+
+
+@app.get("/print/inspection-record/{ticket_id}", response_class=HTMLResponse)
+def print_inspection_record(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
         row = conn.execute(
-            """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no
+            """SELECT w.*, v.name AS variety_name
                FROM weigh_tickets w
                JOIN raw_varieties v ON v.id = w.variety_id
-               LEFT JOIN raw_lots l ON l.id = w.raw_lot_id
                WHERE w.id = ?""",
             (ticket_id,),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="检斤单不存在")
         ticket = dict(row)
-        company = get_settings_dict(conn).get("company_name", "五常市志盈米业有限公司")
+        settings = get_settings_dict(conn)
+        company = settings.get("company_name", "五常市志盈米业有限公司")
     finally:
         conn.close()
-    return HTMLResponse(excel_export.render_print_ticket(ticket, company, for_web=True))
+    return HTMLResponse(excel_export.render_print_inspection_record(ticket, settings, company))
 
 
 # ----------------------------- 管理功能 -----------------------------

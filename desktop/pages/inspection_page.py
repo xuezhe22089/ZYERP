@@ -38,6 +38,26 @@ def _fmt_qty(value):
         return str(value if value is not None else "")
 
 
+def _fmt_weight(value):
+    try:
+        return "%.2f" % float(value)
+    except (TypeError, ValueError):
+        return str(value if value is not None else "")
+
+
+def _fmt_spec_kg(value):
+    if value is None or value == "":
+        return ""
+    try:
+        num = float(value)
+        if abs(num - round(num)) < 1e-9:
+            return "%dkg" % int(round(num))
+        return ("%g" % num) + "kg"
+    except (TypeError, ValueError):
+        text = str(value).strip()
+        return text if text.lower().endswith("kg") else text + "kg"
+
+
 ITEM_COLUMNS = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
 
 
@@ -219,9 +239,9 @@ class InspectionPage(BasePage):
         self.sampling_date.setCalendarPopup(True)
         self.sampling_date.setDisplayFormat("yyyy-MM-dd")
         self.sampling_qty_edit = QLineEdit()
+        self.sampling_qty_edit.setReadOnly(True)
         self.sampling_base_edit = QLineEdit()
         self.inspector_edit = QLineEdit()
-        self.basis_edit = QLineEdit()
         self.approver_edit = QLineEdit()
         self.issue_date = QDateEdit()
         self.issue_date.setCalendarPopup(True)
@@ -247,12 +267,10 @@ class InspectionPage(BasePage):
         form_grid.addWidget(self.sampling_base_edit, 3, 3)
         form_grid.addWidget(QLabel("检验员"), 4, 0)
         form_grid.addWidget(self.inspector_edit, 4, 1)
-        form_grid.addWidget(QLabel("检验依据"), 4, 2)
-        form_grid.addWidget(self.basis_edit, 4, 3)
-        form_grid.addWidget(QLabel("批准人"), 5, 0)
-        form_grid.addWidget(self.approver_edit, 5, 1)
-        form_grid.addWidget(QLabel("签发日期"), 5, 2)
-        form_grid.addWidget(self.issue_date, 5, 3)
+        form_grid.addWidget(QLabel("批准人"), 4, 2)
+        form_grid.addWidget(self.approver_edit, 4, 3)
+        form_grid.addWidget(QLabel("签发日期"), 5, 0)
+        form_grid.addWidget(self.issue_date, 5, 1)
         form_grid.addWidget(QLabel("检验结论"), 6, 0)
         form_grid.addWidget(self.conclusion_edit, 6, 1, 1, 3)
         left_layout.addLayout(form_grid)
@@ -467,7 +485,7 @@ class InspectionPage(BasePage):
             self.lot_combo.addItem(
                 "%s · %s · 余 %s 吨 · %s" % (
                     lot.get("batch_no") or "", lot.get("product_name") or "",
-                    _fmt_qty(lot.get("qty_remaining")),
+                    _fmt_weight(lot.get("qty_remaining")),
                     lot.get("inspection_status") or "待检"),
                 lot,
             )
@@ -530,10 +548,9 @@ class InspectionPage(BasePage):
         self.sampling_method_edit.setText(report.get("sampling_method") or "随机")
         self.sampler_edit.setText(report.get("sampler") or "")
         self.sampling_place_edit.setText(report.get("sampling_place") or "")
-        self.sampling_qty_edit.setText(report.get("sampling_qty") or "")
+        self.sampling_qty_edit.setText("2kg")
         self.sampling_base_edit.setText(report.get("sampling_base") or "")
         self.inspector_edit.setText(report.get("inspector") or "")
-        self.basis_edit.setText(report.get("inspection_basis") or "")
         self.approver_edit.setText(report.get("approver") or "")
         self.conclusion_edit.setPlainText(report.get("conclusion") or "")
         if report.get("sampling_date"):
@@ -699,14 +716,14 @@ class InspectionPage(BasePage):
             "上游原粮批次", raw_lots,
             lambda raw: "%s · %s · %s 吨" % (
                 raw.get("batch_no") or "", raw.get("variety_name") or "",
-                _fmt_qty(raw.get("qty_in"))),
+                _fmt_weight(raw.get("qty_in"))),
         )
         for raw in raw_lots:
             for ticket in raw.get("tickets") or []:
                 panel.add_text(
                     "　检斤单 %s · 农户 %s · 净重 %s 吨" % (
                         ticket.get("ticket_no") or "", ticket.get("farmer_name") or "",
-                        _fmt_qty(ticket.get("net_weight"))),
+                        _fmt_weight(ticket.get("net_weight"))),
                 )
 
     def _render_upstream(self):
@@ -748,10 +765,11 @@ class InspectionPage(BasePage):
 
     def _set_readonly(self, readonly):
         for edit in (self.report_no_edit, self.category_edit, self.sampling_method_edit,
-                     self.sampler_edit, self.sampling_place_edit, self.sampling_qty_edit,
-                     self.sampling_base_edit, self.inspector_edit, self.basis_edit,
+                     self.sampler_edit, self.sampling_place_edit,
+                     self.sampling_base_edit, self.inspector_edit,
                      self.approver_edit):
             edit.setReadOnly(readonly)
+        self.sampling_qty_edit.setReadOnly(True)
         self.conclusion_edit.setReadOnly(readonly)
         for row in range(self.items_table.rowCount()):
             measured = self.items_table.cellWidget(row, 4)
@@ -809,10 +827,9 @@ class InspectionPage(BasePage):
             "sampler": self.sampler_edit.text().strip(),
             "sampling_place": self.sampling_place_edit.text().strip(),
             "sampling_date": self.sampling_date.date().toString("yyyy-MM-dd"),
-            "sampling_qty": self.sampling_qty_edit.text().strip(),
+            "sampling_qty": "2kg",
             "sampling_base": self.sampling_base_edit.text().strip(),
             "inspector": self.inspector_edit.text().strip(),
-            "inspection_basis": self.basis_edit.text().strip(),
             "conclusion": self.conclusion_edit.toPlainText().strip(),
             "approver": self.approver_edit.text().strip(),
             "issue_date": self.issue_date.date().toString("yyyy-MM-dd"),
@@ -977,7 +994,7 @@ table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
             _esc(ticket.get("variety_name") or ""), _esc(inbound_date),
             _esc(ticket.get("farmer_name") or ""), _esc(ticket.get("address") or ""),
             _esc(ticket.get("variety_name") or ""),
-            _esc(_fmt_qty(ticket.get("net_weight"))), _esc(buyer),
+            _esc(_fmt_weight(ticket.get("net_weight"))), _esc(buyer),
             _esc(verifier), _esc(cn_date),
             _esc(inspector), _esc(cn_date),
             _esc(approver), _esc(cn_date),
@@ -1033,17 +1050,19 @@ table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
 <style>
 @page { size: A4 portrait; margin: 18mm 16mm; }
 body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 10.5pt; }
-h1 { text-align: center; font-size: 18pt; margin: 0 0 4pt; }
-.sub { text-align: center; margin-bottom: 10pt; }
+h1 { text-align: center; font-size: 16pt; margin: 0 0 3pt; }
+.report-title { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 4pt; }
+.sub { text-align: center; margin-bottom: 8pt; }
 table { width: 100%%; border-collapse: collapse; }
-table.info td { border: 1px solid #000; padding: 3px 6px; height: 24px; }
-table.items th, table.items td { border: 1px solid #000; padding: 3px 6px; text-align: center; }
-.conclusion { border: 1px solid #000; margin-top: 8pt; padding: 6px; min-height: 40pt; }
-.sign { margin-top: 10pt; }
+table.info td { border: 1px solid #000; padding: 2px 5px; height: 22px; }
+table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-align: center; }
+.conclusion { border: 1px solid #000; margin-top: 6pt; padding: 8px 10px; min-height: 70pt; }
+.sign { margin-top: 8pt; }
 </style></head>
 <body>
 <h1>%s</h1>
-<div class="sub">出厂检验报告　报告编号：%s</div>
+<div class="report-title">出厂检验报告</div>
+<div class="sub">报告编号：%s</div>
 <table class="info">
   <tr><td style="width:18%%">产品名称</td><td>%s</td><td style="width:18%%">规格型号</td><td>%s</td></tr>
   <tr><td>生产日期</td><td>%s</td><td>生产批次</td><td>%s</td></tr>
@@ -1052,7 +1071,6 @@ table.items th, table.items td { border: 1px solid #000; padding: 3px 6px; text-
   <tr><td>抽样人</td><td>%s</td><td>抽样地点</td><td>%s</td></tr>
   <tr><td>抽样日期</td><td>%s</td><td>抽样数量</td><td>%s</td></tr>
   <tr><td>抽样基数</td><td>%s</td><td>检验员</td><td>%s</td></tr>
-  <tr><td>检验依据</td><td>%s</td><td>批准人</td><td>%s</td></tr>
 </table>
 <table class="items">
   <tr><th>序号</th><th>检验项目</th><th>计量单位</th><th>标准要求</th><th>实测值</th><th>单项结论</th></tr>
@@ -1064,14 +1082,13 @@ table.items th, table.items td { border: 1px solid #000; padding: 3px 6px; text-
 </table>
 </body></html>""" % (
             _esc(company), _esc(_g("report_no")),
-            _esc(_g("product_name")), _esc(_g("spec_kg")),
+            _esc(_g("product_name")), _esc(_fmt_spec_kg(_g("spec_kg"))),
             _esc(_g("production_date")), _esc(_g("batch_no")),
             _esc(_g("quality_grade")), _esc(_g("standard")),
             _esc(_g("inspection_category", "出厂检验")), _esc(_g("sampling_method", "随机")),
             _esc(_g("sampler")), _esc(_g("sampling_place")),
             _esc(_g("sampling_date")), _esc(_g("sampling_qty")),
             _esc(_g("sampling_base")), _esc(_g("inspector")),
-            _esc(_g("inspection_basis")), _esc(_g("approver")),
             rows_html, _esc(_g("conclusion")),
             _esc(_g("approver")), _esc(_g("issue_date")),
         )

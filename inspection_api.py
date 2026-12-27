@@ -90,13 +90,24 @@ def _business_date_or_400(value, field_name, fallback=""):
 
 def default_basis_for_standard(standard, conn=None):
     if conn is not None:
-        return database.standard_basis(conn, standard)
-    text = standard or ""
-    if "19266" in text:
-        return "GB/T19266-2024"
-    if "1354" in text:
-        return "GB/T1354-2018"
-    return text
+        return database.canonical_standard_name(conn, standard)
+    return database.standard_full_name(standard)
+
+
+def normalize_report_output(rep, conn=None):
+    """报告对外统一输出完整执行标准、关联质量等级和固定抽样数量。"""
+    d = dict(rep)
+    base_standard = (d.get("standard") or "").strip()
+    d["standard"] = default_basis_for_standard(base_standard, conn)
+    if conn is not None:
+        grade = database.standard_quality_grade(conn, d["standard"])
+    else:
+        grade = database.default_quality_grade_for_standard(d["standard"])
+    if grade:
+        d["quality_grade"] = grade
+    d["sampling_qty"] = database.FIXED_SAMPLING_QTY
+    d.pop("inspection_basis", None)
+    return d
 
 
 def compute_report_result(items):
@@ -216,7 +227,7 @@ def _report_flags(conn, rep):
 
 
 def _serialize_report(conn, rep):
-    d = dict(rep)
+    d = normalize_report_output(rep, conn)
     d.update(_report_flags(conn, rep))
     return d
 
@@ -319,10 +330,8 @@ class ReportIn(BaseModel):
     sampler: str = ""
     sampling_place: str = ""
     sampling_date: str = ""
-    sampling_qty: str = ""
     sampling_base: str = ""
     inspector: str = ""
-    inspection_basis: str = ""
     conclusion: str = ""
     approver: str = ""
     issue_date: str = ""
@@ -393,6 +402,8 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
         ).fetchone()
         settings = _settings(conn)
         today = database.today_str()
+        full_standard = default_basis_for_standard(lot["standard"], conn)
+        standard_grade = database.standard_quality_grade(conn, full_standard)
         report = {
             "finished_lot_id": lot["id"],
             "production_id": lot["production_id"],
@@ -401,17 +412,16 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
             "spec_kg": lot["spec_kg"],
             "batch_no": lot["batch_no"],
             "production_date": lot["production_date"],
-            "standard": lot["standard"],
-            "quality_grade": lot["quality_grade"],
+            "standard": full_standard,
+            "quality_grade": standard_grade or lot["quality_grade"],
             "inspection_category": "出厂检验",
             "sampling_method": "随机",
             "sampler": settings.get("default_quality_manager", ""),
             "sampling_place": settings.get("default_sampling_place", "成品库"),
             "sampling_date": today,
-            "sampling_qty": "",
+            "sampling_qty": database.FIXED_SAMPLING_QTY,
             "sampling_base": "",
             "inspector": settings.get("inspection_inspector", ""),
-            "inspection_basis": default_basis_for_standard(lot["standard"], conn),
             "conclusion": "",
             "approver": settings.get("inspection_approver", ""),
             "issue_date": today,
@@ -497,6 +507,10 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
             conclusion = _signing_conclusion(result, conclusion)
             status = "已签发"
 
+        base_standard = (lot["standard"] or "").strip()
+        full_standard = default_basis_for_standard(base_standard, conn)
+        standard_grade = database.standard_quality_grade(conn, full_standard)
+        quality_grade = standard_grade or lot["quality_grade"]
         now = database.now_str()
         cur = conn.execute(
             """INSERT INTO inspection_reports(report_no, finished_lot_id, production_id, product_id,
@@ -507,16 +521,16 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 report_no, lot["id"], lot["production_id"], lot["product_id"], lot["product_name"],
-                lot["spec_kg"], lot["batch_no"], lot["production_date"], lot["standard"], lot["quality_grade"],
+                lot["spec_kg"], lot["batch_no"], lot["production_date"], base_standard, quality_grade,
                 payload.inspection_category.strip() or "出厂检验",
                 payload.sampling_method.strip() or "随机",
                 payload.sampler.strip(),
                 payload.sampling_place.strip() or settings.get("default_sampling_place", "成品库"),
                 sampling_date,
-                payload.sampling_qty.strip(),
+                database.FIXED_SAMPLING_QTY,
                 payload.sampling_base.strip(),
                 payload.inspector.strip() or settings.get("inspection_inspector", ""),
-                payload.inspection_basis.strip() or default_basis_for_standard(lot["standard"], conn),
+                full_standard,
                 conclusion, status, result, approver, issue_date, "",
                 user["id"], user["username"], now, now,
             ),
@@ -596,12 +610,16 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
             conclusion = _signing_conclusion(result, provided_conclusion)
             status = "已签发"
 
+        base_standard = (rep["standard"] or "").strip()
+        full_standard = default_basis_for_standard(base_standard, conn)
+        standard_grade = database.standard_quality_grade(conn, full_standard)
+        quality_grade = standard_grade or rep["quality_grade"]
         now = database.now_str()
         conn.execute(
             """UPDATE inspection_reports SET report_no=?, inspection_category=?, sampling_method=?, sampler=?,
                    sampling_place=?, sampling_date=?, sampling_qty=?, sampling_base=?, inspector=?,
-                   inspection_basis=?, conclusion=?, report_status=?, result=?, approver=?, issue_date=?,
-                   updated_at=? WHERE id=?""",
+                   inspection_basis=?, quality_grade=?, conclusion=?, report_status=?, result=?, approver=?,
+                   issue_date=?, updated_at=? WHERE id=?""",
             (
                 report_no,
                 payload.inspection_category.strip() or rep["inspection_category"],
@@ -609,10 +627,11 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
                 payload.sampler.strip() or rep["sampler"],
                 payload.sampling_place.strip() or rep["sampling_place"],
                 sampling_date,
-                payload.sampling_qty.strip() or rep["sampling_qty"],
+                database.FIXED_SAMPLING_QTY,
                 payload.sampling_base.strip() or rep["sampling_base"],
                 payload.inspector.strip() or rep["inspector"],
-                payload.inspection_basis.strip() or rep["inspection_basis"],
+                full_standard,
+                quality_grade,
                 conclusion, status, result, approver, issue_date, now, report_id,
             ),
         )
@@ -645,10 +664,15 @@ def sign_report(report_id: int, user: dict = Depends(_get_user)):
         approver = rep["approver"] or settings.get("inspection_approver", "")
         _business_date_or_400(rep["sampling_date"], "抽样日期")
         issue_date = _business_date_or_400(rep["issue_date"], "签发日期")
+        base_standard = (rep["standard"] or "").strip()
+        full_standard = default_basis_for_standard(base_standard, conn)
+        quality_grade = database.standard_quality_grade(conn, full_standard) or rep["quality_grade"]
         conn.execute(
             """UPDATE inspection_reports SET report_status='已签发', result=?, conclusion=?, approver=?,
-                   issue_date=?, updated_at=? WHERE id=?""",
-            (result, conclusion, approver, issue_date, database.now_str(), report_id),
+                   issue_date=?, sampling_qty=?, inspection_basis=?, quality_grade=?,
+                   updated_at=? WHERE id=?""",
+            (result, conclusion, approver, issue_date, database.FIXED_SAMPLING_QTY,
+             full_standard, quality_grade, database.now_str(), report_id),
         )
         refresh_finished_lot_inspection(conn, rep["finished_lot_id"])
         database.log_action(conn, user, "出厂检验报告签发", rep["report_no"])
@@ -688,11 +712,12 @@ def export_report(report_id: int, user: dict = Depends(_get_user)):
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
         if rep is None:
             raise HTTPException(status_code=404, detail="报告不存在")
+        report = normalize_report_output(rep, conn)
         items = _read_items(conn, report_id)
         settings = _settings(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_inspection_report_xlsx(dict(rep), items, settings))
+    buf = excel_export.to_xlsm(excel_export.build_inspection_report_xlsx(report, items, settings))
     fname = "出厂检验报告_%s.xlsm" % rep["report_no"]
     headers = {
         "Content-Disposition": 'attachment; filename="export.xlsm"; filename*=UTF-8\'\'%s' % quote(fname),
@@ -726,6 +751,7 @@ def build_chain(conn, finished_lot_id):
                 "raw_batch_no": u["raw_batch_no"],
                 "raw_batch_date": u["raw_batch_date"],
                 "yield_rate": u["yield_rate"],
+                "ratio_percent": u["ratio_percent"],
                 "input_qty": u["input_qty"],
                 "raw_used_tons": u["raw_used_tons"],
             }

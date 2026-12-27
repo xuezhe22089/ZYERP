@@ -4,9 +4,23 @@ from PyQt5.QtCore import Qt, pyqtSignal, QSize
 from PyQt5.QtGui import QStandardItem, QStandardItemModel, QBrush, QColor
 from PyQt5.QtWidgets import (
     QTableView, QLabel, QAbstractItemView, QHeaderView, QApplication,
+    QStyledItemDelegate, QStyle, QStyleOptionButton,
 )
 
 _ALIGN = {"left": Qt.AlignLeft, "right": Qt.AlignRight, "center": Qt.AlignCenter}
+
+
+class _ActionDelegate(QStyledItemDelegate):
+    """把 action 列绘制成可点击的小按钮。"""
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionButton()
+        opt.rect = option.rect.adjusted(7, 4, -7, -4)
+        opt.text = str(index.data(Qt.DisplayRole) or "打印")
+        opt.state = QStyle.State_Enabled | QStyle.State_Raised
+        if option.state & QStyle.State_MouseOver:
+            opt.state |= QStyle.State_MouseOver
+        QApplication.style().drawControl(QStyle.CE_PushButton, opt, painter, self.parent())
 
 
 def _format_value(kind, value, fmt=None):
@@ -21,7 +35,7 @@ def _format_value(kind, value, fmt=None):
             return str(value)
     if kind == "qty":
         try:
-            return ("%.3f" % float(value)).rstrip("0").rstrip(".")
+            return "%.2f" % float(value)
         except (TypeError, ValueError):
             return str(value)
     if kind == "money":
@@ -45,6 +59,7 @@ class DataTable(QTableView):
     """
 
     row_activated = pyqtSignal(dict)
+    action_triggered = pyqtSignal(dict, str)
 
     def __init__(self, parent=None, checkable=False, multi_select=False):
         super(DataTable, self).__init__(parent)
@@ -71,6 +86,7 @@ class DataTable(QTableView):
         self.horizontalHeader().setFixedHeight(34)
         self.setShowGrid(True)
         self.doubleClicked.connect(self._on_double_clicked)
+        self.clicked.connect(self._on_clicked)
 
         self._empty_label = QLabel("暂无数据", self)
         self._empty_label.setAlignment(Qt.AlignCenter)
@@ -88,6 +104,8 @@ class DataTable(QTableView):
             width = col.get("width")
             if width:
                 self.setColumnWidth(idx, int(width))
+            if col.get("kind") == "action":
+                self.setItemDelegateForColumn(idx, _ActionDelegate(self))
         self._relayout_empty()
 
     def set_rows(self, rows):
@@ -101,7 +119,10 @@ class DataTable(QTableView):
                 align = col.get("align")
                 if align is None:
                     align = "right" if kind in ("qty", "money", "int") else "left"
-                text = _format_value(kind, row.get(key), col.get("format"))
+                if kind == "action":
+                    text = col.get("action_label") or col.get("title") or "打印"
+                else:
+                    text = _format_value(kind, row.get(key), col.get("format"))
                 item = QStandardItem(text)
                 item.setTextAlignment(_ALIGN.get(align, Qt.AlignLeft) | Qt.AlignVCenter)
                 item.setEditable(False)
@@ -142,7 +163,23 @@ class DataTable(QTableView):
 
     # ---------------- 事件 ----------------
 
+    def _on_clicked(self, index):
+        if not index.isValid() or index.column() >= len(self._columns):
+            return
+        col = self._columns[index.column()]
+        if col.get("kind") != "action":
+            return
+        item = self._model.item(index.row(), 0)
+        if item is not None:
+            row = item.data(Qt.UserRole)
+            if row is not None:
+                self.action_triggered.emit(row, col.get("key", ""))
+
     def _on_double_clicked(self, index):
+        if index.column() < len(self._columns):
+            col = self._columns[index.column()]
+            if col.get("kind") == "action":
+                return
         item = self._model.item(index.row(), 0)
         if item is not None:
             row = item.data(Qt.UserRole)

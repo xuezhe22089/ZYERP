@@ -22,11 +22,11 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PyQt5.QtCore import QDate
 from PyQt5 import sip
-from PyQt5.QtWidgets import QGroupBox, QPushButton, QScrollArea
+from PyQt5.QtWidgets import QApplication, QGroupBox, QPushButton, QScrollArea
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py"]
+PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop"]
 
 _passed = [0]
@@ -107,6 +107,7 @@ def main():
     webbrowser.open_new_tab = _blocked
 
     import desktop.app as dapp
+    import print_screenshot
     from desktop.api_client import ApiError
     from desktop import printing
     from desktop.widgets import dialogs as _dlg
@@ -168,6 +169,10 @@ def main():
         check(res.get("ok") is True, "设置页新增产品成功")
         products = ctx.api.get("/api/products")
         prod = [p for p in products if p["name"] == "五常稻花香2号"][0]
+        check(
+            prod["standard"] == "GB/T19266-2024" and prod["quality_grade"] == "优质一等",
+            "设置页新增产品统一为完整执行标准和标准关联质量等级",
+        )
         pid = prod["id"]
         varieties = ctx.api.get("/api/raw-varieties")
         vid = varieties[0]["id"]
@@ -190,9 +195,22 @@ def main():
         inb.refresh()
         check(len(inb.bottom_tabs()) == 2, "入库页底部两个明细标签")
         html = inb.build_print_html()
-        check("检斤单" in html and "张农户" in html or "李农户" in html, "入库页可生成检斤单打印 HTML")
+        check("检斤单" in html and ("张农户" in html or "李农户" in html) and "地址：" not in html, "入库页可生成不含地址的检斤单打印 HTML")
         pix = printing.render_html_pixmap(html)
         check(not pix.isNull(), "检斤单 HTML 可在 Qt 中渲染为打印图像")
+        check(
+            inb.detail_columns[0]["key"] == "print_action"
+            and inb.detail_columns[1]["key"] == "screenshot_action",
+            "入库明细操作列在打印右侧增加截图",
+        )
+        if print_screenshot.find_edge():
+            inb._on_detail_action(inb.tickets[0], "screenshot_action")
+            ctx.app.processEvents()
+            shot = QApplication.clipboard().image()
+            check(
+                not shot.isNull() and shot.width() >= 1000 and shot.height() >= 600,
+                "点击截图把检斤单打印预览图片复制到电脑剪贴板",
+            )
 
         # ---------------- 检斤单计算器 ----------------
         check(inb.calc_fields_text() == ("", "", "", ""), "计算器初始四个字段为空")
@@ -226,6 +244,7 @@ def main():
 
         # ---------------- 原粮入库布局与闪退兜底 ----------------
         win.resize(1280, 760)
+        ctx.app.processEvents()
         ctx.app.processEvents()
         inb_scroll = inb.findChild(QScrollArea)
         check(inb_scroll is not None, "原粮入库页使用滚动区域承载表单")
@@ -314,11 +333,11 @@ def main():
         check(stats.get("start_date") == "2026-12-20" and stats.get("end_date") == "2026-12-27", "看板区间设为 2026-12-20 至 2026-12-27")
         check(stats.get("range_days") == 8, "看板区间天数为 8")
         ml = home.metric_labels
-        check(ml["total_tons"].text() == "14.960", "看板总计入库重量 14.960 吨")
+        check(ml["total_tons"].text() == "14.96", "看板总计入库重量 14.96 吨")
         check(ml["total_count"].text() == "2", "看板总计入库笔数 2")
-        check(ml["today_tons"].text() == "14.960", "看板今日入库重量 14.960 吨")
+        check(ml["today_tons"].text() == "14.96", "看板今日入库重量 14.96 吨")
         check(ml["today_count"].text() == "2", "看板今日入库笔数 2")
-        check(ml["range_tons"].text() == "14.960", "看板区间入库重量 14.960 吨")
+        check(ml["range_tons"].text() == "14.96", "看板区间入库重量 14.96 吨")
         check(ml["range_count"].text() == "2", "看板区间入库笔数 2")
         check(ml["range_avg"].text() == "1.87", "看板区间日均 14.960/8 = 1.87 吨")
         home.start_edit.setDate(QDate(2026, 12, 21))
@@ -336,12 +355,12 @@ def main():
         check(len(vrows) == len(ctx.api.get("/api/raw-varieties")) + 1, "分品种表行数 = 品种数 + 1（合计行）")
         total_row = vrows[-1]
         check(total_row["name"] == "合计", "分品种表最后一行为合计")
-        check(total_row["today_tons"] == "14.960" and total_row["range_tons"] == "14.960" and total_row["total_tons"] == "14.960",
-              "合计行今日/区间/累计吨数均为 14.960")
-        check(total_row["total_count"] == "2" and total_row["ratio"] == "100.00%" and total_row["remaining"] == "14.960",
-              "合计行笔数 2、占比 100.00%、剩余 14.960")
-        filled = [r for r in vrows[:-1] if r["total_tons"] != "0.000"]
-        empty = [r for r in vrows[:-1] if r["total_tons"] == "0.000"]
+        check(total_row["today_tons"] == "14.96" and total_row["range_tons"] == "14.96" and total_row["total_tons"] == "14.96",
+              "合计行今日/区间/累计吨数均为 14.96")
+        check(total_row["total_count"] == "2" and total_row["ratio"] == "100.00%" and total_row["remaining"] == "14.96",
+              "合计行笔数 2、占比 100.00%、剩余 14.96")
+        filled = [r for r in vrows[:-1] if r["total_tons"] != "0.00"]
+        empty = [r for r in vrows[:-1] if r["total_tons"] == "0.00"]
         check(len(filled) == 1 and filled[0]["ratio"] == "100.00%", "有入库的品种占比 100.00%")
         check(all(r["ratio"] == "0.00%" for r in empty), "其余品种占比 0.00%")
 
@@ -365,8 +384,16 @@ def main():
         prod_page = pages["production"]
         win.switch_module("production", force=True)
         prod_page.refresh()
-        prod_page.fill_form(pid, 2.0, [{"raw_variety_id": vid, "raw_lot_id": raw_lot_id, "input_qty": 3.0}],
+        prod_page.use_second_check.setChecked(True)
+        check(abs(prod_page.input1_edit.value() - 70) < 1e-6 and abs(prod_page.input2_edit.value() - 30) < 1e-6,
+              "生产页启用第二组时默认投放比例 70% 与 30%")
+        prod_page.input2_edit.setValue(20)
+        check("需等于 100%" in prod_page.ratio_sum_label.text(), "生产页实时提示投放比例合计不等于 100%")
+        prod_page.use_second_check.setChecked(False)
+        prod_page.fill_form(pid, 2.0, [{"raw_variety_id": vid, "raw_lot_id": raw_lot_id, "ratio_percent": 100.0}],
                             production_date=TODAY, quality_manager="许国庆")
+        check(abs(prod_page.input1_edit.value() - 100) < 1e-6 and "3.64" in prod_page.used1_label.text(),
+              "生产页单品种投放比例固定 100% 并自动计算扣减原粮")
         p1 = prod_page.submit()
         check(p1.get("batch_no") == TODAY and p1.get("inspection_status") == "待检", "生产页保存成功并生成待检成品批次")
         flots = ctx.api.get("/api/finished-lots", params={"only_available": 1})
@@ -410,17 +437,36 @@ def main():
         check(bool(tpl) and len(tpl.get("items") or []) == 12, "选择成品批次后带出 12 项出厂检验项目")
         check((tpl.get("report") or {}).get("approver") == "许国庆" and (tpl.get("report") or {}).get("inspector") == "李顺志",
               "报告默认批准人许国庆、检验员李顺志")
-        check((tpl.get("report") or {}).get("inspection_basis") == "GB/T19266-2024", "执行标准 GB/T19266 对应检验依据 GB/T19266-2024")
+        tpl_report_smoke = tpl.get("report") or {}
+        check(
+            tpl_report_smoke.get("standard") == "GB/T19266-2024"
+            and tpl_report_smoke.get("quality_grade") == "优质一等"
+            and tpl_report_smoke.get("sampling_qty") == "2kg"
+            and "inspection_basis" not in tpl_report_smoke,
+            "执行标准 GB/T19266 对应完整标准、优质一等和固定抽样数量 2kg",
+        )
         insp.fill_report_items("10.0", "合格")
         rep = insp.submit_report("sign")
         rep_obj = rep.get("report") if isinstance(rep, dict) and rep.get("report") else rep
         report_id = rep_obj["id"]
         check(rep_obj["report_status"] == "已签发" and rep_obj["result"] == "合格", "出厂检验报告签发成功并判定合格 %s" % rep_obj["report_no"])
+        check(
+            rep_obj.get("standard") == "GB/T19266-2024"
+            and rep_obj.get("quality_grade") == "优质一等"
+            and rep_obj.get("sampling_qty") == "2kg"
+            and "inspection_basis" not in rep_obj,
+            "签发出厂检验报告保留完整执行标准、优质一等和固定抽样数量 2kg",
+        )
         flots = ctx.api.get("/api/finished-lots", params={"only_available": 1})
         lot = [f for f in flots if f["id"] == lot_id][0]
         check(lot["inspection_status"] == "合格" and lot["latest_report_id"] == report_id, "成品批次状态联动为合格且指向最新报告")
         rhtml = insp.build_report_print_html({"report": rep_obj, "items": ctx.api.get("/api/inspection-reports/%d" % report_id)["items"]})
-        check("出厂检验报告" in rhtml and "直链淀粉" in rhtml and rep_obj["report_no"] in rhtml, "出厂检验报告打印 HTML 含抬头、12 项与报告编号")
+        check("出厂检验报告" in rhtml and "直链淀粉" in rhtml and rep_obj["report_no"] in rhtml and "10kg" in rhtml, "出厂检验报告打印 HTML 含抬头、12 项、规格与报告编号")
+        check(
+            "GB/T19266-2024" in rhtml and "优质一等" in rhtml and "2kg" in rhtml and "检验依据" not in rhtml,
+            "出厂检验报告打印 HTML 使用完整执行标准、优质一等与固定抽样数量且无检验依据",
+        )
+        check("负责人（批准人）" in rhtml and "签发日期：" in rhtml, "出厂检验报告打印 HTML 保留负责人与签发日期落款行")
         pix2 = printing.render_html_pixmap(rhtml)
         check(not pix2.isNull(), "出厂检验报告 HTML 可在 Qt 中渲染为打印图像")
 
@@ -563,7 +609,7 @@ def main():
         check(rres.get("ok") is True and rres.get("relogin_required") is True, "从备份一键恢复成功并要求重新登录")
         ctx.api.login("admin", "admin123")
         prod_after = [p for p in ctx.api.get("/api/products") if p["id"] == pid][0]
-        check(prod_after["quality_grade"] == "一等", "恢复备份后数据回到备份时状态")
+        check(prod_after["quality_grade"] == "优质一等", "恢复备份后数据回到备份时状态")
 
         # ---------------- 批次追溯 ----------------
         win.switch_module("inventory", force=True)
@@ -679,3 +725,6 @@ if __name__ == "__main__":
         traceback.print_exc()
         sys.stdout.flush()
         os._exit(1)
+
+
+

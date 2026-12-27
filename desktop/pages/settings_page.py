@@ -27,6 +27,21 @@ from .. import theme as T
 DEFAULT_QUALITY_GRADE = "优质一等"
 
 
+def _grade_for_standard(standards, standard, fallback=""):
+    std = (standard or "").strip()
+    for row in standards or []:
+        if isinstance(row, dict) and row.get("name") == std:
+            grade = (row.get("quality_grade") or "").strip()
+            if grade:
+                return grade
+    text = std.upper().replace(" ", "")
+    if "19266" in text:
+        return "优质一等"
+    if "1354" in text:
+        return "一级"
+    return fallback
+
+
 def _local_lan_ips():
     """返回本机局域网 IPv4，优先返回默认出网网卡地址，去重且过滤回环/链路本地。"""
     ips = []
@@ -150,14 +165,14 @@ class SettingsPage(BasePage):
         bar.addWidget(self.btn_edit_standard)
         bar.addStretch(1)
         vbox.addLayout(bar)
-        hint = QLabel("执行标准统一在这里维护，产品资料及电脑端、手机端生产记录的下拉选项都读取这里；修改标准名称会同步更新所有已保存单据和导出内容。")
+        hint = QLabel("执行标准和质量等级统一在这里维护，产品资料、生产管理、检验台账、库存、出库及打印导出全部读取这里；修改执行标准或质量等级会全局同步所有产品和单据。")
         hint.setWordWrap(True)
         vbox.addWidget(hint)
         self.standards_table = DataTable(page)
         self.standards_table.set_columns([
             {"key": "id", "title": "ID", "width": 60, "align": "center"},
-            {"key": "name", "title": "执行标准", "width": 190},
-            {"key": "basis", "title": "检验依据", "width": 220},
+            {"key": "name", "title": "执行标准", "width": 210},
+            {"key": "quality_grade", "title": "质量等级", "width": 130},
             {"key": "product_count", "title": "引用产品", "width": 90, "align": "center"},
             {"key": "record_count", "title": "引用单据", "width": 90, "align": "center"},
             {"key": "created_at", "title": "创建时间", "width": 160},
@@ -483,15 +498,15 @@ class SettingsPage(BasePage):
         dlg.setMinimumWidth(440)
         form = QGridLayout(dlg)
         name_edit = QLineEdit((row or {}).get("name", ""))
-        name_edit.setPlaceholderText("例如 GB/T19266")
-        basis_edit = QLineEdit((row or {}).get("basis", ""))
-        basis_edit.setPlaceholderText("留空则按标准名称自动生成")
+        name_edit.setPlaceholderText("例如 GB/T19266-2024")
+        grade_edit = QLineEdit((row or {}).get("quality_grade", ""))
+        grade_edit.setPlaceholderText("例如 优质一等")
         form.addWidget(QLabel("执行标准"), 0, 0)
         form.addWidget(name_edit, 0, 1)
-        form.addWidget(QLabel("检验依据"), 1, 0)
-        form.addWidget(basis_edit, 1, 1)
+        form.addWidget(QLabel("质量等级"), 1, 0)
+        form.addWidget(grade_edit, 1, 1)
         if row:
-            warn_label = QLabel("修改标准名称会同步更新产品资料、生产记录、成品库存、出厂检验报告、出库单和销售记录，之后导出或打印的文件也会使用新标准。")
+            warn_label = QLabel("修改执行标准或质量等级会同步更新产品资料、生产记录、成品库存、出厂检验报告、出库单和销售记录。")
             warn_label.setWordWrap(True)
             form.addWidget(warn_label, 2, 0, 1, 2)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -502,9 +517,9 @@ class SettingsPage(BasePage):
             return None
         name = name_edit.text().strip()
         if not name:
-            dialogs.error(self, "请填写执行标准名称")
+            dialogs.error(self, "请填写执行标准")
             return None
-        return {"name": name, "basis": basis_edit.text().strip()}
+        return {"name": name, "quality_grade": grade_edit.text().strip()}
 
     def _add_standard_dialog(self):
         values = self._standard_dialog()
@@ -530,8 +545,13 @@ class SettingsPage(BasePage):
         if values["name"] != (row.get("name") or ""):
             ok = dialogs.confirm(
                 self,
-                "标准名称将从「%s」改为「%s」，并同步更新所有产品、生产记录、库存、检验报告、出库单和销售记录。确定继续吗？"
-                % (row.get("name") or "", values["name"]),
+                "执行标准和质量等级将从「%s / %s」更新为「%s / %s」，并同步更新所有产品、生产记录、库存、检验报告、出库单和销售记录。确定继续吗？"
+                % (
+                    row.get("name") or "",
+                    row.get("quality_grade") or "",
+                    values["name"],
+                    values.get("quality_grade") or "",
+                ),
                 "全局修改执行标准",
             )
             if not ok:
@@ -603,15 +623,40 @@ class SettingsPage(BasePage):
             if isinstance(s, dict) and s.get("name")
         ]
         if not standard_names:
-            standard_names = ["GB/T19266", "GB/T1354"]
+            standard_names = ["GB/T19266-2024", "GB/T1354-2018"]
         standard_combo.addItems(standard_names)
         current_standard = (row.get("standard") if row else "") or standard_names[0]
         if standard_combo.findText(current_standard) < 0:
-            standard_combo.addItem(current_standard)
+            matched = None
+            for name in standard_names:
+                if _grade_for_standard(self._standards, name) and (
+                    ("19266" in current_standard and "19266" in name)
+                    or ("1354" in current_standard and "1354" in name)
+                ):
+                    matched = name
+                    break
+            if matched:
+                current_standard = matched
+            else:
+                standard_combo.addItem(current_standard)
         standard_combo.setCurrentText(current_standard)
         eagle_check = QCheckBox("使用鹰标")
         eagle_check.setChecked(bool(row.get("eagle_mark")) if row else False)
-        grade_edit = QLineEdit(row.get("quality_grade") if row else DEFAULT_QUALITY_GRADE)
+        grade_edit = QLineEdit()
+        grade_edit.setReadOnly(True)
+        grade_edit.setToolTip("质量等级跟随执行标准，在系统管理→执行标准统一维护")
+
+        def _sync_grade(*_args):
+            grade_edit.setText(
+                _grade_for_standard(
+                    self._standards,
+                    standard_combo.currentText(),
+                    (row or {}).get("quality_grade") or DEFAULT_QUALITY_GRADE,
+                )
+            )
+
+        standard_combo.currentTextChanged.connect(_sync_grade)
+        _sync_grade()
         active_check = QCheckBox("启用")
         active_check.setChecked(bool(row.get("active")) if row else True)
         form.addWidget(QLabel("产品名称"), 0, 0)

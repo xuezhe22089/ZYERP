@@ -6,9 +6,9 @@ import time
 
 from PyQt5.QtCore import Qt, QDate, QEvent, QTimer
 from PyQt5 import sip
-from PyQt5.QtGui import QDoubleValidator, QColor
+from PyQt5.QtGui import QDoubleValidator, QColor, QImage
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QGroupBox,
+    QWidget, QApplication, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QGroupBox,
     QFrame, QLabel, QLineEdit, QComboBox, QDateEdit, QPushButton,
     QDoubleSpinBox, QCheckBox, QScrollArea, QSizePolicy, QLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
@@ -23,6 +23,7 @@ from .. import theme
 from .. import split_calc
 from ..api_client import ApiError
 import excel_export
+import print_screenshot
 
 
 def _to_float(value):
@@ -54,7 +55,7 @@ def _trim_number(value, decimals):
 
 
 def _fmt_qty(value):
-    return "%.3f" % _to_float(value)
+    return "%.2f" % _to_float(value)
 
 
 def _fmt_money(value):
@@ -166,7 +167,7 @@ class InboundPage(BasePage):
         self.jin_price_edit.setMinimumWidth(96)
         self.jin_price_edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
 
-        self.net_label = QLabel("0.000")
+        self.net_label = QLabel("0.00")
         self.net_label.setAlignment(Qt.AlignCenter)
         self.amount_label = QLabel("0.00")
         self.amount_label.setAlignment(Qt.AlignCenter)
@@ -568,7 +569,7 @@ class InboundPage(BasePage):
         for i, car in enumerate(self._split_cars):
             item_no = QTableWidgetItem(str(car["car_no"]))
             item_tare = QTableWidgetItem("%.2f" % car["tare"])
-            item_weight = QTableWidgetItem("%.3f" % car["weight"])
+            item_weight = QTableWidgetItem("%.2f" % car["weight"])
             # 最后一车单价承担补差，保留 4 位小数；前几车显示标准吨价 2 位
             price_text = "%.4f" % car["unit_price"] if i == rows - 1 else "%.2f" % car["unit_price"]
             item_price = QTableWidgetItem(price_text)
@@ -594,7 +595,7 @@ class InboundPage(BasePage):
             total_weight = sum(float(car["weight"]) for car in self._split_cars)
             total_amount = sum(float(car["amount"]) for car in self._split_cars)
             self.split_totals_label.setText(
-                "合计：%d 车    合计车重：%.3f 吨    合计金额：%.2f 元"
+                "合计：%d 车    合计车重：%.2f 吨    合计金额：%.2f 元"
                 % (rows, total_weight, total_amount)
             )
         else:
@@ -667,6 +668,10 @@ class InboundPage(BasePage):
         # 入库明细表 + 筛选栏
         self.detail_table = DataTable()
         self.detail_columns = [
+            {"key": "print_action", "title": "打印", "width": 70, "align": "center",
+             "kind": "action", "action_label": "打印"},
+            {"key": "screenshot_action", "title": "截图", "width": 70, "align": "center",
+             "kind": "action", "action_label": "截图"},
             {"key": "ticket_no", "title": "检斤单号", "width": 130},
             {"key": "inbound_date", "title": "入库日期", "width": 100},
             {"key": "variety_name", "title": "品种", "width": 110},
@@ -685,6 +690,7 @@ class InboundPage(BasePage):
             {"key": "remark", "title": "备注", "width": 120},
         ]
         self.detail_table.set_columns(self.detail_columns)
+        self.detail_table.action_triggered.connect(self._on_detail_action)
 
         filter_box = QGroupBox("筛选")
         filter_row = QHBoxLayout(filter_box)
@@ -1183,6 +1189,33 @@ class InboundPage(BasePage):
     def on_print_preview(self):
         html = self.build_print_html()
         printing.preview_html(self, html, "检斤单打印预览")
+
+    def _on_detail_action(self, row, key):
+        if not row:
+            return
+        if key == "print_action":
+            html = self.build_print_html(row)
+            printing.preview_html(self, html, "检斤单打印预览")
+            return
+        if key == "screenshot_action":
+            self._copy_ticket_screenshot(row)
+
+    def _copy_ticket_screenshot(self, row):
+        try:
+            ticket = row or self._selected_ticket() or {}
+            company = self.settings.get("company_name", "五常市志盈米业有限公司")
+            png = print_screenshot.ticket_preview_png(ticket, company)
+            image = QImage()
+            if not image.loadFromData(png, "PNG"):
+                raise RuntimeError("截图数据无效")
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError("无法访问系统剪贴板")
+            clipboard.setImage(image)
+            self.status_message.emit("截图已复制到剪贴板")
+        except Exception as exc:
+            dialogs.error(self, "截图失败：%s" % exc, "截图失败")
+            self.status_message.emit("截图失败")
 
     def on_export(self):
         path = dialogs.choose_save_path(self, "入库明细_%s.xlsm" % QDate.currentDate().toString("yyyyMMdd"))

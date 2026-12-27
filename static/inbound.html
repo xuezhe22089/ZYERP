@@ -29,7 +29,7 @@
         <div class="field span2"><label>备注</label><input type="text" id="remark" placeholder="选填"></div>
       </div>
       <div class="hint" id="lotHint" style="margin-top:8px;"></div>
-      <div class="calc-box" id="calcBox">净重：0.000 吨　金额：¥0.00</div>
+      <div class="calc-box" id="calcBox">净重：0.00 吨　金额：¥0.00</div>
       <div class="form-actions">
         <button class="btn btn-primary" id="saveBtn" type="submit">保存检斤入库</button>
         <button class="btn" id="clearBtn" type="button">清空</button>
@@ -68,8 +68,8 @@
   <div class="card" id="listCard">
     <div class="card-head"><h2>最近检斤入库记录</h2><span class="hint">显示最近 100 条</span></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>经手人</th><th>操作</th></tr></thead>
-      <tbody id="listBody"><tr><td colspan="12" class="empty">加载中...</td></tr></tbody>
+      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>买受人</th><th>经手人</th><th>操作</th></tr></thead>
+      <tbody id="listBody"><tr><td colspan="13" class="empty">加载中...</td></tr></tbody>
     </table></div>
   </div>
 </main>
@@ -117,7 +117,7 @@
       var price = ZY.num(document.getElementById('unit_price').value);
       var net = roundTo(Math.max(gross - tare, 0), 3);
       var amount = roundTo(net * price, 2);
-      document.getElementById('calcBox').textContent = '净重：' + net.toFixed(3) + ' 吨　金额：¥' + ZY.money(amount);
+      document.getElementById('calcBox').textContent = '净重：' + net.toFixed(2) + ' 吨　金额：¥' + ZY.money(amount);
     }
     function onUnitPriceInput() {
       if (priceSyncing) return;
@@ -200,7 +200,7 @@
         hint.textContent = '将并入 ' + dateStr + ' ' + variety.name + ' 新日批次。';
       } else {
         hint.textContent = '将并入 ' + dateStr + ' ' + variety.name + ' 日批次（' + (lot.batch_no || '') +
-          '），当前剩余 ' + Number(lot.qty_remaining || 0).toFixed(3) + ' 吨，加权均价 ' +
+          '），当前剩余 ' + Number(lot.qty_remaining || 0).toFixed(2) + ' 吨，加权均价 ' +
           ZY.money(lot.avg_price || 0) + ' 元/吨。';
       }
     }
@@ -459,7 +459,7 @@
         html += '<tr class="' + cls + '">' +
           '<td>' + car.car_no + '</td>' +
           '<td>' + Number(car.tare).toFixed(2) + '</td>' +
-          '<td>' + Number(car.weight).toFixed(3) + '</td>' +
+          '<td>' + Number(car.weight).toFixed(2) + '</td>' +
           '<td>' + priceText + '</td>' +
           '<td>' + Number(car.amount).toFixed(2) + '</td>' +
           '<td><button type="button" class="btn btn-sm split-fill-btn" data-idx="' + i + '"' + (saved ? ' disabled' : '') + '>' +
@@ -468,7 +468,7 @@
       });
       tbody.innerHTML = html;
       document.getElementById('split_totals_label').textContent =
-        '合计：' + rows + ' 车　　合计车重：' + sumWeight.toFixed(3) + ' 吨　　合计金额：' + sumAmount.toFixed(2) + ' 元';
+        '合计：' + rows + ' 车　　合计车重：' + sumWeight.toFixed(2) + ' 吨　　合计金额：' + sumAmount.toFixed(2) + ' 元';
     }
     function clearSplitCurrentCar() {
       document.getElementById('gross_weight').value = '0';
@@ -488,7 +488,7 @@
       var priceEl = document.getElementById('unit_price');
       var isLast = index === splitCars.length - 1;
       tareEl.value = Number(car.tare).toFixed(2);
-      grossEl.value = roundTo(Number(car.weight) + Number(car.tare), 3).toFixed(3);
+      grossEl.value = roundTo(Number(car.weight) + Number(car.tare), 3).toFixed(2);
       priceEl.value = isLast ? Number(car.unit_price).toFixed(4) : Number(car.unit_price).toFixed(2);
       splitActiveIndex = index;
       splitFilled[index] = true;
@@ -559,12 +559,41 @@
       var html = '';
       rows.slice(0, 100).forEach(function (r) {
         html += '<tr><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
-          '<td class="num">' + Number(r.gross_weight).toFixed(3) + '</td><td class="num">' + Number(r.tare_weight).toFixed(3) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(3) + '</b></td>' +
-          '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td>' +
-          '<td class="actions"><a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a></td></tr>';
+          '<td class="num">' + Number(r.gross_weight).toFixed(2) + '</td><td class="num">' + Number(r.tare_weight).toFixed(2) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(2) + '</b></td>' +
+          '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.buyer || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td>' +
+          '<td class="actions"><a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a> ' +
+          '<button type="button" class="btn btn-sm" data-shot-id="' + r.id + '">截图</button></td></tr>';
       });
-      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="12" class="empty">暂无入库记录</td></tr>';
+      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="13" class="empty">暂无入库记录</td></tr>';
     }
+
+    document.getElementById('listBody').addEventListener('click', async function (event) {
+      var btn = event.target.closest ? event.target.closest('[data-shot-id]') : null;
+      if (!btn) return;
+      var ticketId = btn.getAttribute('data-shot-id');
+      var original = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '截图中...';
+      try {
+        if (!navigator.clipboard || !window.ClipboardItem) {
+          throw new Error('当前浏览器不支持复制图片到剪贴板，请使用 Edge 或 Chrome 打开');
+        }
+        var resp = await fetch('/api/raw/inbound/' + ticketId + '/screenshot', { credentials: 'same-origin' });
+        if (!resp.ok) {
+          var msg = '生成截图失败';
+          try { var err = await resp.json(); if (err && err.detail) msg = err.detail; } catch (e) {}
+          throw new Error(msg);
+        }
+        var blob = await resp.blob();
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        ZY.toast('检斤单打印预览截图已复制到剪贴板');
+      } catch (err) {
+        ZY.toast(err && err.message ? err.message : '复制截图失败');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+    });
 
     function openTicketModal(res, payload) {
       if (mobile || !res || !res.ticket_id) return;

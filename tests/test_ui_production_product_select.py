@@ -18,7 +18,7 @@ import traceback
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py"]
+PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop"]
 _passed = 0
 _failed = []
@@ -107,7 +107,7 @@ def main():
 
             combo = page.product_combo
             check(combo.count() == 2, "生产页加载 2 个可用产品")
-            check(page.standard_combo.currentData() in ("GB/T19266", "GB/T1354"),
+            check(page.standard_combo.currentData() in ("GB/T19266-2024", "GB/T1354-2018"),
                   "初始执行标准控件可用")
 
             # 模拟用户输入关键字筛选
@@ -130,9 +130,9 @@ def main():
             check(isinstance(cur, dict) and cur.get("name") == "珍珠米",
                   "鼠标点击下拉项后 current_product 为珍珠米")
             check("珍珠米" in combo.currentText(), "选中后产品框显示珍珠米")
-            check(page.standard_combo.currentData() == "GB/T1354"
+            check(page.standard_combo.currentData() == "GB/T1354-2018"
                   and page.grade_edit.text() == "一级" and page.eagle_check.isChecked() is False,
-                  "选中产品后执行标准 GB/T1354 自动带出质量等级一级/鹰标")
+                  "选中产品后执行标准 GB/T1354-2018 自动带出质量等级一级/鹰标")
 
             # 右侧“可用原粮批次”双击填入当前组
             page.refresh()
@@ -176,9 +176,9 @@ def main():
             check(isinstance(cur, dict) and cur.get("id") == pearl["id"]
                   and cur.get("name") == "珍珠米（新）" and cur.get("spec_kg") == 7.5,
                   "产品资料更新后切回生产页，产品下拉同步为新名称/规格且保持当前选择")
-            check(page.standard_combo.currentData() == "GB/T19266"
+            check(page.standard_combo.currentData() == "GB/T19266-2024"
                   and page.grade_edit.text() == "优质一等" and page.eagle_check.isChecked() is True,
-                  "产品资料更新后执行标准 GB/T19266 自动带出质量等级优质一等/鹰标")
+                  "产品资料更新后执行标准 GB/T19266-2024 自动带出质量等级优质一等/鹰标")
             lot_row = [l for l in page.finished_lots if l.get("product_id") == pearl["id"]]
             check(bool(lot_row) and lot_row[0].get("product_name") == "珍珠米（新）"
                   and abs(float(lot_row[0].get("spec_kg") or 0) - 7.5) < 1e-9,

@@ -29,31 +29,32 @@
         <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动用生产日期"></div>
         <div class="field"><label>成品数量（吨）</label><input type="number" id="finished_tons" step="0.001" min="0" required></div>
         <div class="field"><label>执行标准</label><select id="standard"></select></div>
-        <div class="field"><label>质量等级</label><input type="text" id="quality_grade" value="优质一等"></div>
+        <div class="field"><label>质量等级</label><input type="text" id="quality_grade" value="优质一等" readonly title="质量等级跟随执行标准，在系统管理→执行标准统一维护"></div>
         <div class="field checkbox-line"><label><input type="checkbox" id="eagle_mark"> 使用鹰标</label></div>
         <div class="field"><label>质检员</label><input type="text" id="quality_manager"></div>
       </div>
       <div class="calc-box" id="productInfo">请选择产品</div>
 
-      <div class="section-title" style="margin-top:16px;">原粮领用（按日批次扣减）</div>
+      <div class="section-title" style="margin-top:16px;">原粮领用（按成品数量比例分摊）</div>
       <div class="usage-grid">
         <div class="field"><label>原粮品种 1</label><select id="v1"></select></div>
         <div class="field"><label>原粮批次 1</label><div class="field-row"><select id="lot1"></select><button type="button" class="btn btn-sm" id="pickLot1">选择批次</button></div></div>
-        <div class="field"><label>投放数量（吨）</label><input type="number" id="input1" step="0.001" min="0" placeholder="投入的原粮吨数"></div>
+        <div class="field"><label>投放比例（%）</label><input type="number" id="input1" step="0.01" min="0" max="100" value="100" readonly></div>
         <div class="field"><label>扣减原粮（吨）</label><input type="text" id="used1" readonly></div>
       </div>
       <div class="field checkbox-line" style="padding-top:0;margin-bottom:8px;"><label><input type="checkbox" id="useSecond"> 启用第二组原粮领用</label></div>
       <div class="usage-grid" id="usage2" style="display:none;">
         <div class="field"><label>原粮品种 2</label><select id="v2"></select></div>
         <div class="field"><label>原粮批次 2</label><div class="field-row"><select id="lot2"></select><button type="button" class="btn btn-sm" id="pickLot2">选择批次</button></div></div>
-        <div class="field"><label>投放数量（吨）</label><input type="number" id="input2" step="0.001" min="0"></div>
+        <div class="field"><label>投放比例（%）</label><input type="number" id="input2" step="0.01" min="0" max="100"></div>
         <div class="field"><label>扣减原粮（吨）</label><input type="text" id="used2" readonly></div>
       </div>
       <div class="field"><label>备注</label><input type="text" id="remark" placeholder="选填"></div>
+      <div class="form-actions" style="margin-bottom:4px;"><span class="hint" id="ratioSumHint">投放比例合计：100%</span></div>
       <div class="form-actions">
         <button class="btn btn-primary" id="saveBtn" type="submit">保存生产记录</button>
         <button class="btn" id="clearBtn" type="button">清空</button>
-        <span class="hint">原粮扣减吨数 = 投放数量 ÷ 出米率，保留两位小数</span>
+        <span class="hint">扣减原粮 = 成品数量 × 投放比例 ÷ 对应品种出米率，保留两位小数</span>
       </div>
     </form>
   </div>
@@ -90,6 +91,8 @@
     stdSel.innerHTML = standards.map(function (s) {
       return '<option value="' + ZY.esc(s.name) + '">' + ZY.esc(s.name) + '</option>';
     }).join('');
+    var standardGradeMap = {};
+    standards.forEach(function (s) { standardGradeMap[s.name] = s.quality_grade || ''; });
     var pSel = document.getElementById('product_id');
     pSel.innerHTML = '<option value="">请选择产品</option>' + products.map(function (p) {
       return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
@@ -170,6 +173,7 @@
         '　等级：' + (p.quality_grade || '');
     }
     function gradeForStandard(std) {
+      if (standardGradeMap[std]) return standardGradeMap[std];
       var text = String(std || '').toUpperCase().replace(/\s+/g, '');
       if (text.indexOf('19266') >= 0) return '优质一等';
       if (text.indexOf('1354') >= 0) return '一级';
@@ -184,11 +188,26 @@
       updateProductInfo();
       if (!p) return;
       if (p.standard && !Array.prototype.some.call(stdSel.options, function (o) { return o.value === p.standard; })) {
-        stdSel.insertAdjacentHTML('beforeend', '<option value="' + ZY.esc(p.standard) + '">' + ZY.esc(p.standard) + '</option>');
+        var matchedStd = '';
+        var pNorm = String(p.standard || '').toUpperCase().replace(/\s+/g, '');
+        Array.prototype.some.call(stdSel.options, function (o) {
+          var oNorm = String(o.value || '').toUpperCase().replace(/\s+/g, '');
+          if ((pNorm.indexOf('19266') >= 0 && oNorm.indexOf('19266') >= 0) ||
+              (pNorm.indexOf('1354') >= 0 && oNorm.indexOf('1354') >= 0)) {
+            matchedStd = o.value;
+            return true;
+          }
+          return false;
+        });
+        if (matchedStd) {
+          p.standard = matchedStd;
+        } else {
+          stdSel.insertAdjacentHTML('beforeend', '<option value="' + ZY.esc(p.standard) + '">' + ZY.esc(p.standard) + '</option>');
+        }
       }
       stdSel.value = p.standard || '';
       document.getElementById('eagle_mark').checked = !!p.eagle_mark;
-      document.getElementById('quality_grade').value = gradeForStandard(p.standard) || p.quality_grade || '优质一等';
+      document.getElementById('quality_grade').value = gradeForStandard(stdSel.value) || p.quality_grade || '优质一等';
     });
 
     var varieties = await ZY.api('/api/raw-varieties');
@@ -212,25 +231,63 @@
     function updateUsed(vSel, lotSel, inputEl, usedEl) {
       var vid = parseInt(vSel.value, 10);
       var v = varieties.find(function (x) { return x.id === vid; });
-      var qty = ZY.num(inputEl.value);
-      if (v && qty > 0) {
-        usedEl.value = (qty / ZY.num(v.yield_rate)).toFixed(2) + ' 吨';
-      } else {
+      var finished = ZY.num(document.getElementById('finished_tons').value);
+      var ratio = vid && v && (inputEl.id === 'input1' && !document.getElementById('useSecond').checked) ? 100 : ZY.num(inputEl.value);
+      if (!v || finished <= 0 || ratio <= 0) {
         usedEl.value = '';
+        return;
       }
+      var allocated = finished * ratio / 100;
+      var rate = ZY.num(v.yield_rate);
+      usedEl.value = rate > 0 ? (allocated / rate).toFixed(2) + ' 吨' : '';
+    }
+    function updateRatioSum() {
+      var hint = document.getElementById('ratioSumHint');
+      var on = document.getElementById('useSecond').checked;
+      if (!on) {
+        hint.textContent = '投放比例合计：100%';
+        hint.style.color = '';
+        return;
+      }
+      var total = ZY.num(input1.value) + ZY.num(input2.value);
+      if (Math.abs(total - 100) < 0.001) {
+        hint.textContent = '投放比例合计：100%';
+        hint.style.color = '';
+      } else {
+        hint.textContent = '投放比例合计：' + total + '%（需等于 100%）';
+        hint.style.color = '#C0392B';
+      }
+    }
+    function recalcAll() {
+      updateUsed(v1, lot1, input1, used1);
+      updateUsed(v2, lot2, input2, used2);
+      updateRatioSum();
     }
     var v1 = document.getElementById('v1'), lot1 = document.getElementById('lot1'), input1 = document.getElementById('input1'), used1 = document.getElementById('used1');
     var v2 = document.getElementById('v2'), lot2 = document.getElementById('lot2'), input2 = document.getElementById('input2'), used2 = document.getElementById('used2');
     fillVariety(v1); fillVariety(v2);
     fillLots(v1, lot1, input1, used1);
     v1.addEventListener('change', function () { fillLots(v1, lot1, input1, used1); });
-    input1.addEventListener('input', function () { updateUsed(v1, lot1, input1, used1); });
+    input1.addEventListener('input', recalcAll);
     v2.addEventListener('change', function () { fillLots(v2, lot2, input2, used2); });
-    input2.addEventListener('input', function () { updateUsed(v2, lot2, input2, used2); });
+    input2.addEventListener('input', recalcAll);
+    document.getElementById('finished_tons').addEventListener('input', recalcAll);
     document.getElementById('useSecond').addEventListener('change', function () {
       var on = this.checked;
       document.getElementById('usage2').style.display = on ? 'grid' : 'none';
-      if (on) fillLots(v2, lot2, input2, used2);
+      if (on) {
+        if (ZY.num(input1.value) === 100 && ZY.num(input2.value) === 0) {
+          input1.value = '70';
+          input2.value = '30';
+        }
+        input1.readOnly = false;
+        fillLots(v2, lot2, input2, used2);
+      } else {
+        input1.value = '100';
+        input2.value = '';
+        input1.readOnly = true;
+      }
+      recalcAll();
     });
 
     function openLotPicker(group) {
@@ -279,12 +336,17 @@
         if (!cb.checked) {
           cb.checked = true;
           document.getElementById('usage2').style.display = 'grid';
+          if (ZY.num(input1.value) === 100 && ZY.num(input2.value) === 0) {
+            input1.value = '70';
+            input2.value = '30';
+          }
+          input1.readOnly = false;
         }
       }
       target.v.value = String(lot.variety_id);
       fillLots(target.v, target.lot, target.input, target.used);
       target.lot.value = String(lot.id);
-      updateUsed(target.v, target.lot, target.input, target.used);
+      recalcAll();
       ZY.closeModal();
     }
     document.getElementById('pickLot1').addEventListener('click', function () { openLotPicker(1); });
@@ -292,15 +354,16 @@
     updateProductInfo();
 
     function clearForm() {
-      ['batch_no', 'finished_tons', 'input1', 'input2', 'remark'].forEach(function (id) {
+      ['batch_no', 'finished_tons', 'input2', 'remark'].forEach(function (id) {
         document.getElementById(id).value = '';
       });
+      input1.value = '100';
+      input1.readOnly = true;
       used1.value = '';
       used2.value = '';
       document.getElementById('useSecond').checked = false;
       document.getElementById('usage2').style.display = 'none';
-      updateUsed(v1, lot1, input1, used1);
-      updateUsed(v2, lot2, input2, used2);
+      recalcAll();
     }
     document.getElementById('clearBtn').addEventListener('click', function () {
       clearForm();
@@ -319,8 +382,12 @@
       var html = '';
       rows.slice(0, 150).forEach(function (r) {
         var rawText = '';
-        if (r.raw_variety1) rawText += ZY.esc(r.raw_variety1) + ' / ' + ZY.esc(r.raw_batch1) + ' / ' + Number(r.raw_used1 || 0).toFixed(2) + '吨';
-        if (r.raw_variety2) rawText += '<br>' + ZY.esc(r.raw_variety2) + ' / ' + ZY.esc(r.raw_batch2) + ' / ' + Number(r.raw_used2 || 0).toFixed(2) + '吨';
+        function rawUsageText(name, batch, ratio, used) {
+          var ratioPart = (ratio === null || ratio === undefined) ? '' : ' / 比例 ' + Number(ratio).toFixed(2) + '%';
+          return ZY.esc(name) + ' / ' + ZY.esc(batch) + ratioPart + ' / 扣减 ' + Number(used || 0).toFixed(2) + '吨';
+        }
+        if (r.raw_variety1) rawText += rawUsageText(r.raw_variety1, r.raw_batch1, r.raw_ratio1, r.raw_used1);
+        if (r.raw_variety2) rawText += '<br>' + rawUsageText(r.raw_variety2, r.raw_batch2, r.raw_ratio2, r.raw_used2);
         html += '<tr><td>' + r.seq + '</td><td><b>' + ZY.esc(r.batch_no) + '</b></td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
           '<td class="num">' + r.spec_kg + 'kg</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
           '<td class="num"><b>' + ZY.tons(r.finished_tons) + '</b></td><td>' + (rawText || '-') + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td class="hint">' + ZY.esc(r.created_at) + '</td></tr>';
@@ -336,14 +403,26 @@
       if (!pSel.value) { ZY.toast('请选择产品'); return; }
       if (!document.getElementById('production_date').value) { ZY.toast('请选择生产日期'); return; }
       if (ZY.num(document.getElementById('finished_tons').value) <= 0) { ZY.toast('成品数量必须大于 0'); return; }
-      if (!v1.value || !lot1.value || ZY.num(input1.value) <= 0) {
-        ZY.toast('请完整填写第一组原粮领用（品种、批次、投放数量）');
+      var second = document.getElementById('useSecond').checked;
+      var ratio1 = second ? ZY.num(input1.value) : 100;
+      var ratio2 = second ? ZY.num(input2.value) : 0;
+      if (!v1.value || !lot1.value || ratio1 <= 0) {
+        ZY.toast('请完整填写第一组原粮领用（品种、批次、投放比例）');
         return;
       }
-      usages.push({ raw_variety_id: parseInt(v1.value, 10), raw_lot_id: parseInt(lot1.value, 10), input_qty: ZY.num(input1.value) });
-      if (document.getElementById('useSecond').checked) {
-        if (!v2.value || !lot2.value || ZY.num(input2.value) <= 0) { ZY.toast('已启用第二组原粮领用，请把品种、批次、投放数量填写完整'); return; }
-        usages.push({ raw_variety_id: parseInt(v2.value, 10), raw_lot_id: parseInt(lot2.value, 10), input_qty: ZY.num(input2.value) });
+      if (second) {
+        if (!v2.value || !lot2.value || ratio2 <= 0) {
+          ZY.toast('已启用第二组原粮领用，请把品种、批次、投放比例填写完整');
+          return;
+        }
+        if (Math.abs(ratio1 + ratio2 - 100) > 0.001) {
+          ZY.toast('两组原粮领用的投放比例合计必须等于 100%');
+          return;
+        }
+      }
+      usages.push({ raw_variety_id: parseInt(v1.value, 10), raw_lot_id: parseInt(lot1.value, 10), ratio_percent: ratio1 });
+      if (second) {
+        usages.push({ raw_variety_id: parseInt(v2.value, 10), raw_lot_id: parseInt(lot2.value, 10), ratio_percent: ratio2 });
       }
       var payload = {
         product_id: parseInt(pSel.value, 10),

@@ -24,7 +24,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py"]
+PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop"]
 
 _passed = [0]
@@ -313,7 +313,7 @@ def main():
             check(abs(gross - tare - expected_weights[i]) < 1e-6, "第 %d 车毛重-皮重=净重" % (i + 1))
             check(abs(page.price_edit.value() - 2600.0) < 1e-6, "第 %d 车单价同步为 2600" % (i + 1))
             check(abs(page.jin_price_edit.value() - 1.3) < 1e-6, "第 %d 车斤价同步为 1.3" % (i + 1))
-            check(page.net_label.text() == ("%.3f" % expected_weights[i]), "第 %d 车净重标签正确" % (i + 1))
+            check(page.net_label.text() == ("%.2f" % expected_weights[i]), "第 %d 车净重标签正确" % (i + 1))
 
             page.on_save()
             ctx.app.processEvents()

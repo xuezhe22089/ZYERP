@@ -10,6 +10,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
 
+import database
+
 THIN = Side(style="thin", color="000000")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -49,6 +51,16 @@ def general_num(v):
             return str(int(round(f)))
         return ("%.3f" % f).rstrip("0").rstrip(".")
     return str(v)
+
+
+def weight_num(v):
+    """重量展示统一两位小数；数据库与计算仍保留三位。"""
+    if v is None or v == "":
+        return ""
+    try:
+        return "%.2f" % float(v)
+    except (TypeError, ValueError):
+        return str(v)
 
 
 def write_outbound_block(ws, order, start_row):
@@ -214,7 +226,7 @@ def write_production_sheet(ws, rows):
             cell.border = BORDER
             cell.font = Font(name=FONT_SONG, size=font_sizes[c - 1])
             cell.alignment = CENTER_NW
-            cell.number_format = "General"
+            cell.number_format = "0.00" if c in (6, 9, 14) else "General"
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -496,6 +508,7 @@ def write_inspection_block(ws, start_row, rec, settings):
         cell = ws.cell(row=base + r_off, column=c, value=value)
         cell.font = font
         cell.alignment = align
+    ws.cell(row=base + 5, column=4).number_format = "0.00"
 
     # 数据区 A3:F5 全网格边框
     for r in range(base + 3, base + 6):
@@ -688,7 +701,7 @@ def write_inbound_detail_sheet(ws, rows):
         ws.cell(row=r, column=4).number_format = "@"
         ws.cell(row=r, column=5).number_format = "@"
         for c in (6, 7, 8):
-            ws.cell(row=r, column=c).number_format = "0.000"
+            ws.cell(row=r, column=c).number_format = "0.00"
         ws.cell(row=r, column=9).number_format = "0.00"
         ws.cell(row=r, column=10).number_format = "0.00"
         ws.row_dimensions[r].height = 15.6
@@ -720,48 +733,70 @@ def build_inbound_detail_xlsx(rows):
 # ----------------------------- 出厂检验报告 -----------------------------
 
 
+def _fmt_spec_kg(value):
+    """规格型号输出：整数不带小数，并统一带 kg 单位。"""
+    if value is None or value == "":
+        return ""
+    try:
+        num = float(value)
+        if abs(num - round(num)) < 1e-9:
+            return "%dkg" % int(round(num))
+        return ("%g" % num) + "kg"
+    except (TypeError, ValueError):
+        text = str(value).strip()
+        return text if text.lower().endswith("kg") else text + "kg"
+
+
+def _report_standard_grade(report):
+    base_standard = (report.get("standard") or "").strip()
+    full_standard = database.standard_full_name(base_standard, report.get("inspection_basis") or "")
+    grade = (report.get("quality_grade") or "").strip() or database.default_quality_grade_for_standard(full_standard)
+    return full_standard, grade
+
+
 def build_inspection_report_xlsx(report, items, settings=None):
     settings = settings or {}
+    report = dict(report or {})
     company = settings.get("company_name") or "五常市志盈米业有限公司"
+    full_standard, quality_grade = _report_standard_grade(report)
     wb = Workbook()
     ws = wb.active
     ws.title = "出厂检验报告"
 
-    widths = [10.0, 16.0, 10.0, 16.0, 12.0, 16.0]
+    widths = [8.0, 22.0, 10.0, 20.0, 14.0, 14.0]
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + idx)].width = w
 
-    f_base = Font(name=FONT_SONG, size=11)
+    f_base = Font(name=FONT_SONG, size=10)
     f_label = Font(name=FONT_SONG, size=10, bold=True)
-    f_title = Font(name=FONT_SONG, size=18, bold=True)
-    f_company = Font(name=FONT_SONG, size=14, bold=True)
+    f_head = Font(name=FONT_SONG, size=16, bold=True)
 
     ws.merge_cells("A1:F1")
     ws["A1"] = company
-    ws["A1"].font = f_company
+    ws["A1"].font = f_head
     ws["A1"].alignment = CENTER_NW
-    ws.row_dimensions[1].height = 22.0
+    ws.row_dimensions[1].height = 24.0
 
     ws.merge_cells("A2:F2")
     ws["A2"] = "出厂检验报告"
-    ws["A2"].font = f_title
+    ws["A2"].font = f_head
     ws["A2"].alignment = CENTER_NW
-    ws.row_dimensions[2].height = 28.0
+    ws.row_dimensions[2].height = 24.0
 
     meta = [
         (3, 1, "报告编号", 2, report.get("report_no") or ""),
         (3, 3, "检验类别", 4, report.get("inspection_category") or "出厂检验"),
         (3, 5, "抽样方式", 6, report.get("sampling_method") or "随机"),
         (4, 1, "产品名称", 2, report.get("product_name") or ""),
-        (4, 3, "规格型号", 4, report.get("spec_kg")),
+        (4, 3, "规格型号", 4, _fmt_spec_kg(report.get("spec_kg"))),
         (4, 5, "生产批次", 6, report.get("batch_no") or ""),
         (5, 1, "生产日期", 2, report.get("production_date") or ""),
-        (5, 3, "产品等级", 4, report.get("quality_grade") or ""),
-        (5, 5, "执行标准", 6, report.get("standard") or ""),
+        (5, 3, "产品等级", 4, quality_grade),
+        (5, 5, "执行标准", 6, full_standard),
         (6, 1, "抽样人", 2, report.get("sampler") or ""),
         (6, 3, "抽样地点", 4, report.get("sampling_place") or ""),
         (6, 5, "抽样日期", 6, report.get("sampling_date") or ""),
-        (7, 1, "抽样数量", 2, report.get("sampling_qty") or ""),
+        (7, 1, "抽样数量", 2, database.FIXED_SAMPLING_QTY),
         (7, 3, "抽样基数", 4, report.get("sampling_base") or ""),
         (7, 5, "检验员", 6, report.get("inspector") or ""),
     ]
@@ -774,40 +809,16 @@ def build_inspection_report_xlsx(report, items, settings=None):
         vc.font = f_base
         vc.alignment = CENTER_NW
         vc.border = BORDER
-        ws.row_dimensions[row].height = 20.0
-
-    ws.cell(row=8, column=1, value="检验依据").font = f_label
-    ws.cell(row=8, column=1).alignment = CENTER_NW
-    ws.cell(row=8, column=1).border = BORDER
-    ws.merge_cells("B8:F8")
-    ws.cell(row=8, column=2, value=report.get("inspection_basis") or "").font = f_base
-    ws.cell(row=8, column=2).alignment = CENTER_NW
-    for c in range(2, 7):
-        ws.cell(row=8, column=c).border = BORDER
-    ws.row_dimensions[8].height = 20.0
-
-    ws.cell(row=9, column=1, value="批准人").font = f_label
-    ws.cell(row=9, column=1).alignment = CENTER_NW
-    ws.cell(row=9, column=1).border = BORDER
-    ws.cell(row=9, column=2, value=report.get("approver") or "").font = f_base
-    ws.cell(row=9, column=2).alignment = CENTER_NW
-    ws.cell(row=9, column=2).border = BORDER
-    ws.cell(row=9, column=3, value="签发日期").font = f_label
-    ws.cell(row=9, column=3).alignment = CENTER_NW
-    ws.cell(row=9, column=3).border = BORDER
-    ws.cell(row=9, column=4, value=report.get("issue_date") or "").font = f_base
-    ws.cell(row=9, column=4).alignment = CENTER_NW
-    ws.cell(row=9, column=4).border = BORDER
-    ws.row_dimensions[9].height = 20.0
+        ws.row_dimensions[row].height = 19.0
 
     headers = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
-    head_row = 10
+    head_row = 8
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=head_row, column=idx, value=h)
         cell.font = f_label
         cell.alignment = CENTER
         cell.border = BORDER
-    ws.row_dimensions[head_row].height = 22.0
+    ws.row_dimensions[head_row].height = 21.0
 
     r = head_row + 1
     for it in items:
@@ -824,7 +835,7 @@ def build_inspection_report_xlsx(report, items, settings=None):
             cell.font = f_base
             cell.alignment = CENTER_NW
             cell.border = BORDER
-        ws.row_dimensions[r].height = 18.0
+        ws.row_dimensions[r].height = 17.0
         r += 1
 
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
@@ -833,25 +844,26 @@ def build_inspection_report_xlsx(report, items, settings=None):
     cc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
     for c in range(1, 7):
         ws.cell(row=r, column=c).border = BORDER
-    ws.row_dimensions[r].height = 40.0
+    ws.row_dimensions[r].height = 68.0
     r += 1
 
     ws.cell(row=r, column=1, value="负责人：").font = f_base
     ws.cell(row=r, column=2, value=report.get("approver") or "").font = f_base
     ws.cell(row=r, column=4, value="签发日期：").font = f_base
     ws.cell(row=r, column=5, value=report.get("issue_date") or "").font = f_base
-    ws.row_dimensions[r].height = 20.0
+    ws.row_dimensions[r].height = 22.0
 
     ws.print_area = "A1:F%d" % r
     ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
+    ws.page_setup.fitToHeight = 1
     ws.sheet_properties.pageSetUpPr.fitToPage = True
-    ws.page_margins.left = 0.7
-    ws.page_margins.right = 0.7
-    ws.page_margins.top = 0.75
-    ws.page_margins.bottom = 0.75
+    ws.print_options.horizontalCentered = True
+    ws.page_margins.left = 0.45
+    ws.page_margins.right = 0.45
+    ws.page_margins.top = 0.5
+    ws.page_margins.bottom = 0.5
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -862,7 +874,7 @@ def build_inspection_report_xlsx(report, items, settings=None):
 # ----------------------------- 批次追溯报告 -----------------------------
 
 
-def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths):
+def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths, formats=None):
     ws.title = sheet_name
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + idx)].width = w
@@ -889,6 +901,8 @@ def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths):
             cell.font = Font(name=FONT_SONG, size=11)
             cell.alignment = CENTER_NW
             cell.border = BORDER
+            if formats and c in formats:
+                cell.number_format = formats[c]
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -949,13 +963,15 @@ def build_trace_xlsx(chains):
         ws_raw, "原粮信息", "原粮信息",
         ["成品批次号", "原粮批次号", "品种", "批次日期", "检斤单号", "入库日期", "农户姓名", "净重（吨）", "原粮剩余（吨）"],
         raw_rows, [14.0, 14.0, 12.0, 12.0, 16.0, 12.0, 12.0, 11.0, 12.0],
+        formats={8: "0.00", 9: "0.00"},
     )
     ws_prod = wb.create_sheet()
     _write_trace_sheet(
         ws_prod, "生产信息", "生产信息",
         ["成品批次号", "生产序号", "生产批次号", "生产日期", "产品名称", "规格（kg）", "成品数量（吨）",
-         "质检员", "原粮品种", "原粮批次", "投放数量", "扣减原粮（吨）"],
+         "质检员", "原粮品种", "原粮批次", "成品分摊量（吨）", "扣减原粮（吨）"],
         prod_rows, [14.0, 8.0, 14.0, 12.0, 14.0, 10.0, 12.0, 10.0, 12.0, 14.0, 10.0, 12.0],
+        formats={7: "0.00", 11: "0.00", 12: "0.00"},
     )
     ws_rep = wb.create_sheet()
     _write_trace_sheet(
@@ -969,6 +985,7 @@ def build_trace_xlsx(chains):
         ["成品批次号", "出库单号", "出库日期", "企业名称", "销售地区", "产品名称", "批次号",
          "袋数", "重量（吨）", "金额（元）", "检验报告编号"],
         order_rows, [14.0, 14.0, 12.0, 16.0, 10.0, 14.0, 14.0, 8.0, 11.0, 11.0, 16.0],
+        formats={9: "0.00", 10: "0.00"},
     )
 
     buf = io.BytesIO()
@@ -985,10 +1002,10 @@ def write_regulatory_report_sheet(ws, reports):
     headers = [
         "报告编号", "产品名称", "规格（kg）", "成品批次号", "生产日期", "执行标准", "质量等级",
         "检验类别", "抽样方式", "抽样人", "抽样地点", "抽样日期", "抽样数量", "抽样基数",
-        "检验员", "检验依据", "报告状态", "检验结果", "检验结论", "批准人", "签发日期", "检验项目明细",
+        "检验员", "报告状态", "检验结果", "检验结论", "批准人", "签发日期", "检验项目明细",
     ]
-    widths = [16.0, 14.0, 10.0, 14.0, 12.0, 14.0, 10.0, 10.0, 10.0, 10.0, 10.0, 12.0, 10.0, 10.0,
-              10.0, 16.0, 10.0, 10.0, 30.0, 10.0, 12.0, 40.0]
+    widths = [16.0, 14.0, 10.0, 14.0, 12.0, 16.0, 10.0, 10.0, 10.0, 10.0, 10.0, 12.0, 10.0, 10.0,
+              10.0, 10.0, 10.0, 30.0, 10.0, 12.0, 40.0]
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + idx)].width = w
 
@@ -1008,13 +1025,14 @@ def write_regulatory_report_sheet(ws, reports):
 
     r = 3
     for rep in reports:
+        full_standard, quality_grade = _report_standard_grade(rep)
         values = [
             rep.get("report_no") or "", rep.get("product_name") or "", rep.get("spec_kg"),
-            rep.get("batch_no") or "", rep.get("production_date") or "", rep.get("standard") or "",
-            rep.get("quality_grade") or "", rep.get("inspection_category") or "", rep.get("sampling_method") or "",
+            rep.get("batch_no") or "", rep.get("production_date") or "", full_standard,
+            quality_grade, rep.get("inspection_category") or "", rep.get("sampling_method") or "",
             rep.get("sampler") or "", rep.get("sampling_place") or "", rep.get("sampling_date") or "",
-            rep.get("sampling_qty") or "", rep.get("sampling_base") or "", rep.get("inspector") or "",
-            rep.get("inspection_basis") or "", rep.get("report_status") or "", rep.get("result") or "",
+            database.FIXED_SAMPLING_QTY, rep.get("sampling_base") or "", rep.get("inspector") or "",
+            rep.get("report_status") or "", rep.get("result") or "",
             rep.get("conclusion") or "", rep.get("approver") or "", rep.get("issue_date") or "",
             rep.get("items_summary") or "",
         ]
@@ -1027,7 +1045,7 @@ def write_regulatory_report_sheet(ws, reports):
         r += 1
 
     ws.freeze_panes = "A3"
-    ws.print_area = "A1:V%d" % max(r - 1, 2)
+    ws.print_area = "A1:U%d" % max(r - 1, 2)
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.fitToWidth = 1
@@ -1175,17 +1193,17 @@ def write_full_summary_sheet(ws, data):
         [2, "生成时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "", ""],
         [3, "原粮品种", len(varieties), "个", ""],
         [4, "产品资料", len(products), "个", ""],
-        [5, "入库明细", len(inbound), "笔", "净重 %.3f 吨；金额 %.2f 元" % (inbound_tons, inbound_amount)],
+        [5, "入库明细", len(inbound), "笔", "净重 %.2f 吨；金额 %.2f 元" % (inbound_tons, inbound_amount)],
         [6, "原粮收购记录", len(raw_ledger), "条", ""],
         [7, "进货查验记录", len(inspection_records), "条", ""],
-        [8, "生产记录", len(production), "条", "成品总量 %.3f 吨" % finished_tons],
+        [8, "生产记录", len(production), "条", "成品总量 %.2f 吨" % finished_tons],
         [9, "出厂检验报告", len(reports), "份",
          "已签发 %d；草稿 %d；已作废 %d" % (signed, draft, voided)],
         [10, "销售记录", len(sales), "行",
-         "销售重量 %.3f 吨；销售金额 %.2f 元" % (sales_weight, order_amount)],
+         "销售重量 %.2f 吨；销售金额 %.2f 元" % (sales_weight, order_amount)],
         [11, "出库单", len(orders), "单", "出库明细 %d 行" % order_item_count],
-        [12, "原粮批次库存", len(raw_lots), "个", "当前剩余 %.3f 吨" % raw_remaining],
-        [13, "成品批次库存", len(finished_lots), "个", "当前剩余 %.3f 吨" % finished_remaining],
+        [12, "原粮批次库存", len(raw_lots), "个", "当前剩余 %.2f 吨" % raw_remaining],
+        [13, "成品批次库存", len(finished_lots), "个", "当前剩余 %.2f 吨" % finished_remaining],
         [14, "库存流水", len(ledger), "条", ""],
         [15, "批次追溯明细", len(trace_rows), "行", ""],
     ]
@@ -1223,7 +1241,7 @@ def write_order_items_detail_sheet(ws, orders):
             ])
     _write_simple_table_sheet(
         ws, "出库单明细", headers, widths, rows,
-        formats={11: "0.00", 12: "0.00", 13: "0.0000", 14: "0.000", 15: "0.00"},
+        formats={11: "0.00", 12: "0.00", 13: "0.0000", 14: "0.00", 15: "0.00"},
     )
 
 
@@ -1243,7 +1261,7 @@ def write_raw_lot_inventory_sheet(ws, raw_lots):
         ])
     _write_simple_table_sheet(
         ws, "原粮批次库存", headers, widths, rows,
-        formats={4: "0.000", 5: "0.000", 6: "0.000", 7: "0.00", 8: "0.00"},
+        formats={4: "0.00", 5: "0.00", 6: "0.00", 7: "0.00", 8: "0.00"},
     )
 
 
@@ -1266,7 +1284,7 @@ def write_finished_lot_inventory_sheet(ws, finished_lots):
         ])
     _write_simple_table_sheet(
         ws, "成品批次库存", headers, widths, rows,
-        formats={3: "0.00", 4: "0", 6: "0.000", 7: "0.000"},
+        formats={3: "0.00", 4: "0", 6: "0.00", 7: "0.00"},
     )
 
 
@@ -1286,7 +1304,7 @@ def write_stock_ledger_sheet(ws, ledger_rows):
             row.get("operator") or "", row.get("remark") or "",
         ])
     _write_simple_table_sheet(
-        ws, "库存流水", headers, widths, rows, formats={7: "0.000"},
+        ws, "库存流水", headers, widths, rows, formats={7: "0.00"},
     )
 
 
@@ -1387,7 +1405,7 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
                 "<td>" + escape(str(it["product_name"])) + "</td>"
                 "<td>" + escape(general_num(it["spec_jin"])) + "</td>"
                 "<td>" + escape(general_num(it["bags"])) + "</td>"
-                "<td>" + escape(general_num(it["weight_tons"])) + "</td>"
+                "<td>" + escape(weight_num(it["weight_tons"])) + "</td>"
                 "<td>" + escape(general_num(it["unit_price"])) + "</td>"
                 "<td>" + escape(general_num(it["amount"])) + "</td>"
                 "<td>" + escape(str(it.get("remark") or "")) + "</td>"
@@ -1491,7 +1509,7 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
         "customer": escape(order["customer_name"]),
         "date_text": escape(date_text),
         "rows_html": rows_html,
-        "total_weight": escape(general_num(order["total_weight"])),
+        "total_weight": escape(weight_num(order["total_weight"])),
         "total_amount": escape(general_num(order["total_amount"])),
         "handler": escape(order.get("handler") or ""),
         "keeper": escape(order.get("keeper") or ""),
@@ -1585,9 +1603,8 @@ table.sign { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 table.sign td { border: 0; height: 26px; padding: 0 2px; vertical-align: middle; }
 table.sign td.sig-lbl { font-weight: 700; }
 .gap { height: 54px; line-height: 54px; font-size: 1px; }
-.address { font-size: 11pt; line-height: 1.7; padding-left: 2px; word-wrap: break-word; }
 .seal-cell { text-align: center; }
-.seal-cell img { width: 152px; height: 156px; }
+.seal-cell img { width: 152px; height: 156px; display: block; margin: -32px auto 0; }
 """
 
     body_html = """
@@ -1631,7 +1648,6 @@ table.sign td.sig-lbl { font-weight: 700; }
           </tr>
         </table>
         <div class="gap">&nbsp;</div>
-        <div class="address">地址：%s</div>
       </td>
       <td width="24%%" class="seal-cell" valign="top">
         <img src="%s" width="152" height="156" alt="公司印章">
@@ -1653,7 +1669,6 @@ table.sign td.sig-lbl { font-weight: 700; }
         _fmt_print_number(ticket.get("amount"), 2, thousands=True),
         escape(str(ticket.get("manager") or "")),
         escape(str(ticket.get("handler") or "")),
-        escape(str(ticket.get("address") or "")),
         seal_src,
     )
 
@@ -1663,4 +1678,207 @@ table.sign td.sig-lbl { font-weight: 700; }
         '<title>入库检斤单' + ((" " + escape(ticket_no)) if ticket_no else "") + '</title>\n'
         '<style>' + page_css + shared_css + '</style>\n</head>\n<body>\n' +
         toolbar_html + body_html + '</body>\n</html>'
+    )
+
+
+# ----------------------------- 检验台账网页打印 -----------------------------
+
+_PRINT_INSPECTION_COMMON_CSS = """
+@page { size: A4 portrait; margin: 18mm 16mm; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
+.toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
+.toolbar button { padding: 8px 18px; font-size: 14px; border: 0; border-radius: 8px; background: #1f7a4d; color: #fff; cursor: pointer; }
+.sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 18mm 16mm; box-shadow: 0 2px 12px rgba(0, 0, 0, .08); }
+@media print {
+  body { background: #fff; padding: 0; }
+  .toolbar { display: none; }
+  .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+}
+"""
+
+
+def _fmt_print_weight2(value):
+    """打印页重量固定两位小数；非数字原样返回。"""
+    try:
+        return "%.2f" % round(float(value), 2)
+    except (TypeError, ValueError):
+        return str(value if value is not None else "")
+
+
+def _cn_print_date(value):
+    """中文日期：YYYY 年 MM 月 DD 日。"""
+    dt = _iso_to_datetime(value)
+    if isinstance(dt, datetime):
+        return "%d 年 %02d 月 %02d 日" % (dt.year, dt.month, dt.day)
+    return value or ""
+
+
+def render_print_inspection_report(report, items, company_name="五常市志盈米业有限公司"):
+    """出厂检验报告 A4 网页打印页，字段与桌面端预览一致。"""
+    report = dict(report or {})
+    items = items or []
+    full_standard, quality_grade = _report_standard_grade(report)
+    report["standard"] = full_standard
+    report["quality_grade"] = quality_grade
+    report["sampling_qty"] = database.FIXED_SAMPLING_QTY
+    report.pop("inspection_basis", None)
+
+    def _g(key, default=""):
+        return report.get(key) or default
+
+    rows_html = ""
+    for idx, item in enumerate(items, start=1):
+        rows_html += (
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+            % (
+                idx,
+                escape(str(item.get("item_name") or "")),
+                escape(str(item.get("unit") or "")),
+                escape(str(item.get("requirement") or "")),
+                escape(str(item.get("measured_value") or "")),
+                escape(str(item.get("conclusion") or "")),
+            )
+        )
+    if not rows_html:
+        rows_html = "<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>"
+
+    body = """
+  <div class="sheet">
+    <h1>%(company)s</h1>
+    <div class="report-title">出厂检验报告</div>
+    <div class="sub">报告编号：%(report_no)s</div>
+    <table class="info">
+      <tr><td class="lbl">产品名称</td><td>%(product_name)s</td><td class="lbl">规格型号</td><td>%(spec_kg)s</td></tr>
+      <tr><td class="lbl">生产日期</td><td>%(production_date)s</td><td class="lbl">生产批次</td><td>%(batch_no)s</td></tr>
+      <tr><td class="lbl">产品等级</td><td>%(quality_grade)s</td><td class="lbl">执行标准</td><td>%(standard)s</td></tr>
+      <tr><td class="lbl">检验类别</td><td>%(inspection_category)s</td><td class="lbl">抽样方式</td><td>%(sampling_method)s</td></tr>
+      <tr><td class="lbl">抽样人</td><td>%(sampler)s</td><td class="lbl">抽样地点</td><td>%(sampling_place)s</td></tr>
+      <tr><td class="lbl">抽样日期</td><td>%(sampling_date)s</td><td class="lbl">抽样数量</td><td>%(sampling_qty)s</td></tr>
+      <tr><td class="lbl">抽样基数</td><td>%(sampling_base)s</td><td class="lbl">检验员</td><td>%(inspector)s</td></tr>
+    </table>
+    <table class="items">
+      <tr><th>序号</th><th>检验项目</th><th>计量单位</th><th>标准要求</th><th>实测值</th><th>单项结论</th></tr>
+      %(rows_html)s
+    </table>
+    <div class="conclusion"><b>检验结论：</b>%(conclusion)s</div>
+    <table class="sign" width="100%%">
+      <tr><td>负责人（批准人）：%(approver)s</td><td class="right">签发日期：%(issue_date)s</td></tr>
+    </table>
+  </div>
+""" % {
+        "company": escape(company_name),
+        "report_no": escape(_g("report_no")),
+        "product_name": escape(_g("product_name")),
+        "spec_kg": escape(_fmt_spec_kg(_g("spec_kg"))),
+        "production_date": escape(_g("production_date")),
+        "batch_no": escape(_g("batch_no")),
+        "quality_grade": escape(_g("quality_grade")),
+        "standard": escape(_g("standard")),
+        "inspection_category": escape(_g("inspection_category", "出厂检验")),
+        "sampling_method": escape(_g("sampling_method", "随机")),
+        "sampler": escape(_g("sampler")),
+        "sampling_place": escape(_g("sampling_place")),
+        "sampling_date": escape(_g("sampling_date")),
+        "sampling_qty": escape(_g("sampling_qty")),
+        "sampling_base": escape(_g("sampling_base")),
+        "inspector": escape(_g("inspector")),
+        "approver": escape(_g("approver")),
+        "rows_html": rows_html,
+        "conclusion": escape(_g("conclusion")),
+        "issue_date": escape(_g("issue_date")),
+    }
+
+    page_css = _PRINT_INSPECTION_COMMON_CSS + """
+h1 { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 3pt; }
+.report-title { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 4pt; }
+.sub { text-align: center; margin-bottom: 8pt; }
+table.info { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10pt; }
+table.info td { border: 1px solid #000; padding: 2px 5px; height: 22px; }
+table.info td.lbl { font-weight: 700; }
+table.items { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 10pt; margin-top: 6pt; }
+table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-align: center; }
+.conclusion { border: 1px solid #000; margin-top: 6pt; padding: 8px 10px; min-height: 70pt; }
+table.sign { width: 100%; border-collapse: collapse; margin-top: 10pt; font-size: 11pt; }
+table.sign td { height: 26px; padding: 0 2px; }
+table.sign td.right { text-align: right; }
+"""
+
+    toolbar = (
+        '<div class="toolbar"><span>出厂检验报告预览'
+        + ((" · " + escape(_g("report_no"))) if _g("report_no") else "")
+        + '</span><button type="button" onclick="window.print()">打印</button></div>'
+    )
+
+    return (
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<title>出厂检验报告</title>\n'
+        '<style>' + page_css + '</style>\n</head>\n<body>\n' +
+        toolbar + body + '</body>\n</html>'
+    )
+
+
+def render_print_inspection_record(ticket, settings=None, company_name="五常市志盈米业有限公司"):
+    """进货查验记录 A4 网页打印页（含原粮、食品相关产品）。"""
+    ticket = ticket or {}
+    settings = settings or {}
+    verifier = settings.get("inspection_verifier") or settings.get("default_quality_manager") or "许国庆"
+    inspector = settings.get("inspection_inspector") or settings.get("default_keeper") or "李顺志"
+    approver = settings.get("inspection_approver") or settings.get("default_quality_manager") or "许国庆"
+    buyer = ticket.get("buyer") or settings.get("default_buyer") or "李明"
+    cn_date = _cn_print_date(ticket.get("inbound_date"))
+
+    body = """
+  <div class="sheet">
+    <h1>进货查验记录</h1>
+    <div class="sub">（含原粮、食品相关产品）</div>
+    <table class="info">
+      <tr><td class="lbl" style="width:18%%">产品名称</td><td style="width:32%%">%(variety_name)s</td>
+        <td class="lbl" style="width:18%%">批次（生产日期）</td><td style="width:32%%">%(inbound_date)s</td></tr>
+      <tr><td class="lbl">生产单位</td><td>%(farmer_name)s</td><td class="lbl">供货单位</td><td>%(address)s</td></tr>
+      <tr><td class="lbl">规格型号</td><td>%(variety_name)s</td><td class="lbl">到货数量（吨）</td><td>%(net_weight)s　采购员：%(buyer)s</td></tr>
+    </table>
+    <div class="box"><b>1、产品合格证明文件验证情况（附合格证明）</b><br><br>附农户信息</div>
+    <div class="box"><b>2、检验项目及检验结果（附检验报告单）</b><br><br>合格</div>
+    <div class="box"><b>判定：</b>经检验 合格　同意入库✔</div>
+    <table class="sign" width="100%%">
+      <tr><td>验证人员：%(verifier)s</td><td class="right">%(cn_date)s</td></tr>
+      <tr><td>检验人员：%(inspector)s</td><td class="right">%(cn_date)s</td></tr>
+      <tr><td>质量负责（食品安全员/总监）人批准：%(approver)s</td><td class="right">%(cn_date)s</td></tr>
+    </table>
+  </div>
+""" % {
+        "variety_name": escape(str(ticket.get("variety_name") or "")),
+        "inbound_date": escape(str(ticket.get("inbound_date") or "")),
+        "farmer_name": escape(str(ticket.get("farmer_name") or "")),
+        "address": escape(str(ticket.get("address") or "")),
+        "net_weight": escape(_fmt_print_weight2(ticket.get("net_weight"))),
+        "buyer": escape(str(buyer)),
+        "verifier": escape(str(verifier)),
+        "inspector": escape(str(inspector)),
+        "approver": escape(str(approver)),
+        "cn_date": escape(cn_date),
+    }
+
+    page_css = _PRINT_INSPECTION_COMMON_CSS + """
+h1 { text-align: center; font-size: 20pt; font-weight: 700; margin: 0 0 4pt; }
+.sub { text-align: center; font-size: 14pt; margin-bottom: 10pt; }
+table.info { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
+table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
+table.info td.lbl { font-weight: 700; }
+.box { border: 1px solid #000; margin-top: 10pt; padding: 8px; min-height: 60pt; }
+table.sign { width: 100%; border-collapse: collapse; margin-top: 10pt; font-size: 11pt; }
+table.sign td { height: 26px; padding: 0 2px; }
+table.sign td.right { text-align: right; }
+"""
+
+    toolbar = '<div class="toolbar"><span>进货查验记录预览</span><button type="button" onclick="window.print()">打印</button></div>'
+
+    return (
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<title>进货查验记录</title>\n'
+        '<style>' + page_css + '</style>\n</head>\n<body>\n' +
+        toolbar + body + '</body>\n</html>'
     )
