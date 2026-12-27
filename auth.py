@@ -77,23 +77,49 @@ def mobile_entry_home(role) -> str:
     return "/" + pages[0] if pages else "/login"
 
 
-def _request_role(request: Request):
+def _auth_state(request: Request):
+    """请求级认证缓存：返回 (是否带会话 Cookie, 有效用户字典或 None)。
+
+    中间件、页面处理器和路由依赖共享同一次会话查询，避免同一请求重复查库。
+    缓存只挂在当前请求的 request.state 上，不跨请求复用。
+    """
+    try:
+        return request.state.zyerp_auth
+    except AttributeError:
+        pass
+
     token = request.cookies.get(COOKIE_NAME)
     if not token:
-        return None
-    conn = database.connect()
-    try:
-        row = conn.execute(
-            """SELECT u.role, u.enabled, s.expires_at
-               FROM sessions s JOIN users u ON u.id = s.user_id
-               WHERE s.token = ?""",
-            (token,),
-        ).fetchone()
+        state = (False, None)
+    else:
+        conn = database.connect()
+        try:
+            row = conn.execute(
+                """SELECT u.id, u.username, u.display_name, u.role, u.enabled, s.expires_at
+                   FROM sessions s JOIN users u ON u.id = s.user_id
+                   WHERE s.token = ?""",
+                (token,),
+            ).fetchone()
+        finally:
+            conn.close()
         if row is None or not row["enabled"] or row["expires_at"] < database.now_str():
-            return None
-        return row["role"]
-    finally:
-        conn.close()
+            state = (True, None)
+        else:
+            state = (True, {
+                "id": row["id"],
+                "username": row["username"],
+                "display_name": row["display_name"],
+                "role": row["role"],
+            })
+    request.state.zyerp_auth = state
+    return state
+
+
+def _request_role(request: Request):
+    _has_token, user = _auth_state(request)
+    if user is None:
+        return None
+    return user["role"]
 
 
 async def mobile_entry_only(request: Request, call_next):
@@ -132,27 +158,12 @@ async def mobile_entry_only(request: Request, call_next):
 
 
 def get_current_user(request: Request):
-    token = request.cookies.get(COOKIE_NAME)
-    if not token:
+    has_token, user = _auth_state(request)
+    if not has_token:
         raise HTTPException(status_code=401, detail="请先登录")
-    conn = database.connect()
-    try:
-        row = conn.execute(
-            """SELECT u.id, u.username, u.display_name, u.role, u.enabled, s.expires_at
-               FROM sessions s JOIN users u ON u.id = s.user_id
-               WHERE s.token = ?""",
-            (token,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None or not row["enabled"] or row["expires_at"] < database.now_str():
+    if user is None:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
-    return {
-        "id": row["id"],
-        "username": row["username"],
-        "display_name": row["display_name"],
-        "role": row["role"],
-    }
+    return dict(user)
 
 
 def require_roles(user, roles):
