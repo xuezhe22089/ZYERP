@@ -163,3 +163,7 @@ class RawScrapIn(BaseModel):
 
 class RawScrapRevertIn(BaseModel):
     reason: str = ""
+
+
+# 维持拆分前 OpenAPI 组件名 main__VoidIn（与 inspection_api.VoidIn 同名冲突，FastAPI 用 __module__ 做组件名前缀）
+VoidIn.__module__ = 'main'

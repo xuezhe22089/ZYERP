@@ -20,6 +20,15 @@ import inspection_api
 import print_screenshot
 import security
 
+from api import auth_routes, masterdata_routes, raw_routes
+from schemas import (
+    ChangePasswordIn, CombinedExportIn, ConfirmIn, LoginIn, OrderIn,
+    OrderItemIn, ProductIn, ProductUpdateIn, ProductionIn, RawInboundIn,
+    RawScrapIn, RawScrapRevertIn, ResetPasswordIn, RestoreIn, ScrapRequestIn,
+    StandardIn, StandardUpdateIn, UsageIn, UserIn, UserUpdateIn, VarietyIn,
+    VarietyUpdateIn, VoidIn,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 COOKIE_NAME = "zyerp_session"
@@ -42,6 +51,12 @@ def _backup_loop():
 threading.Thread(target=_backup_loop, daemon=True).start()
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+app.include_router(auth_routes.router)
+
+app.include_router(masterdata_routes.router)
+
+app.include_router(raw_routes.router)
 
 
 # ----------------------------- 手机端仅录入 -----------------------------
@@ -340,166 +355,50 @@ def xlsm_response(buf, filename):
 # ----------------------------- 请求模型 -----------------------------
 
 
-class LoginIn(BaseModel):
-    username: str
-    password: str
 
 
-class ChangePasswordIn(BaseModel):
-    old_password: str
-    new_password: str
 
 
-class ProductIn(BaseModel):
-    name: str
-    spec_kg: float = Field(gt=0)
-    standard: str = "GB/T1354-2018"
-    eagle_mark: bool = False
-    quality_grade: str = "优质一等"
 
 
-class UserIn(BaseModel):
-    username: str
-    display_name: str = ""
-    password: str
-    role: str
 
 
-class ResetPasswordIn(BaseModel):
-    new_password: str
 
 
-class RawInboundIn(BaseModel):
-    inbound_date: str = ""
-    variety_id: int
-    farmer_name: str
-    id_card: str = ""
-    phone: str = ""
-    address: str = ""
-    gross_weight: float = Field(gt=0)
-    tare_weight: float = Field(ge=0)
-    unit_price: float
-    manager: str = ""
-    handler: str = ""
-    buyer: str = ""
-    remark: str = ""
-    confirm_duplicate_tare: bool = False
-    confirm_over_40: bool = False
-    split_group: Optional[str] = None
-    split_car_no: Optional[int] = None
-    split_car_total: Optional[int] = None
-    split_amount: Optional[float] = None
 
 
-class VarietyIn(BaseModel):
-    name: str
-    yield_rate: float
 
 
-class VarietyUpdateIn(BaseModel):
-    name: Optional[str] = None
-    yield_rate: Optional[float] = None
-    active: Optional[bool] = None
 
 
-class ProductUpdateIn(BaseModel):
-    name: Optional[str] = None
-    spec_kg: Optional[float] = None
-    standard: Optional[str] = None
-    eagle_mark: Optional[bool] = None
-    quality_grade: Optional[str] = None
-    active: Optional[bool] = None
 
 
-class StandardIn(BaseModel):
-    name: str
-    quality_grade: str = ""
-    basis: str = ""
 
 
-class StandardUpdateIn(BaseModel):
-    name: Optional[str] = None
-    quality_grade: Optional[str] = None
-    basis: Optional[str] = None
 
 
-class UserUpdateIn(BaseModel):
-    display_name: Optional[str] = None
-    role: Optional[str] = None
-    enabled: Optional[bool] = None
 
 
-class UsageIn(BaseModel):
-    raw_variety_id: int
-    raw_lot_id: Optional[int] = None
-    input_qty: Optional[float] = None
-    ratio_percent: Optional[float] = None
 
 
-class ProductionIn(BaseModel):
-    product_id: int
-    production_date: str = ""
-    batch_no: str = ""
-    quality_manager: str = ""
-    eagle_mark: Optional[bool] = None
-    standard: Optional[str] = None
-    quality_grade: Optional[str] = None
-    finished_tons: float = Field(gt=0)
-    remark: str = ""
-    usages: List[UsageIn] = Field(default_factory=list)
-    auto_inspection_report: bool = False
 
 
-class OrderItemIn(BaseModel):
-    finished_lot_id: int
-    bags: float
-    unit_price: float
-    remark: str = ""
 
 
-class OrderIn(BaseModel):
-    sales_region: str
-    customer_name: str
-    contact: str = ""
-    phone: str = ""
-    order_date: str = ""
-    handler: str = ""
-    keeper: str = ""
-    remark: str = ""
-    items: List[OrderItemIn]
 
 
-class CombinedExportIn(BaseModel):
-    order_ids: List[int]
 
 
-class ConfirmIn(BaseModel):
-    confirm: bool = False
 
 
-class RestoreIn(BaseModel):
-    file: str
 
 
-class VoidIn(BaseModel):
-    reason: str = ""
 
 
-class ScrapRequestIn(BaseModel):
-    request_type: str
-    action: str = ""
-    target_id: int
-    reason: str = ""
 
 
-class RawScrapIn(BaseModel):
-    raw_lot_id: int
-    qty: float
-    reason: str = ""
 
 
-class RawScrapRevertIn(BaseModel):
-    reason: str = ""
 
 
 def _require_reason(reason, label="操作"):
@@ -522,192 +421,29 @@ def _first_ledger_id(conn, source_type, source_id, change_type):
 # ----------------------------- 登录与用户 -----------------------------
 
 
-@app.post("/api/login")
-def login(payload: LoginIn):
-    username = payload.username.strip()
-    conn = database.connect()
-    try:
-        user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        if user is None or not user["enabled"] or not security.verify_password(payload.password, user["salt"], user["password_hash"]):
-            raise HTTPException(status_code=400, detail="账号或密码错误")
-        token = secrets.token_urlsafe(32)
-        expires = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
-        now = database.now_str()
-        conn.execute(
-            "INSERT INTO sessions(token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-            (token, user["id"], expires, now),
-        )
-        database.log_action(conn, user, "登录", "登录成功")
-        conn.commit()
-        data = user_public(user)
-    finally:
-        conn.close()
-    resp = JSONResponse({"ok": True, "user": data})
-    resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=7 * 86400, path="/")
-    return resp
 
 
-@app.post("/api/logout")
-def logout(request: Request):
-    token = request.cookies.get(COOKIE_NAME)
-    if token:
-        conn = database.connect()
-        try:
-            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-            conn.commit()
-        finally:
-            conn.close()
-    resp = JSONResponse({"ok": True})
-    resp.delete_cookie(COOKIE_NAME, path="/")
-    return resp
 
 
-@app.get("/api/health")
-def health():
-    return {"ok": True, "app": "zyerp", "version": "0.1.2", "db": database.db_info()}
 
 
-@app.get("/api/me")
-def me(user: Dict[str, Any] = Depends(get_current_user)):
-    return user
 
 
-@app.post("/api/change-password")
-def change_password(payload: ChangePasswordIn, user: Dict[str, Any] = Depends(get_current_user)):
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码至少 6 位")
-    with database.tx() as conn:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
-        if not security.verify_password(payload.old_password, row["salt"], row["password_hash"]):
-            raise HTTPException(status_code=400, detail="原密码错误")
-        salt, password_hash = security.hash_password(payload.new_password)
-        conn.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?", (salt, password_hash, user["id"]))
-        database.log_action(conn, user, "修改密码", "修改本人密码")
-    return {"ok": True}
 
 
-@app.get("/api/users")
-def list_users(user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    conn = database.connect()
-    try:
-        rows = conn.execute(
-            "SELECT id, username, display_name, role, enabled, created_at FROM users ORDER BY id"
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
-@app.post("/api/users")
-def create_user(payload: UserIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    username = payload.username.strip()
-    if not username:
-        raise HTTPException(status_code=400, detail="请填写账号")
-    if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少 6 位")
-    if payload.role not in ("管理员", "生产员", "出库员"):
-        raise HTTPException(status_code=400, detail="角色只能是管理员、生产员或出库员")
-    salt, password_hash = security.hash_password(payload.password)
-    with database.tx() as conn:
-        exists = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
-        if exists is not None:
-            raise HTTPException(status_code=400, detail="账号已存在")
-        conn.execute(
-            """INSERT INTO users(username, display_name, salt, password_hash, role, enabled, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
-            (username, payload.display_name.strip() or username, salt, password_hash, payload.role, database.now_str()),
-        )
-        database.log_action(conn, user, "新增用户", "%s（%s）" % (username, payload.role))
-    return {"ok": True}
 
 
-@app.post("/api/users/{user_id}/reset-password")
-def reset_user_password(user_id: int, payload: ResetPasswordIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="密码至少 6 位")
-    with database.tx() as conn:
-        target = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        if target is None:
-            raise HTTPException(status_code=404, detail="用户不存在")
-        salt, password_hash = security.hash_password(payload.new_password)
-        conn.execute("UPDATE users SET salt=?, password_hash=? WHERE id=?", (salt, password_hash, user_id))
-        database.log_action(conn, user, "重置密码", "重置账号 %s" % target["username"])
-    return {"ok": True}
 
 
-@app.put("/api/users/{user_id}")
-def update_user(user_id: int, payload: UserUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    with database.tx() as conn:
-        target = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        if target is None:
-            raise HTTPException(status_code=404, detail="用户不存在")
-        new_role = payload.role if payload.role is not None else target["role"]
-        if payload.role is not None and new_role not in ("管理员", "生产员", "出库员"):
-            raise HTTPException(status_code=400, detail="角色只能是管理员、生产员或出库员")
-        new_enabled = payload.enabled if payload.enabled is not None else bool(target["enabled"])
-        new_display = (payload.display_name.strip() if payload.display_name is not None else target["display_name"]) or target["username"]
-
-        if not new_enabled and target["id"] == user["id"]:
-            raise HTTPException(status_code=400, detail="不能停用当前登录的账号")
-
-        is_losing_admin = (target["role"] == "管理员") and (not new_enabled or new_role != "管理员")
-        if is_losing_admin:
-            other_admins = conn.execute(
-                "SELECT COUNT(*) AS c FROM users WHERE role='管理员' AND enabled=1 AND id<>?",
-                (target["id"],),
-            ).fetchone()["c"]
-            if other_admins == 0:
-                raise HTTPException(status_code=400, detail="至少保留一个启用的管理员")
-
-        conn.execute(
-            "UPDATE users SET display_name=?, role=?, enabled=? WHERE id=?",
-            (new_display, new_role, 1 if new_enabled else 0, target["id"]),
-        )
-        if not new_enabled:
-            conn.execute("DELETE FROM sessions WHERE user_id=?", (target["id"],))
-        database.log_action(
-            conn,
-            user,
-            "修改用户",
-            "%s（%s，%s）" % (target["username"], new_role, "启用" if new_enabled else "停用"),
-        )
-        row = conn.execute("SELECT * FROM users WHERE id=?", (target["id"],)).fetchone()
-    return {"ok": True, "user": dict(row)}
 
 
 # ----------------------------- 基础资料 -----------------------------
 
 
-@app.get("/api/settings")
-def get_settings(user: Dict[str, Any] = Depends(get_current_user)):
-    conn = database.connect()
-    try:
-        return get_settings_dict(conn)
-    finally:
-        conn.close()
 
 
-@app.get("/api/raw-varieties")
-def list_raw_varieties(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
-    conn = database.connect()
-    try:
-        sql = "SELECT * FROM raw_varieties"
-        if not include_inactive:
-            sql += " WHERE active=1"
-        sql += " ORDER BY id"
-        out = []
-        for r in conn.execute(sql).fetchall():
-            d = dict(r)
-            d["active"] = bool(d["active"])
-            out.append(d)
-        return out
-    finally:
-        conn.close()
 
 
 def _validate_yield_rate(rate):
@@ -717,844 +453,39 @@ def _validate_yield_rate(rate):
         raise HTTPException(status_code=400, detail="出米率需在 0 到 1 之间")
 
 
-@app.post("/api/raw-varieties")
-def create_raw_variety(payload: VarietyIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="请填写品种名称")
-    _validate_yield_rate(payload.yield_rate)
-    with database.tx() as conn:
-        exists = conn.execute("SELECT id FROM raw_varieties WHERE name=?", (name,)).fetchone()
-        if exists is not None:
-            raise HTTPException(status_code=400, detail="品种名称已存在")
-        cur = conn.execute(
-            "INSERT INTO raw_varieties(name, yield_rate, active) VALUES (?, ?, 1)",
-            (name, round(float(payload.yield_rate), 4)),
-        )
-        row = conn.execute("SELECT * FROM raw_varieties WHERE id=?", (cur.lastrowid,)).fetchone()
-        database.log_action(conn, user, "新增原粮品种", name)
-    result = dict(row)
-    result["active"] = bool(result["active"])
-    return {"ok": True, "variety": result}
 
 
-@app.put("/api/raw-varieties/{variety_id}")
-def update_raw_variety(variety_id: int, payload: VarietyUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    with database.tx() as conn:
-        target = conn.execute("SELECT * FROM raw_varieties WHERE id=?", (variety_id,)).fetchone()
-        if target is None:
-            raise HTTPException(status_code=404, detail="品种不存在")
-        new_name = target["name"]
-        if payload.name is not None:
-            new_name = payload.name.strip()
-            if not new_name:
-                raise HTTPException(status_code=400, detail="请填写品种名称")
-        new_rate = target["yield_rate"]
-        if payload.yield_rate is not None:
-            _validate_yield_rate(payload.yield_rate)
-            new_rate = round(float(payload.yield_rate), 4)
-        new_active = 1 if payload.active is None else (1 if payload.active else 0)
-
-        if payload.name is not None:
-            dup = conn.execute(
-                "SELECT id FROM raw_varieties WHERE name=? AND id<>?", (new_name, target["id"])
-            ).fetchone()
-            if dup is not None:
-                raise HTTPException(status_code=400, detail="品种名称已存在")
-
-        conn.execute(
-            "UPDATE raw_varieties SET name=?, yield_rate=?, active=? WHERE id=?",
-            (new_name, new_rate, new_active, target["id"]),
-        )
-        database.log_action(conn, user, "修改原粮品种", new_name)
-        row = conn.execute("SELECT * FROM raw_varieties WHERE id=?", (target["id"],)).fetchone()
-    result = dict(row)
-    result["active"] = bool(result["active"])
-    return {"ok": True, "variety": result}
 
 
-@app.get("/api/standards")
-def list_standards(user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
-    conn = database.connect()
-    try:
-        rows = conn.execute(
-            """SELECT s.*,
-                      (SELECT COUNT(*) FROM products p WHERE p.standard=s.name) AS product_count,
-                      (SELECT COUNT(*) FROM production_records WHERE standard=s.name) +
-                      (SELECT COUNT(*) FROM finished_lots WHERE standard=s.name) +
-                      (SELECT COUNT(*) FROM inspection_reports WHERE standard=s.name) +
-                      (SELECT COUNT(*) FROM order_items WHERE standard=s.name) +
-                      (SELECT COUNT(*) FROM sales_records WHERE standard=s.name) AS record_count
-               FROM standards s ORDER BY s.id"""
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
-@app.post("/api/standards")
-def create_standard(payload: StandardIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    name = database.standard_full_name(payload.name.strip(), payload.basis.strip())
-    if not name:
-        raise HTTPException(status_code=400, detail="请填写执行标准")
-    if len(name) > 50:
-        raise HTTPException(status_code=400, detail="执行标准不能超过 50 个字")
-    quality_grade = payload.quality_grade.strip() or database.default_quality_grade_for_standard(name) or "优质一等"
-    with database.tx() as conn:
-        exists = conn.execute("SELECT id FROM standards WHERE name=?", (name,)).fetchone()
-        if exists is not None:
-            raise HTTPException(status_code=400, detail="执行标准已存在")
-        cur = conn.execute(
-            "INSERT INTO standards(name, basis, quality_grade, created_at) VALUES (?, ?, ?, ?)",
-            (name, name, quality_grade, database.now_str()),
-        )
-        database.log_action(conn, user, "新增执行标准", "%s（%s）" % (name, quality_grade))
-        row = conn.execute("SELECT * FROM standards WHERE id=?", (cur.lastrowid,)).fetchone()
-    return {"ok": True, "standard": dict(row)}
 
 
-@app.put("/api/standards/{standard_id}")
-def update_standard(standard_id: int, payload: StandardUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    with database.tx() as conn:
-        target = conn.execute("SELECT * FROM standards WHERE id=?", (standard_id,)).fetchone()
-        if target is None:
-            raise HTTPException(status_code=404, detail="执行标准不存在")
-        old_name = target["name"]
-        old_grade = (target["quality_grade"] or "").strip() or database.default_quality_grade_for_standard(old_name)
-        candidate_name = old_name if payload.name is None else payload.name.strip()
-        if not candidate_name:
-            raise HTTPException(status_code=400, detail="请填写执行标准")
-        new_name = database.standard_full_name(candidate_name, payload.basis.strip() if payload.basis else "")
-        if len(new_name) > 50:
-            raise HTTPException(status_code=400, detail="执行标准不能超过 50 个字")
-        if payload.quality_grade is not None:
-            new_grade = payload.quality_grade.strip()
-        else:
-            new_grade = old_grade
-        if not new_grade:
-            new_grade = database.default_quality_grade_for_standard(new_name) or "优质一等"
-
-        if new_name != old_name:
-            dup = conn.execute(
-                "SELECT id FROM standards WHERE name=? AND id<>?", (new_name, target["id"])
-            ).fetchone()
-            if dup is not None:
-                raise HTTPException(status_code=400, detail="执行标准已存在")
-
-        counts = {}
-        if new_name != old_name:
-            for table in (
-                "products",
-                "production_records",
-                "finished_lots",
-                "inspection_reports",
-                "order_items",
-                "sales_records",
-            ):
-                cur = conn.execute(
-                    "UPDATE %s SET standard=? WHERE standard=?" % table,
-                    (new_name, old_name),
-                )
-                counts[table] = cur.rowcount
-            cur = conn.execute(
-                "UPDATE inspection_reports SET inspection_basis=? WHERE standard=?",
-                (new_name, new_name),
-            )
-            counts["inspection_basis"] = cur.rowcount
-        if new_grade != old_grade or new_name != old_name:
-            for table in ("products", "production_records", "finished_lots", "inspection_reports"):
-                cur = conn.execute(
-                    "UPDATE %s SET quality_grade=? WHERE standard=?" % table,
-                    (new_grade, new_name),
-                )
-                counts["grade_" + table] = cur.rowcount
-        conn.execute(
-            "UPDATE standards SET name=?, basis=?, quality_grade=? WHERE id=?",
-            (new_name, new_name, new_grade, target["id"]),
-        )
-        detail = "%s（%s）" % (old_name, old_grade)
-        if new_name != old_name or new_grade != old_grade:
-            detail += " -> %s（%s），全局同步" % (new_name, new_grade)
-        database.log_action(conn, user, "修改执行标准", detail)
-        row = conn.execute("SELECT * FROM standards WHERE id=?", (target["id"],)).fetchone()
-    return {"ok": True, "standard": dict(row), "updated": counts}
 
 
-@app.get("/api/products")
-def list_products(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
-    conn = database.connect()
-    try:
-        sql = "SELECT * FROM products"
-        if not include_inactive:
-            sql += " WHERE active=1"
-        sql += " ORDER BY name, spec_kg"
-        out = []
-        for r in conn.execute(sql).fetchall():
-            d = dict(r)
-            d["eagle_mark"] = bool(d["eagle_mark"])
-            d["active"] = bool(d["active"])
-            d["spec_jin"] = round(float(d["spec_kg"]) * 2, 2)
-            out.append(d)
-        return out
-    finally:
-        conn.close()
 
 
-@app.post("/api/products")
-def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="请填写产品名称")
-    raw_standard = payload.standard.strip() or "GB/T1354-2018"
-    with database.tx() as conn:
-        standard = database.canonical_standard_name(conn, raw_standard)
-        if not standard:
-            raise HTTPException(status_code=400, detail="请选择执行标准")
-        database.ensure_standard_exists(conn, standard)
-        quality_grade = database.standard_quality_grade(conn, standard, payload.quality_grade.strip())
-        exists = conn.execute(
-            "SELECT id FROM products WHERE name=? AND spec_kg=?", (name, round(payload.spec_kg, 2))
-        ).fetchone()
-        if exists is not None:
-            raise HTTPException(status_code=400, detail="同名称同规格的产品已存在")
-        conn.execute(
-            """INSERT INTO products(name, spec_kg, standard, eagle_mark, quality_grade, active, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
-            (
-                name,
-                round(payload.spec_kg, 2),
-                standard,
-                1 if payload.eagle_mark else 0,
-                quality_grade,
-                database.now_str(),
-            ),
-        )
-        database.log_action(conn, user, "新增产品", "%s %skg" % (name, payload.spec_kg))
-    return {"ok": True}
 
 
-@app.put("/api/products/{product_id}")
-def update_product(product_id: int, payload: ProductUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    with database.tx() as conn:
-        target = conn.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
-        if target is None:
-            raise HTTPException(status_code=404, detail="产品不存在")
-        new_name = target["name"]
-        if payload.name is not None:
-            new_name = payload.name.strip()
-            if not new_name:
-                raise HTTPException(status_code=400, detail="请填写产品名称")
-        new_spec = target["spec_kg"]
-        if payload.spec_kg is not None:
-            if payload.spec_kg <= 0:
-                raise HTTPException(status_code=400, detail="规格必须大于 0")
-            new_spec = round(float(payload.spec_kg), 2)
-        new_standard = target["standard"]
-        if payload.standard is not None:
-            raw_standard = payload.standard.strip()
-            if not raw_standard:
-                raise HTTPException(status_code=400, detail="请选择执行标准")
-            new_standard = database.canonical_standard_name(conn, raw_standard)
-            database.ensure_standard_exists(conn, new_standard)
-        else:
-            new_standard = database.canonical_standard_name(conn, new_standard)
-        new_eagle = target["eagle_mark"]
-        if payload.eagle_mark is not None:
-            new_eagle = 1 if payload.eagle_mark else 0
-        standard_grade = database.standard_quality_grade(conn, new_standard)
-        if standard_grade:
-            new_grade = standard_grade
-        elif payload.quality_grade is not None:
-            new_grade = payload.quality_grade.strip() or "优质一等"
-        else:
-            new_grade = target["quality_grade"]
-        new_active = target["active"]
-        if payload.active is not None:
-            new_active = 1 if payload.active else 0
-
-        dup = conn.execute(
-            "SELECT id FROM products WHERE name=? AND spec_kg=? AND id<>?",
-            (new_name, new_spec, target["id"]),
-        ).fetchone()
-        if dup is not None:
-            raise HTTPException(status_code=400, detail="同名称同规格的产品已存在")
-
-        conn.execute(
-            """UPDATE products SET name=?, spec_kg=?, standard=?, eagle_mark=?, quality_grade=?, active=?
-               WHERE id=?""",
-            (new_name, new_spec, new_standard, new_eagle, new_grade, new_active, target["id"]),
-        )
-        # 产品资料是主数据：同步当前库存批次与生产记录的产品字段；
-        # 历史出库单/销售记录/检验报告保留当时快照，不随主数据改写。
-        conn.execute(
-            """UPDATE finished_lots SET product_name=?, spec_kg=?, standard=?, eagle_mark=?, quality_grade=?
-               WHERE product_id=?""",
-            (new_name, new_spec, new_standard, new_eagle, new_grade, target["id"]),
-        )
-        conn.execute(
-            """UPDATE production_records SET product_name=?, spec_kg=?, standard=?, eagle_mark=?, quality_grade=?
-               WHERE product_id=?""",
-            (new_name, new_spec, new_standard, new_eagle, new_grade, target["id"]),
-        )
-        database.log_action(conn, user, "修改产品", "%s %skg" % (new_name, new_spec))
-        row = conn.execute("SELECT * FROM products WHERE id=?", (target["id"],)).fetchone()
-    result = dict(row)
-    result["eagle_mark"] = bool(result["eagle_mark"])
-    result["active"] = bool(result["active"])
-    result["spec_jin"] = round(float(result["spec_kg"]) * 2, 2)
-    return {"ok": True, "product": result}
 
 
 # ----------------------------- 原粮检斤入库 -----------------------------
 
 
-@app.get("/api/raw/inbound")
-def list_raw_inbound(
-    start_date: str = "",
-    end_date: str = "",
-    variety_id: Optional[int] = None,
-    farmer: str = "",
-    limit: int = 300,
-    include_voided: int = 1,
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    conn = database.connect()
-    try:
-        sql = """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no,
-                      COALESCE(w.voided, 0) AS voided
-               FROM weigh_tickets w
-               JOIN raw_varieties v ON v.id = w.variety_id
-               LEFT JOIN raw_lots l ON l.id = w.raw_lot_id
-               WHERE 1=1"""
-        params: List[Any] = []
-        if not include_voided:
-            sql += " AND COALESCE(w.voided, 0)=0"
-        if start_date.strip():
-            parse_date_or_400(start_date, "起始日期")
-            sql += " AND w.inbound_date >= ?"
-            params.append(start_date.strip())
-        if end_date.strip():
-            parse_date_or_400(end_date, "截止日期")
-            sql += " AND w.inbound_date <= ?"
-            params.append(end_date.strip())
-        if variety_id:
-            sql += " AND w.variety_id = ?"
-            params.append(variety_id)
-        if farmer.strip():
-            sql += " AND w.farmer_name LIKE ?"
-            params.append("%" + farmer.strip() + "%")
-        sql += " ORDER BY w.id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 2000)))
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
-@app.get("/api/raw/inbound/used-tares")
-def raw_inbound_used_tares(date: str = "", user: Dict[str, Any] = Depends(get_current_user)):
-    """只返回某日已用皮重清单，供手机端拆车计算器避开同日重复皮重。"""
-    day = parse_business_date_or_400(date, "入库日期")
-    conn = database.connect()
-    try:
-        rows = conn.execute(
-            "SELECT tare_weight FROM weigh_tickets WHERE inbound_date = ? AND COALESCE(voided, 0)=0 ORDER BY id",
-            (day,),
-        ).fetchall()
-        tares = []
-        for row in rows:
-            val = round(float(row["tare_weight"] or 0), 2)
-            if val > 0 and val not in tares:
-                tares.append(val)
-        return {"date": day, "tares": tares}
-    finally:
-        conn.close()
 
 
-@app.post("/api/raw/inbound")
-def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    inbound_date = parse_business_date_or_400(payload.inbound_date, "入库日期")
-    if payload.unit_price <= 0:
-        raise HTTPException(status_code=400, detail="入库单价必须大于 0")
-    farmer_name = payload.farmer_name.strip()
-    if not farmer_name:
-        raise HTTPException(status_code=400, detail="请填写农户姓名")
-    gross_weight = round(payload.gross_weight, 3)
-    tare_weight = round(payload.tare_weight, 3)
-    net_weight = round(gross_weight - tare_weight, 3)
-    if gross_weight <= 0:
-        raise HTTPException(status_code=400, detail="毛重必须大于 0")
-    if net_weight <= 0:
-        raise HTTPException(status_code=400, detail="净重必须大于 0，请检查毛重和皮重")
-    split_group = payload.split_group.strip() if payload.split_group else None
-    split_provided = bool(split_group) or any(
-        v is not None for v in (payload.split_car_no, payload.split_car_total, payload.split_amount)
-    )
-    split_complete = bool(split_group) and all(
-        v is not None for v in (payload.split_car_no, payload.split_car_total, payload.split_amount)
-    )
-    if split_provided and not split_complete:
-        raise HTTPException(status_code=400, detail="拆车批次、车号、总车数和金额必须同时提供")
-    if split_provided:
-        if payload.split_car_total < 2:
-            raise HTTPException(status_code=400, detail="拆车总车数至少为 2")
-        if not (1 <= payload.split_car_no <= payload.split_car_total):
-            raise HTTPException(status_code=400, detail="拆车车号必须在 1 到总车数之间")
-        if payload.unit_price <= 0:
-            raise HTTPException(status_code=400, detail="拆车单价必须大于 0")
-        # 拆车清单里该车金额是最终金额（最后一车含补差），不能再用标准吨价重算覆盖
-        amount = round(float(payload.split_amount), 2)
-        if amount <= 0:
-            raise HTTPException(status_code=400, detail="拆车金额必须大于 0")
-        if payload.split_car_no < payload.split_car_total:
-            expected_amount = round(net_weight * payload.unit_price, 2)
-            if abs(amount - expected_amount) > 0.005:
-                raise HTTPException(status_code=400, detail="前序车辆金额必须按净重 × 标准吨价计算")
-            effective_unit_price = round(payload.unit_price, 4)
-        else:
-            effective_unit_price = round(amount / net_weight, 4)
-    else:
-        amount = round(net_weight * payload.unit_price, 2)
-        effective_unit_price = round(payload.unit_price, 4)
-    if net_weight > 40.000 and not payload.confirm_over_40:
-        raise HTTPException(
-            status_code=409,
-            detail="净重 %.2f 吨超过单车 40 吨上限，确认要按这一车保存吗？" % net_weight,
-        )
-
-    tare3 = round(tare_weight, 3)
-    duplicate_tare = False
-    with database.tx() as conn:
-        variety = conn.execute("SELECT * FROM raw_varieties WHERE id=?", (payload.variety_id,)).fetchone()
-        if variety is None:
-            raise HTTPException(status_code=400, detail="原粮品种不存在")
-        if split_provided:
-            group_rows = conn.execute(
-                "SELECT split_car_total, variety_id, inbound_date, COALESCE(voided, 0) AS voided FROM weigh_tickets WHERE split_group=?",
-                (split_group,),
-            ).fetchall()
-            if any(int(r["split_car_total"] or 0) != int(payload.split_car_total) for r in group_rows):
-                raise HTTPException(status_code=400, detail="同一拆车批次的总车数不一致")
-            if any(int(r["voided"] or 0) for r in group_rows):
-                raise HTTPException(status_code=400, detail="该拆车批次已作废，请重新发起拆车录入")
-            if any(r["variety_id"] != payload.variety_id or r["inbound_date"] != inbound_date
-                   for r in group_rows):
-                raise HTTPException(status_code=400, detail="同一拆车批次必须保持同一品种和入库日期")
-            dup_split = conn.execute(
-                "SELECT ticket_no FROM weigh_tickets WHERE split_group=? AND split_car_no=? AND COALESCE(voided, 0)=0",
-                (split_group, payload.split_car_no),
-            ).fetchone()
-            if dup_split is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="该拆车批次第 %d 车已保存（%s）" % (payload.split_car_no, dup_split["ticket_no"]),
-                )
-        dup = conn.execute(
-            """SELECT ticket_no FROM weigh_tickets
-               WHERE variety_id=? AND inbound_date=? AND round(tare_weight,3)=?
-                 AND COALESCE(voided, 0)=0
-               ORDER BY id LIMIT 1""",
-            (payload.variety_id, inbound_date, tare3),
-        ).fetchone()
-        if dup is not None:
-            duplicate_tare = True
-            if not payload.confirm_duplicate_tare:
-                raise HTTPException(
-                    status_code=409,
-                    detail="同日同品种已有皮重 %.2f 吨的记录（%s），确认要重复录入吗？" % (tare3, dup["ticket_no"]),
-                )
-        settings = get_settings_dict(conn)
-        manager = payload.manager.strip() or ""
-        handler = payload.handler.strip() or settings.get("default_handler", "")
-        buyer = payload.buyer.strip() or settings.get("default_buyer", "")
-
-        prefix = "JJ" + inbound_date.replace("-", "") + "-"
-        last = conn.execute(
-            "SELECT ticket_no FROM weigh_tickets WHERE ticket_no LIKE ? ORDER BY ticket_no DESC LIMIT 1",
-            (prefix + "%",),
-        ).fetchone()
-        seq = 1
-        if last is not None:
-            try:
-                seq = int(last["ticket_no"].split("-")[-1]) + 1
-            except ValueError:
-                seq = 1
-        ticket_no = prefix + ("%03d" % seq)
-
-        lot = conn.execute(
-            "SELECT * FROM raw_lots WHERE variety_id=? AND batch_date=?",
-            (payload.variety_id, inbound_date),
-        ).fetchone()
-        if lot is None:
-            batch_no = "%s-%02d" % (inbound_date.replace("-", ""), payload.variety_id)
-            cur = conn.execute(
-                """INSERT INTO raw_lots(variety_id, batch_date, batch_no, qty_in, qty_used, qty_remaining,
-                                        total_cost, avg_price, created_at)
-                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                (
-                    payload.variety_id,
-                    inbound_date,
-                    batch_no,
-                    net_weight,
-                    net_weight,
-                    amount,
-                    round(amount / net_weight, 2),
-                    database.now_str(),
-                ),
-            )
-            raw_lot_id = cur.lastrowid
-        else:
-            new_qty = round(float(lot["qty_in"]) + net_weight, 3)
-            new_rem = round(float(lot["qty_remaining"]) + net_weight, 3)
-            new_cost = round(float(lot["total_cost"]) + amount, 2)
-            raw_lot_id = lot["id"]
-            batch_no = lot["batch_no"]
-            conn.execute(
-                """UPDATE raw_lots SET qty_in=?, qty_remaining=?, total_cost=?, avg_price=? WHERE id=?""",
-                (new_qty, new_rem, new_cost, round(new_cost / new_qty, 2), raw_lot_id),
-            )
-
-        split_car_no = payload.split_car_no if payload.split_car_no is not None else None
-        split_car_total = payload.split_car_total if payload.split_car_total is not None else None
-        cur = conn.execute(
-            """INSERT INTO weigh_tickets(ticket_no, inbound_date, variety_id, farmer_name, id_card, phone, address,
-                                         gross_weight, tare_weight, net_weight, unit_price, amount, manager, handler,
-                                         buyer, remark, raw_lot_id, split_group, split_car_no, split_car_total,
-                                         created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                ticket_no,
-                inbound_date,
-                payload.variety_id,
-                farmer_name,
-                payload.id_card.strip(),
-                payload.phone.strip(),
-                payload.address.strip(),
-                gross_weight,
-                tare_weight,
-                net_weight,
-                effective_unit_price,
-                amount,
-                manager,
-                handler,
-                buyer,
-                payload.remark.strip(),
-                raw_lot_id,
-                split_group,
-                split_car_no,
-                split_car_total,
-                user["id"],
-                database.now_str(),
-            ),
-        )
-        ticket_id = cur.lastrowid
-        conn.execute(
-            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
-                                        qty, source_type, source_id, source_no, operator, remark)
-               VALUES (?, 'raw', ?, ?, ?, '原粮入库', 'in', ?, 'weigh_ticket', ?, ?, ?, ?)""",
-            (
-                database.now_str(),
-                raw_lot_id,
-                variety["name"],
-                batch_no,
-                net_weight,
-                ticket_id,
-                ticket_no,
-                user["username"],
-                "农户：%s" % farmer_name,
-            ),
-        )
-        database.log_action(conn, user, "原粮检斤入库", "%s %s %.2f吨" % (ticket_no, variety["name"], net_weight))
-
-    return {
-        "ok": True,
-        "ticket_id": ticket_id,
-        "ticket_no": ticket_no,
-        "net_weight": net_weight,
-        "amount": amount,
-        "raw_lot_id": raw_lot_id,
-        "duplicate_tare": duplicate_tare,
-    }
 
 
-@app.post("/api/raw/inbound/{ticket_id}/void")
-def void_raw_inbound(
-    ticket_id: int,
-    payload: VoidIn = Body(default=None),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    require_roles(user, ["管理员"])
-    reason = _require_reason(payload.reason if payload else "", "作废")
-    with database.tx() as conn:
-        ticket = conn.execute("SELECT * FROM weigh_tickets WHERE id=?", (ticket_id,)).fetchone()
-        if ticket is None:
-            raise HTTPException(status_code=404, detail="检斤单不存在")
-        if int(ticket["voided"] or 0):
-            raise HTTPException(status_code=400, detail="该检斤单已作废，不能重复操作")
-        split_group = (ticket["split_group"] or "").strip()
-        if split_group:
-            group_rows = conn.execute(
-                "SELECT * FROM weigh_tickets WHERE split_group=? ORDER BY split_car_no, id",
-                (split_group,),
-            ).fetchall()
-            if any(int(r["voided"] or 0) for r in group_rows):
-                raise HTTPException(status_code=400, detail="该拆车批次内已有作废记录，不能部分再作废")
-            scope = list(group_rows)
-        else:
-            scope = [ticket]
-        if not scope:
-            raise HTTPException(status_code=400, detail="没有可作废的检斤单")
-
-        lot_void_qty = {}
-        lot_void_amount = {}
-        for row in scope:
-            lot_id = row["raw_lot_id"]
-            if lot_id is None:
-                raise HTTPException(status_code=400, detail="检斤单未关联原粮批次，无法自动冲回")
-            lot_void_qty[lot_id] = lot_void_qty.get(lot_id, 0.0) + float(row["net_weight"] or 0)
-            lot_void_amount[lot_id] = lot_void_amount.get(lot_id, 0.0) + float(row["amount"] or 0)
-
-        for lot_id in lot_void_qty:
-            usage = conn.execute(
-                """SELECT pr.batch_no, pr.product_name, pr.business_status
-                   FROM production_raw_usage pu
-                   JOIN production_records pr ON pr.id = pu.production_id
-                   WHERE pu.raw_lot_id=? AND COALESCE(pr.business_status, '正常') <> '已作废'
-                   ORDER BY pr.id LIMIT 1""",
-                (lot_id,),
-            ).fetchone()
-            if usage is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="原粮批次已有有效生产领用（%s %s），请先作废对应生产记录" % (
-                        usage["batch_no"], usage["product_name"]),
-                )
-            scrap = conn.execute(
-                "SELECT id FROM raw_scrap_records WHERE raw_lot_id=? AND status='有效' LIMIT 1",
-                (lot_id,),
-            ).fetchone()
-            if scrap is not None:
-                raise HTTPException(status_code=400, detail="原粮批次存在未回退的报废记录，请先回退报废")
-
-            lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (lot_id,)).fetchone()
-            if lot is None:
-                raise HTTPException(status_code=400, detail="原粮批次不存在")
-            void_qty = round(lot_void_qty[lot_id], 3)
-            void_amount = round(lot_void_amount[lot_id], 2)
-            new_qty_in = round(float(lot["qty_in"] or 0) - void_qty, 3)
-            new_cost = round(float(lot["total_cost"] or 0) - void_amount, 2)
-            new_rem = round(float(lot["qty_remaining"] or 0) - void_qty, 3)
-            if new_qty_in < -0.0005 or new_rem < -0.0005:
-                raise HTTPException(status_code=400, detail="原粮批次库存与检斤单不一致，无法作废")
-            if abs(new_qty_in) < 0.0005:
-                new_qty_in = 0.0
-                new_cost = 0.0
-                new_rem = 0.0
-            elif abs(new_cost) < 0.005:
-                new_cost = 0.0
-            avg_price = round(new_cost / new_qty_in, 2) if new_qty_in > 0 else 0.0
-            conn.execute(
-                "UPDATE raw_lots SET qty_in=?, qty_remaining=?, total_cost=?, avg_price=? WHERE id=?",
-                (new_qty_in, max(new_rem, 0.0), new_cost, avg_price, lot_id),
-            )
-
-        now = database.now_str()
-        voided_ids = []
-        for row in scope:
-            conn.execute(
-                """UPDATE weigh_tickets SET voided=1, void_reason=?, voided_at=?, voided_by_name=?
-                   WHERE id=?""",
-                (reason, now, user.get("username", ""), row["id"]),
-            )
-            orig_id = _first_ledger_id(conn, "weigh_ticket", row["id"], "原粮入库")
-            variety = conn.execute(
-                "SELECT name FROM raw_varieties WHERE id=?", (row["variety_id"],)
-            ).fetchone()
-            lot = conn.execute("SELECT batch_no FROM raw_lots WHERE id=?", (row["raw_lot_id"],)).fetchone()
-            conn.execute(
-                """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
-                                            qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
-                   VALUES (?, 'raw', ?, ?, ?, '原粮入库冲回', 'out', ?, 'weigh_ticket_void', ?, ?, ?, ?, ?)""",
-                (
-                    now,
-                    row["raw_lot_id"],
-                    variety["name"] if variety else "",
-                    lot["batch_no"] if lot else "",
-                    row["net_weight"],
-                    row["id"],
-                    row["ticket_no"],
-                    user.get("username", ""),
-                    "作废原因：%s" % reason,
-                    orig_id,
-                ),
-            )
-            voided_ids.append(row["id"])
-        database.log_action(
-            conn,
-            user,
-            "作废原粮检斤单",
-            "、".join(r["ticket_no"] for r in scope) + "；原因：" + reason,
-        )
-    return {"ok": True, "voided_ticket_ids": voided_ids, "voided_count": len(voided_ids)}
 
 
-@app.get("/api/raw/lots")
-def list_raw_lots(only_available: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
-    conn = database.connect()
-    try:
-        sql = """SELECT l.*, v.name AS variety_name, v.yield_rate
-                 FROM raw_lots l JOIN raw_varieties v ON v.id = l.variety_id"""
-        if only_available:
-            sql += " WHERE l.qty_remaining > 0.0005"
-        sql += " ORDER BY l.batch_date ASC, l.variety_id ASC"
-        return [dict(r) for r in conn.execute(sql).fetchall()]
-    finally:
-        conn.close()
 
 
-@app.get("/api/raw/scraps")
-def list_raw_scraps(user: Dict[str, Any] = Depends(get_current_user)):
-    conn = database.connect()
-    try:
-        rows = conn.execute(
-            """SELECT s.*, l.batch_no, l.batch_date, l.qty_in, l.qty_remaining, l.qty_scrapped,
-                      v.name AS variety_name
-               FROM raw_scrap_records s
-               JOIN raw_lots l ON l.id = s.raw_lot_id
-               JOIN raw_varieties v ON v.id = l.variety_id
-               ORDER BY s.id DESC"""
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
-@app.post("/api/raw/scraps")
-def create_raw_scrap(payload: RawScrapIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    reason = _require_reason(payload.reason, "报废")
-    qty = round(float(payload.qty or 0), 3)
-    if qty <= 0:
-        raise HTTPException(status_code=400, detail="报废数量必须大于 0")
-    with database.tx() as conn:
-        lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (payload.raw_lot_id,)).fetchone()
-        if lot is None:
-            raise HTTPException(status_code=404, detail="原粮批次不存在")
-        remaining = float(lot["qty_remaining"] or 0)
-        if qty > remaining + 1e-6:
-            raise HTTPException(
-                status_code=400,
-                detail="报废数量 %.2f 吨超过当前可用库存 %.2f 吨" % (qty, remaining),
-            )
-        new_rem = round(remaining - qty, 3)
-        if abs(new_rem) < 0.0005:
-            new_rem = 0.0
-        new_scrapped = round(float(lot["qty_scrapped"] or 0) + qty, 3)
-        now = database.now_str()
-        cur = conn.execute(
-            """INSERT INTO raw_scrap_records(raw_lot_id, qty, reason, status, created_by,
-                                             created_by_name, created_at)
-               VALUES (?, ?, ?, '有效', ?, ?, ?)""",
-            (lot["id"], qty, reason, user["id"], user.get("username", ""), now),
-        )
-        scrap_id = cur.lastrowid
-        conn.execute(
-            "UPDATE raw_lots SET qty_remaining=?, qty_scrapped=? WHERE id=?",
-            (new_rem, new_scrapped, lot["id"]),
-        )
-        variety = conn.execute("SELECT name FROM raw_varieties WHERE id=?", (lot["variety_id"],)).fetchone()
-        conn.execute(
-            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
-                                        qty, source_type, source_id, source_no, operator, remark)
-               VALUES (?, 'raw', ?, ?, ?, '原粮报废', 'out', ?, 'raw_scrap', ?, ?, ?, ?)""",
-            (
-                now,
-                lot["id"],
-                variety["name"] if variety else "",
-                lot["batch_no"],
-                qty,
-                scrap_id,
-                lot["batch_no"],
-                user.get("username", ""),
-                "报废原因：%s" % reason,
-            ),
-        )
-        database.log_action(
-            conn,
-            user,
-            "原粮报废",
-            "%s 报废 %.2f 吨；原因：%s" % (lot["batch_no"], qty, reason),
-        )
-    return {"ok": True, "scrap_id": scrap_id, "qty": qty, "qty_remaining": new_rem, "qty_scrapped": new_scrapped}
 
 
-@app.post("/api/raw/scraps/{scrap_id}/revert")
-def revert_raw_scrap(
-    scrap_id: int,
-    payload: RawScrapRevertIn = Body(default=None),
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    require_roles(user, ["管理员"])
-    reason = _require_reason(payload.reason if payload else "", "回退操作")
-    with database.tx() as conn:
-        scrap = conn.execute("SELECT * FROM raw_scrap_records WHERE id=?", (scrap_id,)).fetchone()
-        if scrap is None:
-            raise HTTPException(status_code=404, detail="原粮报废记录不存在")
-        if scrap["status"] != "有效":
-            raise HTTPException(status_code=400, detail="该报废记录已回退，不能重复操作")
-        lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (scrap["raw_lot_id"],)).fetchone()
-        if lot is None:
-            raise HTTPException(status_code=404, detail="原粮批次不存在")
-        qty = float(scrap["qty"] or 0)
-        new_rem = round(float(lot["qty_remaining"] or 0) + qty, 3)
-        new_scrapped = round(max(float(lot["qty_scrapped"] or 0) - qty, 0.0), 3)
-        if new_rem > float(lot["qty_in"] or 0) - float(lot["qty_used"] or 0) + 0.001:
-            raise HTTPException(status_code=400, detail="回退后库存超过批次可用数量，无法回退")
-        now = database.now_str()
-        conn.execute(
-            "UPDATE raw_lots SET qty_remaining=?, qty_scrapped=? WHERE id=?",
-            (new_rem, new_scrapped, lot["id"]),
-        )
-        conn.execute(
-            """UPDATE raw_scrap_records SET status='已回退', reverted_by=?, reverted_by_name=?,
-                   reverted_at=?, revert_reason=? WHERE id=?""",
-            (user["id"], user.get("username", ""), now, reason, scrap_id),
-        )
-        variety = conn.execute("SELECT name FROM raw_varieties WHERE id=?", (lot["variety_id"],)).fetchone()
-        conn.execute(
-            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
-                                        qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
-               VALUES (?, 'raw', ?, ?, ?, '原粮报废回退', 'in', ?, 'raw_scrap_revert', ?, ?, ?, ?, ?)""",
-            (
-                now,
-                lot["id"],
-                variety["name"] if variety else "",
-                lot["batch_no"],
-                qty,
-                scrap_id,
-                lot["batch_no"],
-                user.get("username", ""),
-                "回退原因：%s；原报废原因：%s" % (reason, scrap["reason"] or ""),
-                _first_ledger_id(conn, "raw_scrap", scrap_id, "原粮报废"),
-            ),
-        )
-        database.log_action(
-            conn,
-            user,
-            "原粮报废回退",
-            "%s 加回 %.2f 吨；原因：%s" % (lot["batch_no"], qty, reason),
-        )
-    return {"ok": True, "scrap_id": scrap_id, "qty_remaining": new_rem, "qty_scrapped": new_scrapped}
 
 
 # ----------------------------- 生产记录 -----------------------------
@@ -3714,69 +2645,12 @@ def print_inspection_record(ticket_id: int, user: Dict[str, Any] = Depends(get_c
 # ----------------------------- 管理功能 -----------------------------
 
 
-@app.get("/api/logs")
-def list_logs(
-    limit: int = 200,
-    start_date: str = "",
-    end_date: str = "",
-    username: str = "",
-    action: str = "",
-    user: Dict[str, Any] = Depends(get_current_user),
-):
-    require_roles(user, ["管理员"])
-    conn = database.connect()
-    try:
-        sql = "SELECT * FROM operation_logs WHERE 1=1"
-        params: List[Any] = []
-        if start_date.strip():
-            parse_date_or_400(start_date, "起始日期")
-            sql += " AND substr(ts,1,10) >= ?"
-            params.append(start_date.strip())
-        if end_date.strip():
-            parse_date_or_400(end_date, "截止日期")
-            sql += " AND substr(ts,1,10) <= ?"
-            params.append(end_date.strip())
-        if username.strip():
-            sql += " AND username LIKE ?"
-            params.append("%" + username.strip() + "%")
-        if action.strip():
-            sql += " AND action LIKE ?"
-            params.append("%" + action.strip() + "%")
-        sql += " ORDER BY id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 1000)))
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
-@app.get("/api/admin/backups")
-def list_backups(user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    return {"db": database.db_info(), "backups": database.list_backups()}
 
 
-@app.post("/api/admin/backup")
-def manual_backup(user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    dest = database.backup_database(kind="manual")
-    with database.tx() as conn:
-        database.log_action(conn, user, "手动备份", dest.name)
-    return {"ok": True, "file": dest.name}
 
 
-@app.post("/api/admin/restore")
-def restore_backup(payload: RestoreIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    result = database.restore_backup(payload.file.strip())
-    with database.tx() as conn:
-        database.log_action(conn, user, "恢复备份", result["restored"])
-    return {
-        "ok": True,
-        "restored": result["restored"],
-        "safety_backup": result["safety_backup"],
-        "relogin_required": True,
-    }
 
 
 EDITABLE_SETTINGS = (
@@ -3815,16 +2689,8 @@ def _save_settings(payload: Dict[str, Any], user: Dict[str, Any]):
     return {"ok": True, "updated": updated, "settings": settings}
 
 
-@app.put("/api/settings")
-def update_settings_put(payload: Dict[str, str], user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    return _save_settings(payload, user)
 
 
-@app.post("/api/admin/settings")
-def update_settings(payload: Dict[str, str], user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    return _save_settings(payload, user)
 
 
 @app.get("/api/report-margins")
@@ -3877,49 +2743,6 @@ def update_report_margins_api(payload: Dict[str, Any], user: Dict[str, Any] = De
     return {"ok": True, "items": excel_export.report_margin_items(settings)}
 
 
-@app.post("/api/admin/clear-data")
-def clear_business_data(payload: ConfirmIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
-    if not payload.confirm:
-        raise HTTPException(status_code=400, detail="需要确认后才能清空业务数据")
-    with database.tx() as conn:
-        counts = {}
-        for table in (
-            "scrap_requests",
-            "raw_scrap_records",
-            "raw_inspection_results",
-            "sales_records",
-            "order_items",
-            "orders",
-            "stock_ledger",
-            "production_raw_usage",
-            "inspection_report_items",
-            "inspection_reports",
-            "finished_lots",
-            "production_records",
-            "weigh_tickets",
-            "raw_lots",
-        ):
-            counts[table] = conn.execute("DELETE FROM %s" % table).rowcount
-        conn.execute(
-            "DELETE FROM sqlite_sequence WHERE name IN ('scrap_requests','raw_scrap_records','raw_inspection_results','sales_records','order_items','orders','stock_ledger',"
-            "'production_raw_usage','inspection_report_items','inspection_reports','finished_lots',"
-            "'production_records','weigh_tickets','raw_lots')"
-        )
-        database.log_action(
-            conn,
-            user,
-            "清空业务数据",
-            "出库单%d 生产%d 检斤%d 库存流水%d 检验报告%d"
-            % (
-                counts["orders"],
-                counts["production_records"],
-                counts["weigh_tickets"],
-                counts["stock_ledger"],
-                counts["inspection_reports"],
-            ),
-        )
-    return {"ok": True, "deleted": counts}
 
 
 # ----------------------------- 页面 -----------------------------
