@@ -168,8 +168,14 @@ class OutboundPage(BasePage):
             {"key": "total_bags", "title": "总袋数", "width": 80, "align": "right", "kind": "qty"},
             {"key": "total_weight", "title": "重量(吨)", "width": 100, "align": "right", "kind": "qty"},
             {"key": "total_amount", "title": "金额(元)", "width": 110, "align": "right", "kind": "money"},
+            {"key": "void_status_text", "title": "状态", "width": 70, "align": "center"},
+            {"key": "void_action", "title": "作废", "width": 70, "align": "center",
+             "kind": "action", "action_label": "作废"},
         ])
         self.orders_table.row_activated.connect(self._open_order)
+        self.orders_table.action_triggered.connect(self._on_orders_action)
+        if (self.api.user or {}).get("role") != "管理员":
+            self.orders_table.setColumnHidden(len(self.orders_table._columns) - 1, True)
 
         self.sales_table = DataTable(self)
         self.sales_table.set_columns([
@@ -629,7 +635,13 @@ class OutboundPage(BasePage):
             rows = []
         if not isinstance(rows, list):
             rows = []
-        self.orders_table.set_rows(rows)
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["voided"] = int(item.get("voided") or 0)
+            item["void_status_text"] = "已作废" if item["voided"] else "正常"
+            out.append(item)
+        self.orders_table.set_rows(out)
 
     def _refresh_sales(self):
         try:
@@ -640,7 +652,53 @@ class OutboundPage(BasePage):
             rows = []
         self.sales_table.set_rows(rows)
 
+    def _on_orders_action(self, row, key):
+        if key != "void_action" or not row:
+            return
+        if (self.api.user or {}).get("role") != "管理员":
+            dialogs.warn(self, "仅管理员可以作废出库单")
+            return
+        if int(row.get("voided") or 0):
+            dialogs.warn(self, "该出库单已作废，不能重复操作")
+            return
+        reason = dialogs.prompt_text(
+            self, "请输入出库单作废原因（必填）：", "作废出库单"
+        )
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写作废原因")
+            return
+        if not dialogs.confirm(
+            self,
+            "确认作废出库单 %s？\n作废后同步作废销售记录，成品退回原批次库存；检验报告将解锁。"
+            % (row.get("order_no") or ""),
+            "确认作废",
+        ):
+            return
+        try:
+            self.api.post("/api/orders/%d/void" % int(row["id"]), {"reason": reason})
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "作废失败")
+            return
+        self._reload_lots()
+        self._refresh_orders()
+        self._refresh_sales()
+        self._refresh_right_panel()
+        self.data_changed.emit()
+        self.status_message.emit("出库单 %s 已作废，成品库存已退回" % (row.get("order_no") or ""))
+        dialogs.info(
+            self,
+            "出库单 %s 已作废，成品库存已退回，销售记录已同步作废。"
+            % (row.get("order_no") or ""),
+            "作废完成",
+        )
+
     def _open_order(self, row):
+        if int((row or {}).get("voided") or 0):
+            dialogs.warn(self, "该出库单已作废，仅保留作废记录，不能打开编辑")
+            return
         order_id = row.get("id")
         if not order_id:
             return

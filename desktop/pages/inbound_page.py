@@ -276,7 +276,25 @@ class InboundPage(BasePage):
         content = self._scroll.widget()
         if content is not None:
             content.layout().invalidate()
+            content.layout().activate()
             content.updateGeometry()
+        self._fit_scroll_width()
+        QTimer.singleShot(0, self._fit_scroll_width)
+
+    def _fit_scroll_width(self):
+        """列数切换后同步滚动内容宽度，避免残留旧宽度导致横向裁切。"""
+        if not hasattr(self, "_scroll") or sip.isdeleted(self._scroll):
+            return
+        content = self._scroll.widget()
+        if content is None or sip.isdeleted(content):
+            return
+        layout = content.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        target = max(self._scroll.viewport().width(), content.minimumSizeHint().width())
+        if content.width() != target:
+            content.resize(target, content.height())
 
     def _sync_form_columns(self):
         if not hasattr(self, "_form_grid"):
@@ -285,6 +303,8 @@ class InboundPage(BasePage):
         target = 3 if available >= 800 else 2
         if target != self._form_columns:
             self._apply_form_columns(target)
+        else:
+            QTimer.singleShot(0, self._fit_scroll_width)
 
     def resizeEvent(self, event):
         super(InboundPage, self).resizeEvent(event)
@@ -672,7 +692,11 @@ class InboundPage(BasePage):
              "kind": "action", "action_label": "打印"},
             {"key": "screenshot_action", "title": "截图", "width": 70, "align": "center",
              "kind": "action", "action_label": "截图"},
+            {"key": "void_action", "title": "作废", "width": 70, "align": "center",
+             "kind": "action", "action_label": "作废"},
             {"key": "ticket_no", "title": "检斤单号", "width": 130},
+            {"key": "raw_batch_no", "title": "原粮批次", "width": 130},
+            {"key": "void_status_text", "title": "状态", "width": 70, "align": "center"},
             {"key": "inbound_date", "title": "入库日期", "width": 100},
             {"key": "variety_name", "title": "品种", "width": 110},
             {"key": "farmer_name", "title": "姓名", "width": 100},
@@ -691,41 +715,62 @@ class InboundPage(BasePage):
         ]
         self.detail_table.set_columns(self.detail_columns)
         self.detail_table.action_triggered.connect(self._on_detail_action)
+        if not self._is_admin():
+            self.detail_table.setColumnHidden(2, True)
 
-        filter_box = QGroupBox("筛选")
+        filter_box = QWidget()
+        self.filter_box = filter_box
+        filter_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        filter_box.setMaximumHeight(40)
         filter_row = QHBoxLayout(filter_box)
+        filter_row.setContentsMargins(0, 0, 0, 0)
+        filter_row.setSpacing(6)
         self.filter_start = QDateEdit()
         self.filter_start.setCalendarPopup(True)
         self.filter_start.setDisplayFormat("yyyy-MM-dd")
         self.filter_start.setDate(QDate.currentDate().addDays(-30))
+        self.filter_start.setFixedWidth(118)
         self.filter_end = QDateEdit()
         self.filter_end.setCalendarPopup(True)
         self.filter_end.setDisplayFormat("yyyy-MM-dd")
         self.filter_end.setDate(QDate.currentDate())
+        self.filter_end.setFixedWidth(118)
         self.filter_variety = QComboBox()
-        self.filter_variety.setMinimumWidth(140)
+        self.filter_variety.setMinimumWidth(120)
         self.filter_farmer = QLineEdit()
         self.filter_farmer.setPlaceholderText("农户姓名")
+        self.filter_farmer.setMinimumWidth(110)
+        self.filter_farmer.setMaximumWidth(240)
         self.filter_apply = QPushButton("查询")
         self.filter_apply.clicked.connect(self._load_detail)
         self.filter_export = QPushButton("导出入库明细")
         self.filter_export.clicked.connect(self.on_export)
-        filter_row.addWidget(QLabel("起始"))
+        for widget in (self.filter_start, self.filter_end, self.filter_variety,
+                       self.filter_farmer, self.filter_apply, self.filter_export):
+            widget.setFixedHeight(32)
+        start_label = QLabel("起始")
+        end_label = QLabel("截止")
+        variety_label = QLabel("品种")
+        for label in (start_label, end_label, variety_label):
+            label.setProperty("typ", "caption")
+            label.setAlignment(Qt.AlignVCenter)
+        filter_row.addWidget(start_label)
         filter_row.addWidget(self.filter_start)
-        filter_row.addWidget(QLabel("截止"))
+        filter_row.addWidget(end_label)
         filter_row.addWidget(self.filter_end)
-        filter_row.addWidget(QLabel("品种"))
+        filter_row.addWidget(variety_label)
         filter_row.addWidget(self.filter_variety)
-        filter_row.addWidget(self.filter_farmer)
+        filter_row.addWidget(self.filter_farmer, 1)
         filter_row.addWidget(self.filter_apply)
         filter_row.addWidget(self.filter_export)
-        filter_row.addStretch(1)
 
         self.detail_tab = QWidget()
+        self.detail_tab.setMinimumHeight(260)
         detail_layout = QVBoxLayout(self.detail_tab)
-        detail_layout.setContentsMargins(0, 0, 0, 0)
+        detail_layout.setContentsMargins(8, 6, 8, 8)
+        detail_layout.setSpacing(6)
         detail_layout.addWidget(filter_box)
-        detail_layout.addWidget(self.detail_table)
+        detail_layout.addWidget(self.detail_table, 1)
 
         # 原粮批次库存表
         self.lot_table = DataTable()
@@ -736,14 +781,42 @@ class InboundPage(BasePage):
             {"key": "yield_rate", "title": "出米率", "width": 80, "align": "right"},
             {"key": "qty_in", "title": "累计入库", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_used", "title": "已领用", "width": 90, "align": "right", "kind": "qty"},
+            {"key": "qty_scrapped", "title": "已报废", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余", "width": 90, "align": "right", "kind": "qty"},
             {"key": "avg_price", "title": "加权均价", "width": 100, "align": "right", "kind": "money"},
+            {"key": "scrap_action", "title": "报废", "width": 70, "align": "center",
+             "kind": "action", "action_label": "报废"},
         ]
         self.lot_table.set_columns(self.lot_columns)
+        self.lot_table.action_triggered.connect(self._on_lot_action)
+        if not self._is_admin():
+            self.lot_table.setColumnHidden(len(self.lot_columns) - 1, True)
         self.lot_tab = QWidget()
         lot_layout = QVBoxLayout(self.lot_tab)
         lot_layout.setContentsMargins(0, 0, 0, 0)
         lot_layout.addWidget(self.lot_table)
+
+        self.scrap_table = DataTable()
+        self.scrap_columns = [
+            {"key": "batch_no", "title": "原粮批次", "width": 130},
+            {"key": "variety_name", "title": "品种", "width": 110},
+            {"key": "qty", "title": "报废数量(吨)", "width": 100, "align": "right", "kind": "qty"},
+            {"key": "reason", "title": "报废原因", "width": 180},
+            {"key": "status", "title": "状态", "width": 70, "align": "center"},
+            {"key": "created_by_name", "title": "操作人", "width": 90},
+            {"key": "created_at", "title": "报废时间", "width": 150},
+            {"key": "reverted_at", "title": "回退时间", "width": 150},
+            {"key": "revert_action", "title": "回退", "width": 70, "align": "center",
+             "kind": "action", "action_label": "回退"},
+        ]
+        self.scrap_table.set_columns(self.scrap_columns)
+        self.scrap_table.action_triggered.connect(self._on_scrap_action)
+        if not self._is_admin():
+            self.scrap_table.setColumnHidden(len(self.scrap_columns) - 1, True)
+        self.scrap_tab = QWidget()
+        scrap_layout = QVBoxLayout(self.scrap_tab)
+        scrap_layout.setContentsMargins(0, 0, 0, 0)
+        scrap_layout.addWidget(self.scrap_table)
 
     # ----------------------------- 数据加载 -----------------------------
 
@@ -755,6 +828,7 @@ class InboundPage(BasePage):
         self._load_varieties()
         self._load_detail()
         self._load_lots()
+        self._load_scraps()
         self._refresh_right_panel()
 
     def _load_settings(self):
@@ -808,7 +882,14 @@ class InboundPage(BasePage):
         except ApiError as e:
             self.tickets = []
             self.status_message.emit("入库明细加载失败：%s" % e.message)
-        self.detail_table.set_rows(self.tickets)
+        rows = []
+        for r in self.tickets:
+            item = dict(r)
+            item["raw_batch_no"] = item.get("batch_no") or ""
+            item["voided"] = int(item.get("voided") or 0)
+            item["void_status_text"] = "已作废" if item["voided"] else "正常"
+            rows.append(item)
+        self.detail_table.set_rows(rows)
 
     def _load_lots(self):
         try:
@@ -818,6 +899,15 @@ class InboundPage(BasePage):
             self.status_message.emit("原粮批次库存加载失败：%s" % e.message)
         self.lot_table.set_rows(self.raw_lots)
         self._refresh_lot_hint()
+
+    def _load_scraps(self):
+        try:
+            rows = self.api.get("/api/raw/scraps") or []
+        except ApiError as e:
+            rows = []
+            self.status_message.emit("原粮报废记录加载失败：%s" % e.message)
+        self.scraps = rows if isinstance(rows, list) else []
+        self.scrap_table.set_rows(self.scraps)
 
     # ----------------------------- 计算与联动 -----------------------------
 
@@ -1118,7 +1208,11 @@ class InboundPage(BasePage):
     # ----------------------------- 底部标签与右侧提示 -----------------------------
 
     def bottom_tabs(self):
-        return [("入库明细", self.detail_tab), ("原粮批次库存", self.lot_tab)]
+        return [
+            ("入库明细", self.detail_tab),
+            ("原粮批次库存", self.lot_tab),
+            ("原粮报废记录", self.scrap_tab),
+        ]
 
     def right_panel_widget(self):
         # 右侧提示栏由 MainWindow 持有，切换页面时旧控件会被销毁；
@@ -1190,8 +1284,14 @@ class InboundPage(BasePage):
         html = self.build_print_html()
         printing.preview_html(self, html, "检斤单打印预览")
 
+    def _is_admin(self):
+        return (self.api.user or {}).get("role") == "管理员"
+
     def _on_detail_action(self, row, key):
         if not row:
+            return
+        if key in ("print_action", "screenshot_action") and int(row.get("voided") or 0):
+            dialogs.warn(self, "该检斤单已作废，不能打印或截图")
             return
         if key == "print_action":
             html = self.build_print_html(row)
@@ -1199,6 +1299,136 @@ class InboundPage(BasePage):
             return
         if key == "screenshot_action":
             self._copy_ticket_screenshot(row)
+            return
+        if key == "void_action":
+            self._void_ticket(row)
+
+    def _void_ticket(self, row):
+        if not self._is_admin():
+            dialogs.warn(self, "仅管理员可以作废检斤单")
+            return
+        if int(row.get("voided") or 0):
+            dialogs.warn(self, "该检斤单已作废，不能重复操作")
+            return
+        is_split = bool((row.get("split_group") or "").strip())
+        tip = "请输入作废原因（必填）："
+        if is_split:
+            tip = "该单属于拆车批次，作废会整组冲回。请输入作废原因（必填）："
+        reason = dialogs.prompt_text(self, tip, "作废检斤单")
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写作废原因")
+            return
+        text = "确认作废检斤单 %s？" % (row.get("ticket_no") or "")
+        if is_split:
+            text += "\n将同时作废该拆车批次内全部检斤单，并冲回原粮批次库存。"
+        else:
+            text += "\n作废后将冲回原粮批次库存。"
+        if not dialogs.confirm(self, text, "确认作废"):
+            return
+        try:
+            result = self.api.post(
+                "/api/raw/inbound/%d/void" % int(row["id"]), {"reason": reason}
+            )
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "作废失败")
+            return
+        self.refresh()
+        self.data_changed.emit()
+        count = int((result or {}).get("voided_count") or 1)
+        self.status_message.emit("已作废 %d 张检斤单并冲回库存" % count)
+        dialogs.info(self, "已作废 %d 张检斤单并冲回原粮库存" % count, "作废完成")
+
+    def _on_lot_action(self, row, key):
+        if key != "scrap_action" or not row:
+            return
+        if not self._is_admin():
+            dialogs.warn(self, "仅管理员可以报废原粮")
+            return
+        remaining = _to_float(row.get("qty_remaining"))
+        if remaining <= 0.0005:
+            dialogs.warn(self, "该原粮批次没有可报废库存")
+            return
+        qty_text = dialogs.prompt_text(
+            self,
+            "批次 %s 可用库存 %.2f 吨。请输入报废数量（吨）：" % (
+                row.get("batch_no") or "", remaining),
+            "原粮报废",
+            default="%.2f" % remaining,
+        )
+        if qty_text is None:
+            return
+        try:
+            qty = round(float(qty_text), 3)
+        except (TypeError, ValueError):
+            dialogs.warn(self, "报废数量格式不正确")
+            return
+        if qty <= 0:
+            dialogs.warn(self, "报废数量必须大于 0")
+            return
+        if qty > remaining + 1e-6:
+            dialogs.warn(self, "报废数量不能超过当前可用库存 %.2f 吨" % remaining)
+            return
+        reason = dialogs.prompt_text(self, "请输入报废原因（必填）：", "原粮报废")
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写报废原因")
+            return
+        if not dialogs.confirm(
+            self,
+            "确认将批次 %s 报废 %.2f 吨？\n报废后直接扣减原粮库存。" % (
+                row.get("batch_no") or "", qty),
+            "确认报废",
+        ):
+            return
+        try:
+            self.api.post("/api/raw/scraps", {
+                "raw_lot_id": row.get("id"), "qty": qty, "reason": reason,
+            })
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "报废失败")
+            return
+        self._load_lots()
+        self._load_scraps()
+        self.data_changed.emit()
+        self.status_message.emit("原粮批次 %s 已报废 %.2f 吨" % (row.get("batch_no") or "", qty))
+
+    def _on_scrap_action(self, row, key):
+        if key != "revert_action" or not row:
+            return
+        if not self._is_admin():
+            dialogs.warn(self, "仅管理员可以回退原粮报废")
+            return
+        if (row.get("status") or "") != "有效":
+            dialogs.warn(self, "该报废记录已回退，不能重复操作")
+            return
+        reason = dialogs.prompt_text(self, "请输入回退原因（必填）：", "回退原粮报废")
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写回退原因")
+            return
+        if not dialogs.confirm(
+            self,
+            "确认回退批次 %s 的报废 %.2f 吨？\n将按原报废数量加回原粮库存。" % (
+                row.get("batch_no") or "", _to_float(row.get("qty"))),
+            "确认回退",
+        ):
+            return
+        try:
+            self.api.post("/api/raw/scraps/%d/revert" % int(row["id"]), {"reason": reason})
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "回退失败")
+            return
+        self._load_lots()
+        self._load_scraps()
+        self.data_changed.emit()
+        self.status_message.emit("已回退报废 %.2f 吨" % _to_float(row.get("qty")))
 
     def _copy_ticket_screenshot(self, row):
         try:

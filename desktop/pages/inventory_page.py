@@ -59,6 +59,7 @@ class InventoryPage(BasePage):
             {"key": "yield_rate", "title": "出米率", "width": 80, "align": "right"},
             {"key": "qty_in", "title": "累计入库", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_used", "title": "已领用", "width": 90, "align": "right", "kind": "qty"},
+            {"key": "qty_scrapped", "title": "已报废", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余", "width": 90, "align": "right", "kind": "qty"},
             {"key": "avg_price", "title": "加权均价", "width": 100, "align": "right", "kind": "money"},
             {"key": "stock_amount", "title": "库存金额", "width": 110, "align": "right", "kind": "money"},
@@ -89,6 +90,7 @@ class InventoryPage(BasePage):
             {"key": "qty_in", "title": "入库(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "inspection_status", "title": "检验状态", "width": 80, "align": "center", "kind": "status"},
+            {"key": "lot_status", "title": "批次状态", "width": 80, "align": "center"},
             {"key": "latest_report_no", "title": "报告编号", "width": 130},
             {"key": "production_seq", "title": "生产序号", "width": 80, "align": "center"},
             {"key": "bags", "title": "约可装袋数", "width": 90, "align": "right"},
@@ -237,6 +239,7 @@ class InventoryPage(BasePage):
             panel.add_text("已用完成品批次：%d 个" % len(zero_fin))
         pending = [l for l in self.finished_lots
                    if _to_float(l.get("qty_remaining")) > 0.0005
+                   and (l.get("lot_status") or "正常") == "正常"
                    and l.get("inspection_status") not in ("合格",)]
         if pending:
             panel.add_text("待检/不合格成品批次：%d 个" % len(pending), bold=True)

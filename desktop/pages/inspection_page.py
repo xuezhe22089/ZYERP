@@ -327,8 +327,9 @@ class InspectionPage(BasePage):
         right_box.setMinimumWidth(0)
         right_layout = QVBoxLayout(right_box)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        self.reports_table = DataTable(right_box)
+        self.reports_table = DataTable(right_box, checkable=True, multi_select=True)
         self.reports_table.set_columns([
+            {"key": "select", "title": "选择", "width": 48, "align": "center"},
             {"key": "report_no", "title": "报告编号", "width": 130},
             {"key": "product_name", "title": "产品", "width": 130},
             {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "center"},
@@ -340,10 +341,28 @@ class InspectionPage(BasePage):
             {"key": "shipped", "title": "已发货", "width": 70, "align": "center", "kind": "bool"},
             {"key": "locked", "title": "锁定", "width": 70, "align": "center", "kind": "bool"},
         ])
-        self.reports_table.row_activated.connect(self._open_report)
+        self.reports_table.clicked.connect(self._on_report_row_clicked)
+        self.reports_table._model.itemChanged.connect(self._on_report_check_changed)
+        self.report_list_label = QLabel("报告列表")
+        report_list_bar = QHBoxLayout()
+        report_list_bar.setContentsMargins(0, 0, 0, 0)
+        report_list_bar.setSpacing(4)
+        report_list_bar.addWidget(self.report_list_label)
+        report_list_bar.addStretch(1)
+        self.btn_export_checked_reports = QPushButton("导出勾选")
+        self.btn_export_checked_reports.setToolTip("导出报告中已勾选的出厂检验报告")
+        self.btn_export_checked_reports.clicked.connect(self._export_checked_reports)
+        self.btn_export_all_reports = QPushButton("导出全部")
+        self.btn_export_all_reports.setToolTip("导出全部有效出厂检验报告，默认不含已作废")
+        self.btn_export_all_reports.clicked.connect(self._export_all_reports)
+        for btn in (self.btn_export_checked_reports, self.btn_export_all_reports):
+            btn.setMinimumWidth(0)
+            btn.setStyleSheet("padding: 2px 6px;")
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            report_list_bar.addWidget(btn)
         self.upstream_panel = RightPanel(right_box)
         self.upstream_panel.set_title("上游原粮批次与领用")
-        right_layout.addWidget(QLabel("出厂检验报告列表"))
+        right_layout.addLayout(report_list_bar)
         right_layout.addWidget(self.reports_table, 1)
         right_layout.addWidget(self.upstream_panel, 1)
 
@@ -364,8 +383,8 @@ class InspectionPage(BasePage):
     def _toggle_reports(self, checked):
         self.right_box.setVisible(bool(checked))
         if checked:
-            total = max(self.body_split.width(), 640)
-            self.body_split.setSizes([total - 250, 250])
+            total = max(self.body_split.width(), 720)
+            self.body_split.setSizes([total - 360, 360])
         self._fit_items_table()
 
     def _update_summary(self):
@@ -462,6 +481,29 @@ class InspectionPage(BasePage):
             rows = []
         self._reports = rows
         self.reports_table.set_rows(rows)
+        self._update_report_selection_label()
+
+    def _update_report_selection_label(self):
+        if not hasattr(self, "report_list_label"):
+            return
+        try:
+            count = len(self.reports_table.checked_rows())
+        except Exception:
+            count = 0
+        self.report_list_label.setText("报告列表  已选 %d" % count if count else "报告列表")
+
+    def _on_report_check_changed(self, item):
+        if item is not None and item.column() == 0:
+            self._update_report_selection_label()
+
+    def _on_report_row_clicked(self, index):
+        # 勾选列只切换勾选状态；其他列单击即加载为当前报告，
+        # 解决原来必须双击后导出按钮仍提示未选择报告的问题。
+        if not index.isValid() or index.column() == 0:
+            return
+        row = self.reports_table.row_at(index.row())
+        if row:
+            self._open_report(row)
 
     def _reload_lots(self):
         try:
@@ -761,7 +803,9 @@ class InspectionPage(BasePage):
         self._fill_items_table(self._items)
         self._upstream = {"raw_lots": [], "production": {}}
         self._set_upstream_message("已加载报告 %s" % (report.get("report_no") or ""))
-        self._set_readonly(report.get("report_status") == "已签发" or bool(report.get("locked")))
+        self._set_readonly(
+            report.get("report_status") in ("已签发", "已作废") or bool(report.get("locked"))
+        )
 
     def _set_readonly(self, readonly):
         for edit in (self.report_no_edit, self.category_edit, self.sampling_method_edit,
@@ -893,6 +937,7 @@ class InspectionPage(BasePage):
             return None
         self._refresh_reports()
         self._reload_lots()
+        self._open_report({"id": report_id})
         return result
 
     def _void_current(self):
@@ -900,10 +945,19 @@ class InspectionPage(BasePage):
             dialogs.warn(self, "请先选择要作废的报告")
             return
         report = self._current_report.get("report") or {}
-        if report.get("shipped") or report.get("locked"):
-            dialogs.error(self, "该报告已用于出库，已锁定，不能作废，可新建更正或复检报告")
+        if report.get("report_status") == "已作废":
+            dialogs.warn(self, "该报告已作废，不能重复操作")
             return
-        reason = dialogs.prompt_text(self, "作废原因（选填）", "作废报告") or ""
+        if report.get("shipped") or report.get("locked"):
+            dialogs.error(self, "该报告已用于出库，已锁定，不能作废，请先作废对应出库单")
+            return
+        reason = dialogs.prompt_text(self, "作废原因（必填）", "作废报告")
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写作废原因")
+            return
         if not dialogs.confirm(self, "确认作废报告 %s？" % (report.get("report_no") or "")):
             return
         self.void_report(report.get("id"), reason)
@@ -1098,13 +1152,27 @@ table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-
             "/api/inspection-reports/%d/export" % report_id, save_path=path)
         return {"path": result.get("path"), "size": result.get("size", 0)}
 
+    def export_reports_to(self, report_ids, path):
+        params = {"ids": ",".join(str(x) for x in report_ids)}
+        result = self.api.download(
+            "/api/export/inspection-reports", params=params, save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_all_reports_to(self, path):
+        result = self.api.download("/api/export/inspection-reports", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
     def on_print_preview(self):
         printing.preview_html(self, self.build_report_print_html(self._current_report), "出厂检验报告预览")
 
     def on_export(self):
+        checked = self.reports_table.checked_rows()
+        if checked:
+            self._export_checked_reports()
+            return
         report = self._current_report
         if not report or not report.get("report"):
-            dialogs.warn(self, "请先选择或保存一份出厂检验报告")
+            dialogs.warn(self, "请先打开或勾选一份出厂检验报告")
             return
         report_obj = report["report"]
         path = dialogs.choose_save_path(
@@ -1118,6 +1186,39 @@ table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-
             dialogs.error(self, exc.message)
             return
         dialogs.info(self, "已导出：%s（%d 字节）" % (result["path"], result["size"]))
+
+    def _export_checked_reports(self):
+        rows = self.reports_table.checked_rows()
+        ids = [r.get("id") for r in rows if r.get("id")]
+        if not ids:
+            dialogs.warn(self, "请先在报告列表中勾选要导出的报告")
+            return
+        default_name = "出厂检验报告汇总_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = dialogs.choose_save_path(
+            self, default_name, "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_reports_to(ids, path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "已导出 %d 份报告：%s（%d 字节）" % (
+            len(ids), result["path"], result["size"]))
+
+    def _export_all_reports(self):
+        default_name = "出厂检验报告汇总_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = dialogs.choose_save_path(
+            self, default_name, "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_all_reports_to(path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "已导出全部有效报告：%s（%d 字节）" % (
+            result["path"], result["size"]))
 
     def right_panel_widget(self):
         # 页面内部的上游面板保留在右侧标签区；主窗口右侧栏单独新建一份，

@@ -6,7 +6,7 @@ from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QLineEdit, QComboBox, QDateEdit, QLabel, QPushButton, QDoubleSpinBox,
-    QCheckBox,
+    QCheckBox, QMessageBox,
 )
 
 from ..widgets.base_page import BasePage
@@ -14,7 +14,6 @@ from ..widgets.data_table import DataTable
 from ..widgets.product_combo import ProductCombo
 from ..widgets.right_panel import RightPanel
 from ..widgets import dialogs
-from ..widgets.batch_picker import RawLotPickerDialog
 from .. import printing
 from .. import theme as T
 from ..api_client import ApiError
@@ -87,10 +86,9 @@ class ProductionPage(BasePage):
         # 第一组原粮领用
         self.v1_combo = QComboBox()
         self.lot1_combo = QComboBox()
-        self.lot1_pick = QPushButton("选择批次")
         self.input1_edit = QDoubleSpinBox()
         self.input1_edit.setDecimals(2)
-        self.input1_edit.setRange(0, 100)
+        self.input1_edit.setRange(100, 100)
         self.input1_edit.setSingleStep(1)
         self.input1_edit.setSuffix(" %")
         self.input1_edit.setValue(100)
@@ -100,12 +98,12 @@ class ProductionPage(BasePage):
         self.use_second_check = QCheckBox("启用第二组原粮")
         self.v2_combo = QComboBox()
         self.lot2_combo = QComboBox()
-        self.lot2_pick = QPushButton("选择批次")
         self.input2_edit = QDoubleSpinBox()
         self.input2_edit.setDecimals(2)
         self.input2_edit.setRange(0, 100)
         self.input2_edit.setSingleStep(1)
         self.input2_edit.setSuffix(" %")
+        self.input2_edit.setReadOnly(True)
         self.used2_label = QLabel("扣减原粮：0.00 吨")
 
         grid.addWidget(QLabel("生产日期"), 0, 0)
@@ -132,7 +130,6 @@ class ProductionPage(BasePage):
         row1 = QHBoxLayout()
         row1.addWidget(self.v1_combo)
         row1.addWidget(self.lot1_combo)
-        row1.addWidget(self.lot1_pick)
         row1.addWidget(self.input1_edit)
         row1.addWidget(self.used1_label)
         grid.addLayout(row1, 4, 1, 1, 3)
@@ -142,7 +139,6 @@ class ProductionPage(BasePage):
         row2 = QHBoxLayout()
         row2.addWidget(self.v2_combo)
         row2.addWidget(self.lot2_combo)
-        row2.addWidget(self.lot2_pick)
         row2.addWidget(self.input2_edit)
         row2.addWidget(self.used2_label)
         grid.addLayout(row2, 5, 1, 1, 3)
@@ -170,11 +166,9 @@ class ProductionPage(BasePage):
         self.lot1_combo.currentIndexChanged.connect(lambda: self._mark_active(1))
         self.lot2_combo.currentIndexChanged.connect(lambda: self._mark_active(2))
         self.finished_tons_edit.valueChanged.connect(lambda: self._recalc_all())
-        self.input1_edit.valueChanged.connect(lambda: self._recalc_all())
+        self.input1_edit.valueChanged.connect(self._on_ratio1_changed)
         self.input2_edit.valueChanged.connect(lambda: self._recalc_all())
         self.use_second_check.toggled.connect(self._toggle_second)
-        self.lot1_pick.clicked.connect(lambda: self._pick_lot(1))
-        self.lot2_pick.clicked.connect(lambda: self._pick_lot(2))
 
         self._toggle_second(False)
         self._build_bottom_tabs()
@@ -199,8 +193,17 @@ class ProductionPage(BasePage):
             {"key": "raw_used2", "title": "扣减2(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "quality_manager", "title": "质检员", "width": 80},
             {"key": "remark", "title": "备注", "width": 120},
+            {"key": "business_status", "title": "状态", "width": 70, "align": "center"},
+            {"key": "void_action", "title": "作废", "width": 70, "align": "center",
+             "kind": "action", "action_label": "作废"},
+            {"key": "scrap_action", "title": "报废", "width": 70, "align": "center",
+             "kind": "action", "action_label": "报废"},
         ]
         self.production_table.set_columns(self.production_columns)
+        self.production_table.action_triggered.connect(self._on_production_action)
+        if not self._is_admin():
+            self.production_table.setColumnHidden(len(self.production_columns) - 2, True)
+            self.production_table.setColumnHidden(len(self.production_columns) - 1, True)
 
         self.finished_table = DataTable()
         self.finished_columns = [
@@ -214,6 +217,7 @@ class ProductionPage(BasePage):
             {"key": "qty_in", "title": "入库(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "inspection_status", "title": "检验状态", "width": 80, "align": "center", "kind": "status"},
+            {"key": "lot_status", "title": "批次状态", "width": 80, "align": "center"},
             {"key": "latest_report_no", "title": "报告编号", "width": 130},
             {"key": "production_seq", "title": "生产序号", "width": 80, "align": "center"},
             {"key": "bags", "title": "约可装袋数", "width": 90, "align": "right"},
@@ -327,11 +331,75 @@ class ProductionPage(BasePage):
 
     def _load_productions(self):
         try:
-            self.productions = self.api.get("/api/production") or []
+            rows = self.api.get("/api/production") or []
         except ApiError as e:
-            self.productions = []
+            rows = []
             self.status_message.emit("生产明细加载失败：%s" % e.message)
+        self.productions = []
+        for r in rows:
+            item = dict(r)
+            item["business_status"] = item.get("business_status") or "正常"
+            self.productions.append(item)
         self.production_table.set_rows(self.productions)
+
+    def _is_admin(self):
+        return (self.api.user or {}).get("role") == "管理员"
+
+    def _on_production_action(self, row, key):
+        if not row:
+            return
+        if key not in ("void_action", "scrap_action"):
+            return
+        if not self._is_admin():
+            dialogs.warn(self, "仅管理员可以作废或报废生产记录")
+            return
+        status = (row.get("business_status") or "正常").strip()
+        if status != "正常":
+            dialogs.warn(self, "该生产记录%s，不能重复操作" % status)
+            return
+        is_void = key == "void_action"
+        action_label = "作废" if is_void else "报废"
+        reason = dialogs.prompt_text(
+            self,
+            "请输入生产%s原因（必填）：" % action_label,
+            "生产记录%s" % action_label,
+        )
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写%s原因" % action_label)
+            return
+        if is_void:
+            tip = (
+                "确认作废生产批次 %s？\n"
+                "作废会退回已领用原粮，并冲回成品批次库存；该操作仅适用于录入错误。"
+                % (row.get("batch_no") or "")
+            )
+        else:
+            tip = (
+                "确认报废生产批次 %s？\n"
+                "按过期垃圾处理：成品库存直接扣除，原粮不退回，报废后不可回退。"
+                % (row.get("batch_no") or "")
+            )
+        if not dialogs.confirm(self, tip, "确认%s" % action_label):
+            return
+        url = "/api/production/%d/%s" % (
+            int(row["id"]), "void" if is_void else "scrap"
+        )
+        try:
+            self.api.post(url, {"reason": reason})
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "%s失败" % action_label)
+            return
+        self.refresh()
+        self.data_changed.emit()
+        self.status_message.emit("生产批次 %s 已%s" % (row.get("batch_no") or "", action_label))
+        dialogs.info(
+            self,
+            "生产批次 %s 已%s。" % (row.get("batch_no") or "", action_label),
+            "%s完成" % action_label,
+        )
 
     def _load_finished_lots(self):
         try:
@@ -367,7 +435,7 @@ class ProductionPage(BasePage):
             keep_id = current.get("id") if isinstance(current, dict) else None
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("请选择", None)
+        combo.addItem("自动匹配（先进先出）" if vid is not None else "先选品种（自动匹配）", None)
         lots = self.raw_lots
         if vid is not None:
             lots = [l for l in lots if l.get("variety_id") == vid]
@@ -383,30 +451,36 @@ class ProductionPage(BasePage):
         self._populate_lot_combo(group)
         self._recalc_used(group)
 
+    def _set_ratio2_from_ratio1(self):
+        self.input2_edit.blockSignals(True)
+        self.input2_edit.setValue(round(100.0 - self.input1_edit.value(), 2))
+        self.input2_edit.blockSignals(False)
+
+    def _on_ratio1_changed(self, value):
+        if self.use_second_check.isChecked():
+            self._set_ratio2_from_ratio1()
+        self._recalc_all()
+
     def _toggle_second(self, checked):
         self.v2_combo.setEnabled(checked)
         self.lot2_combo.setEnabled(checked)
-        self.lot2_pick.setEnabled(checked)
         self.input2_edit.setEnabled(checked)
-        self.input1_edit.setEnabled(True)
+        self.input1_edit.blockSignals(True)
+        self.input2_edit.blockSignals(True)
         if checked:
-            if abs(self.input1_edit.value() - 100.0) < 0.001 and self.input2_edit.value() <= 0.001:
-                self.input1_edit.blockSignals(True)
-                self.input2_edit.blockSignals(True)
-                self.input1_edit.setValue(70)
-                self.input2_edit.setValue(30)
-                self.input1_edit.blockSignals(False)
-                self.input2_edit.blockSignals(False)
+            self.input1_edit.setRange(0.01, 99.99)
+            self.input1_edit.setValue(70)
+            self.input1_edit.setEnabled(True)
+            self.input2_edit.setValue(30)
             self._active_group = 2
         else:
-            self.input1_edit.blockSignals(True)
-            self.input2_edit.blockSignals(True)
+            self.input1_edit.setRange(100, 100)
             self.input1_edit.setValue(100)
+            self.input1_edit.setEnabled(False)
             self.input2_edit.setValue(0)
-            self.input1_edit.blockSignals(False)
-            self.input2_edit.blockSignals(False)
             self._active_group = 1
-        self.input1_edit.setEnabled(checked)
+        self.input1_edit.blockSignals(False)
+        self.input2_edit.blockSignals(False)
         self._recalc_all()
 
     def _recalc_all(self):
@@ -496,31 +570,16 @@ class ProductionPage(BasePage):
         self.eagle_check.setChecked(bool(product.get("eagle_mark")))
         self._refresh_right_panel()
 
-    def _pick_lot(self, group):
-        lots = self.raw_lots
-        v_combo = self.v1_combo if group == 1 else self.v2_combo
-        vid = v_combo.currentData()
-        dlg = RawLotPickerDialog(self, lots, variety_id=vid)
-        if dlg.exec_():
-            lot = dlg.selected_lot
-            if not lot:
-                return
-            target_combo = self.v1_combo if group == 1 else self.v2_combo
-            for i in range(target_combo.count()):
-                if target_combo.itemData(i) == lot.get("variety_id"):
-                    target_combo.setCurrentIndex(i)
-                    break
-            self._populate_lot_combo(group)
-            lot_combo = self.lot1_combo if group == 1 else self.lot2_combo
-            for i in range(lot_combo.count()):
-                item = lot_combo.itemData(i)
-                if item and item.get("id") == lot.get("id"):
-                    lot_combo.setCurrentIndex(i)
-                    break
-            self._active_group = group
-            self._recalc_used(group)
-
     # ----------------------------- 表单填充与提交 -----------------------------
+
+    @staticmethod
+    def _group_usages(usages):
+        """按 usage_group 汇总实际批次分摊行，每组只保留组合信息。"""
+        grouped = {}
+        for idx, u in enumerate(usages or []):
+            g = int(u.get("usage_group") or idx + 1)
+            grouped.setdefault(g, []).append(u)
+        return [grouped[g] for g in sorted(grouped.keys())]
 
     def fill_form(self, product_id, finished_tons, usages, production_date="",
                   batch_no="", quality_manager="", remark=""):
@@ -535,38 +594,50 @@ class ProductionPage(BasePage):
         self.quality_manager_edit.setText(str(quality_manager or ""))
         self.remark_edit.setText(str(remark or ""))
 
-        usages = usages or []
-        self.use_second_check.setChecked(len(usages) >= 2)
-        self._toggle_second(len(usages) >= 2)
+        groups = self._group_usages(usages)
+        self.use_second_check.setChecked(len(groups) >= 2)
+        self._toggle_second(len(groups) >= 2)
 
-        def fill_group(group, usage):
+        def fill_group(group, rows):
             v_combo = self.v1_combo if group == 1 else self.v2_combo
             lot_combo = self.lot1_combo if group == 1 else self.lot2_combo
             input_edit = self.input1_edit if group == 1 else self.input2_edit
+            usage = rows[0]
             vid = usage.get("raw_variety_id")
-            lot_id = usage.get("raw_lot_id")
+            lot_ids = {r.get("raw_lot_id") for r in rows}
+            lot_id = usage.get("raw_lot_id") if len(lot_ids) == 1 else None
             ratio = usage.get("ratio_percent")
             if ratio is None:
                 finished = self.finished_tons_edit.value()
-                legacy_qty = _to_float(usage.get("input_qty", 0))
-                ratio = legacy_qty / finished * 100.0 if finished > 0 and legacy_qty > 0 else (100.0 if group == 1 else 0.0)
+                group_qty = sum(_to_float(r.get("input_qty", 0)) for r in rows)
+                ratio = group_qty / finished * 100.0 if finished > 0 and group_qty > 0 else (100.0 if group == 1 else 0.0)
             for i in range(v_combo.count()):
                 if v_combo.itemData(i) == vid:
                     v_combo.setCurrentIndex(i)
                     break
             self._populate_lot_combo(group)
-            for i in range(lot_combo.count()):
-                item = lot_combo.itemData(i)
-                if item and item.get("id") == lot_id:
-                    lot_combo.setCurrentIndex(i)
-                    break
-            input_edit.setValue(_to_float(ratio))
+            if lot_id is not None:
+                for i in range(lot_combo.count()):
+                    item = lot_combo.itemData(i)
+                    if item and item.get("id") == lot_id:
+                        lot_combo.setCurrentIndex(i)
+                        break
+            input_edit.blockSignals(True)
+            if group == 1:
+                if len(groups) >= 2:
+                    input_edit.setRange(0.01, 99.99)
+                else:
+                    input_edit.setRange(100, 100)
+                input_edit.setValue(_to_float(ratio))
+            else:
+                input_edit.setValue(round(100.0 - self.input1_edit.value(), 2))
+            input_edit.blockSignals(False)
             self._recalc_all()
 
-        if usages:
-            fill_group(1, usages[0])
-        if len(usages) >= 2:
-            fill_group(2, usages[1])
+        if groups:
+            fill_group(1, groups[0])
+        if len(groups) >= 2:
+            fill_group(2, groups[1])
 
     def _collect_usages(self):
         usages = []
@@ -579,14 +650,14 @@ class ProductionPage(BasePage):
             vid = v_combo.currentData()
             lot = lot_combo.currentData()
             ratio = 100.0 if (group == 1 and not second) else round(input_edit.value(), 2)
-            if vid is None or not lot or ratio <= 0:
+            if vid is None or ratio <= 0:
                 if group == 1:
-                    return None, "请完整填写第一组原粮领用（品种、批次、投放比例）"
-                return None, "已启用第二组原粮领用，请把品种、批次、投放比例填写完整"
+                    return None, "请完整填写第一组原粮领用（品种、投放比例）"
+                return None, "已启用第二组原粮领用，请把品种、投放比例填写完整"
             ratios.append(ratio)
             usages.append({
                 "raw_variety_id": vid,
-                "raw_lot_id": lot.get("id"),
+                "raw_lot_id": lot.get("id") if isinstance(lot, dict) else None,
                 "ratio_percent": ratio,
             })
         if not usages:
@@ -595,7 +666,7 @@ class ProductionPage(BasePage):
             return None, "两组原粮领用的投放比例合计必须等于 100%"
         return usages, None
 
-    def submit(self):
+    def _build_payload(self):
         product = self.product_combo.current_product()
         if not product:
             raise ApiError("请选择产品", 400)
@@ -605,7 +676,6 @@ class ProductionPage(BasePage):
         usages, err = self._collect_usages()
         if err:
             raise ApiError(err, 400)
-
         payload = {
             "product_id": product.get("id"),
             "production_date": self.production_date.date().toString("yyyy-MM-dd"),
@@ -618,24 +688,72 @@ class ProductionPage(BasePage):
             "remark": self.remark_edit.text().strip(),
             "usages": usages,
         }
+        return payload, product
+
+    def submit(self, auto_inspection_report=False):
+        payload, _product = self._build_payload()
+        payload["auto_inspection_report"] = bool(auto_inspection_report)
         return self.api.post("/api/production", data=payload) or {"ok": True}
+
+    def _ask_save_dialog(self, payload, product):
+        box = QMessageBox(self)
+        box.setWindowTitle("保存生产记录")
+        box.setIcon(QMessageBox.Question)
+        box.setText("确认保存生产记录？")
+        lines = [
+            "产品：%s" % product.get("name", ""),
+            "生产日期：%s" % payload.get("production_date", ""),
+            "成品数量：%.3f 吨" % float(payload.get("finished_tons", 0)),
+            "执行标准：%s（%s）" % (payload.get("standard", ""), payload.get("quality_grade", "")),
+        ]
+        for idx, u in enumerate(payload.get("usages", []), start=1):
+            v = self._variety_by_id(u.get("raw_variety_id"))
+            lot_text = "自动匹配（先进先出）"
+            if u.get("raw_lot_id"):
+                for l in self.raw_lots:
+                    if l.get("id") == u.get("raw_lot_id"):
+                        lot_text = "%s %s" % (l.get("batch_date", ""), l.get("batch_no", ""))
+                        break
+            lines.append("第 %d 组：%s，比例 %.2f%%，批次 %s" % (
+                idx, (v or {}).get("name", ""), float(u.get("ratio_percent", 0)), lot_text))
+        box.setInformativeText("\n".join(lines))
+        checkbox = QCheckBox("同时生成出厂检验报告（自动填合格值并直接签发合格）")
+        checked = str(self.settings.get("production_auto_inspection_report", "0")) == "1"
+        checkbox.setChecked(checked)
+        box.setCheckBox(checkbox)
+        box.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Ok)
+        if box.exec_() != QMessageBox.Ok:
+            return None
+        return checkbox.isChecked()
 
     def on_save(self):
         try:
-            result = self.submit()
+            payload, product = self._build_payload()
         except ApiError as e:
             dialogs.error(self, e.message, "保存失败")
             return None
+        checked = self._ask_save_dialog(payload, product)
+        if checked is None:
+            return None
+        payload["auto_inspection_report"] = bool(checked)
+        try:
+            result = self.api.post("/api/production", data=payload) or {"ok": True}
+        except ApiError as e:
+            dialogs.error(self, e.message, "保存失败")
+            return None
+        self.settings["production_auto_inspection_report"] = "1" if checked else "0"
         batch_no = result.get("batch_no", "")
         self._clear_form()
         self.refresh()
         self.data_changed.emit()
-        self.status_message.emit("已生成成品批次 %s，当前状态为待检，请到检验台账填写出厂检验报告" % batch_no)
-        dialogs.info(
-            self,
-            "已生成成品批次 %s，当前状态为待检，请到检验台账填写出厂检验报告。" % batch_no,
-            "保存成功",
-        )
+        if result.get("auto_inspection_report"):
+            report_no = result.get("inspection_report_no", "")
+            tip = "已生成成品批次 %s，出厂检验报告 %s 已签发合格。" % (batch_no, report_no)
+        else:
+            tip = "已生成成品批次 %s，当前状态为待检，请到检验台账填写出厂检验报告。" % batch_no
+        self.status_message.emit(tip)
+        dialogs.info(self, tip, "保存成功")
         return result
 
     def _clear_form(self):
@@ -741,12 +859,20 @@ class ProductionPage(BasePage):
         company = self.settings.get("company_name", "五常市志盈米业有限公司")
         usages = record.get("usages") or []
         usage_lines = []
-        for u in usages:
-            ratio = u.get("ratio_percent")
+        for group_rows in self._group_usages(usages):
+            first = group_rows[0]
+            ratio = first.get("ratio_percent")
             ratio_text = "投放比例 %.2f%%，" % _to_float(ratio) if ratio is not None else ""
-            usage_lines.append("%s %s %s成品分摊 %s 吨，扣减原粮 %s 吨" % (
-                u.get("raw_variety_name", ""), u.get("raw_batch_no", ""), ratio_text,
-                _fmt_qty(u.get("input_qty")), "%.2f" % _to_float(u.get("raw_used_tons"))))
+            batch_nos = []
+            for r in group_rows:
+                bn = r.get("raw_batch_no", "")
+                if bn and bn not in batch_nos:
+                    batch_nos.append(bn)
+            allocated = sum(_to_float(r.get("input_qty")) for r in group_rows)
+            used = sum(_to_float(r.get("raw_used_tons")) for r in group_rows)
+            usage_lines.append("%s %s %s成品分摊 %s 吨，扣减原粮 %.2f 吨" % (
+                first.get("raw_variety_name", ""), "、".join(batch_nos), ratio_text,
+                _fmt_qty(allocated), used))
         usage_text = "；".join(usage_lines) or "-"
         rows = [
             ("生产批次号", record.get("batch_no", "")),
@@ -779,6 +905,10 @@ td{{border:1px solid #555;padding:6px 10px;}}
 """.format(company=company, body=body)
 
     def on_print_preview(self):
+        record = self._selected_production()
+        if record and (record.get("business_status") or "正常") != "正常":
+            dialogs.warn(self, "该生产记录%s，不能打印生产记录单" % record.get("business_status"))
+            return
         printing.preview_html(self, self.build_print_html(), "生产记录打印预览")
 
     def on_export(self):

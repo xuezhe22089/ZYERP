@@ -38,8 +38,8 @@
   <div class="card" id="listCard">
     <div class="card-head"><h2>出库单列表</h2><span class="hint">点击操作可查看、打印或导出</span></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>出库单号</th><th>日期</th><th>销售地区</th><th>企业名称</th><th class="center">行数</th><th class="num">总袋数</th><th class="num">重量(吨)</th><th class="num">金额(元)</th><th>操作</th></tr></thead>
-      <tbody id="ordersBody"><tr><td colspan="9" class="empty">加载中...</td></tr></tbody>
+      <thead><tr><th>出库单号</th><th>日期</th><th>销售地区</th><th>企业名称</th><th class="center">行数</th><th class="num">总袋数</th><th class="num">重量(吨)</th><th class="num">金额(元)</th><th class="center">状态</th><th>操作</th></tr></thead>
+      <tbody id="ordersBody"><tr><td colspan="10" class="empty">加载中...</td></tr></tbody>
     </table></div>
   </div>
 </main>
@@ -47,8 +47,9 @@
 <script>
 (async function () {
   try {
-    await ZY.initShell('outbound');
+    var me = await ZY.initShell('outbound');
     if (!ZY.requireRole(['管理员', '出库员'])) return;
+    var isAdmin = me && me.role === '管理员';
     var mobile = ZY.isMobile();
     if (mobile) document.getElementById('listCard').style.display = 'none';
     var today = ZY.today();
@@ -281,13 +282,19 @@
       var html = '';
       orders.forEach(function (o) {
         ordersMap[String(o.id)] = o;
-        html += '<tr><td><b>' + ZY.esc(o.order_no) + '</b></td><td>' + ZY.esc(o.order_date) + '</td><td>' + ZY.esc(o.sales_region) + '</td><td>' + ZY.esc(o.customer_name) + '</td>' +
+        var voided = Number(o.voided || 0) === 1;
+        var status = voided ? '<span class="badge badge-muted">已作废</span>' : '<span class="badge">正常</span>';
+        var actions = '<button type="button" class="btn btn-sm order-view" data-id="' + o.id + '">查看</button> ';
+        if (!voided) {
+          actions += '<a class="btn btn-sm" href="/print/' + o.id + '" target="_blank">打印</a> ' +
+            '<a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a>';
+          if (isAdmin) actions += ' <button type="button" class="btn btn-sm btn-danger order-void" data-id="' + o.id + '">作废</button>';
+        }
+        html += '<tr' + (voided ? ' style="opacity:0.65;"' : '') + '><td><b>' + ZY.esc(o.order_no) + '</b></td><td>' + ZY.esc(o.order_date) + '</td><td>' + ZY.esc(o.sales_region) + '</td><td>' + ZY.esc(o.customer_name) + '</td>' +
           '<td class="center">' + o.item_count + '</td><td class="num">' + o.total_bags + '</td><td class="num">' + ZY.tons(o.total_weight) + '</td><td class="num">' + ZY.money(o.total_amount) + '</td>' +
-          '<td class="actions"><button type="button" class="btn btn-sm order-view" data-id="' + o.id + '">查看</button> ' +
-          '<a class="btn btn-sm" href="/print/' + o.id + '" target="_blank">打印</a> ' +
-          '<a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a></td></tr>';
+          '<td class="center">' + status + '</td><td class="actions">' + actions + '</td></tr>';
       });
-      document.getElementById('ordersBody').innerHTML = html || '<tr><td colspan="9" class="empty">还没有出库单</td></tr>';
+      document.getElementById('ordersBody').innerHTML = html || '<tr><td colspan="10" class="empty">还没有出库单</td></tr>';
     }
 
     function orderModalHtml(o) {
@@ -322,11 +329,32 @@
         if (el) el.addEventListener('click', close);
       });
     }
-    document.getElementById('ordersBody').addEventListener('click', function (e) {
+    document.getElementById('ordersBody').addEventListener('click', async function (e) {
       var t = e.target;
-      if (!t.classList.contains('order-view')) return;
-      var o = ordersMap[t.getAttribute('data-id')];
-      if (o) openOrderModal(o);
+      if (t.classList.contains('order-view')) {
+        var o = ordersMap[t.getAttribute('data-id')];
+        if (o && Number(o.voided || 0) === 1) { ZY.toast('该出库单已作废，仅保留作废记录'); return; }
+        if (o) openOrderModal(o);
+        return;
+      }
+      if (!t.classList.contains('order-void')) return;
+      if (!isAdmin) { ZY.toast('仅管理员可以作废出库单'); return; }
+      var id = t.getAttribute('data-id');
+      var order = ordersMap[id];
+      if (!order || Number(order.voided || 0) === 1) { ZY.toast('该出库单已作废，不能重复操作'); return; }
+      var reason = window.prompt('请输入作废原因（必填）：', '');
+      if (reason === null) return;
+      reason = reason.trim();
+      if (!reason) { ZY.toast('请填写作废原因'); return; }
+      if (!window.confirm('确认作废出库单 ' + order.order_no + '？\n作废后同步作废销售记录，成品退回原批次库存；检验报告将解锁。')) return;
+      try {
+        t.disabled = true;
+        await ZY.api('/api/orders/' + id + '/void', { method: 'POST', json: { reason: reason } });
+        ZY.toast('出库单已作废，成品库存已退回');
+        await loadOrders();
+        await reloadLots();
+      } catch (ex) { ZY.toast(ex.message); }
+      t.disabled = false;
     });
 
     function resetOrderForm() {

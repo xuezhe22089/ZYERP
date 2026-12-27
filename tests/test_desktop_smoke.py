@@ -20,14 +20,14 @@ import zipfile
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PyQt5.QtCore import QDate
+from PyQt5.QtCore import QDate, Qt
 from PyQt5 import sip
 from PyQt5.QtWidgets import QApplication, QGroupBox, QPushButton, QScrollArea
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
 PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
-DIRS = ["static", "desktop"]
+DIRS = ["static", "desktop", "templates"]
 
 _passed = [0]
 
@@ -193,7 +193,19 @@ def main():
         check(bool(t2.get("ticket_no")) and t2.get("duplicate_tare") is True, "确认重复皮重后入库成功")
         raw_lot_id = t2.get("raw_lot_id") or t1.get("raw_lot_id")
         inb.refresh()
-        check(len(inb.bottom_tabs()) == 2, "入库页底部两个明细标签")
+        check(
+            [name for name, _ in inb.bottom_tabs()] == ["入库明细", "原粮批次库存", "原粮报废记录"],
+            "入库页底部包含明细、批次库存、报废记录三个标签",
+        )
+        win.resize(1280, 760)
+        ctx.app.processEvents()
+        ctx.app.processEvents()
+        check(inb.filter_box.height() <= 44, "入库明细筛选栏压缩为紧凑单行")
+        check(inb.detail_table.viewport().height() >= 120,
+              "1280x760 下入库明细表可显示多行数据而不是只剩表头")
+        win.resize(1440, 900)
+        ctx.app.processEvents()
+        ctx.app.processEvents()
         html = inb.build_print_html()
         check("检斤单" in html and ("张农户" in html or "李农户" in html) and "地址：" not in html, "入库页可生成不含地址的检斤单打印 HTML")
         pix = printing.render_html_pixmap(html)
@@ -253,7 +265,11 @@ def main():
               "1280x760 下原粮入库输入框保持正常高度")
         check(inb_scroll.verticalScrollBar().maximum() > 0, "1280x760 下原粮入库页可纵向滚动查看计算器")
         check(inb_scroll.widget().width() <= inb_scroll.viewport().width(),
-              "1280x760 下原粮入库页无横向裁切")
+              "1280x760 下原粮入库页无横向裁切 %s/%s cols=%s page=%s cmin=%s form=%s/%s" % (
+                  inb_scroll.widget().width(), inb_scroll.viewport().width(),
+                  inb._form_columns, inb.width(),
+                  inb_scroll.widget().minimumSizeHint().width(),
+                  inb.form_box.width(), inb.form_box.minimumSizeHint().width()))
         win.resize(1440, 900)
         ctx.app.processEvents()
         ctx.app.processEvents()
@@ -387,15 +403,18 @@ def main():
         prod_page.use_second_check.setChecked(True)
         check(abs(prod_page.input1_edit.value() - 70) < 1e-6 and abs(prod_page.input2_edit.value() - 30) < 1e-6,
               "生产页启用第二组时默认投放比例 70% 与 30%")
-        prod_page.input2_edit.setValue(20)
-        check("需等于 100%" in prod_page.ratio_sum_label.text(), "生产页实时提示投放比例合计不等于 100%")
+        check(prod_page.input2_edit.isReadOnly() and not hasattr(prod_page, "lot1_pick")
+              and not hasattr(prod_page, "lot2_pick"), "生产页第二组比例只读且已移除选择批次按钮")
+        prod_page.input1_edit.setValue(80)
+        check(abs(prod_page.input2_edit.value() - 20) < 1e-6 and "100%" in prod_page.ratio_sum_label.text(),
+              "生产页修改第一组比例后第二组自动补足到 100%")
         prod_page.use_second_check.setChecked(False)
         prod_page.fill_form(pid, 2.0, [{"raw_variety_id": vid, "raw_lot_id": raw_lot_id, "ratio_percent": 100.0}],
                             production_date=TODAY, quality_manager="许国庆")
         check(abs(prod_page.input1_edit.value() - 100) < 1e-6 and "3.64" in prod_page.used1_label.text(),
               "生产页单品种投放比例固定 100% 并自动计算扣减原粮")
         p1 = prod_page.submit()
-        check(p1.get("batch_no") == TODAY and p1.get("inspection_status") == "待检", "生产页保存成功并生成待检成品批次")
+        check(p1.get("batch_no") == TODAY and p1.get("inspection_status") == "待检", "生产页默认不勾选报告时保存生成待检成品批次")
         flots = ctx.api.get("/api/finished-lots", params={"only_available": 1})
         lot = [f for f in flots if f["batch_no"] == TODAY][0]
         lot_id = lot["id"]
@@ -469,6 +488,28 @@ def main():
         check("负责人（批准人）" in rhtml and "签发日期：" in rhtml, "出厂检验报告打印 HTML 保留负责人与签发日期落款行")
         pix2 = printing.render_html_pixmap(rhtml)
         check(not pix2.isNull(), "出厂检验报告 HTML 可在 Qt 中渲染为打印图像")
+
+        # 报告列表支持勾选、单击选中和批量导出
+        insp._refresh_reports()
+        ctx.app.processEvents()
+        check(insp.reports_table.checkable is True, "电脑端报告列表启用勾选列")
+        check("选择" in [c.get("title") for c in insp.reports_table._columns],
+              "电脑端报告列表包含独立选择列")
+        row0 = insp.reports_table._model.item(0, 0)
+        if row0 is not None:
+            row0.setCheckState(Qt.Checked)
+            ctx.app.processEvents()
+            check(len(insp.reports_table.checked_rows()) == 1
+                  and "已选 1" in insp.report_list_label.text(),
+                  "勾选报告后显示已选数量")
+            row0.setCheckState(Qt.Unchecked)
+        idx = insp.reports_table._model.index(0, 1)
+        insp._on_report_row_clicked(idx)
+        ctx.app.processEvents()
+        check(bool(insp._current_report and (insp._current_report.get("report") or {}).get("id")),
+              "单击报告列表行即可加载为当前报告")
+        check(hasattr(insp, "btn_export_checked_reports") and hasattr(insp, "btn_export_all_reports"),
+              "电脑端报告列表提供导出勾选和导出全部入口")
 
         # ---------------- 检验页右侧栏独立性回归：切走再切回 ----------------
         insp_internal = insp.upstream_panel
@@ -655,12 +696,35 @@ def main():
         p = os.path.join(out_dir, "trace_from_reports.xlsm")
         rp.export_trace_to(TODAY, p)
         check(sheets_of(p) == ["原粮信息", "生产信息", "检验信息", "出库信息"], "报表页按关键词导出追溯报告成功")
+        p = os.path.join(out_dir, "raw_inspection_all.xlsx")
+        r = rp.export_raw_grain_inspection_to(None, p)
+        check(os.path.getsize(p) > 5000 and os.path.getsize(p) == r.get("size")
+              and len(sheets_of(p)) >= 1 and sheets_of(p)[0] == "检验报告_001",
+              "报表页导出全部稻谷检验报告 xlsx 成功")
+        raw_candidates = ctx.api.get("/api/raw-grain-inspections")
+        check(len(raw_candidates) >= 1, "稻谷检验报告候选列表接口返回入库明细")
+        p = os.path.join(out_dir, "raw_inspection_selected.xlsx")
+        r = rp.export_raw_grain_inspection_to([raw_candidates[0]["id"]], p)
+        check(os.path.getsize(p) > 5000 and os.path.getsize(p) == r.get("size")
+              and sheets_of(p) == ["检验报告"],
+              "报表页按勾选入库明细导出稻谷检验报告 xlsx 成功")
+        check("raw_grain_inspection" in getattr(rp, "btn_map", {})
+              and rp.btn_map["raw_grain_inspection"].text() == "稻谷检验报告 .xlsx",
+              "报表页包含稻谷检验报告导出按钮")
         p = os.path.join(out_dir, "order_single.xlsm")
         out.export_order_to(order["id"], p)
         check(os.path.getsize(p) > 5000, "单张出库单导出成功")
         p = os.path.join(out_dir, "report_single.xlsm")
         insp.export_report_to(report_id, p)
         check(os.path.getsize(p) > 5000, "单份出厂检验报告导出 xlsm 成功")
+        p = os.path.join(out_dir, "report_selected.xlsm")
+        insp.export_reports_to([report_id], p)
+        check(os.path.getsize(p) > 5000 and sheets_of(p) == [rep_obj["report_no"]],
+              "电脑端按勾选报告导出 xlsm 成功")
+        p = os.path.join(out_dir, "report_all.xlsm")
+        insp.export_all_reports_to(p)
+        check(os.path.getsize(p) > 5000 and len(sheets_of(p)) >= 1,
+              "电脑端导出全部出厂检验报告 xlsm 成功")
 
         # ---------------- 主题与版本一致性源码断言 ----------------
         theme_src = read_source("desktop/theme.py")
@@ -681,6 +745,14 @@ def main():
         inbound_html = read_source("static/inbound.html")
         for token in ["检斤单计算器", "calc_total", "calc_jin_price", "calc_ton_price", "calc_qty"]:
             check(token in inbound_html, "入库网页含计算器元素 %s" % token)
+        inspection_html = read_source("static/inspection.html")
+        for token in ["exportSelectedReportsBtn", "exportAllReportsBtn", "reportCheckAll",
+                      "report-check", "downloadReportExport"]:
+            check(token in inspection_html, "检验报告网页含选择与批量导出元素 %s" % token)
+        records_html = read_source("static/records.html")
+        for token in ["rawInspectionCard", "rawInspectionTab", "/api/export/raw-grain-inspection",
+                      "exportRawInspectionSelectedBtn", "rawInspectionCheckAll"]:
+            check(token in records_html, "报表导出网页含稻谷检验报告元素 %s" % token)
         check('version="0.1.2"' in read_source("main.py"), "main.py 声明版本 0.1.2")
 
         # ---------------- 移动端仅录入（同一服务） ----------------

@@ -151,6 +151,10 @@ class DataTable(QTableView):
         rows = self.selected_rows()
         return rows[0] if rows else None
 
+    def row_at(self, view_row):
+        item = self._model.item(view_row, 0)
+        return item.data(Qt.UserRole) if item is not None else None
+
     def checked_rows(self):
         out = []
         for r in range(self._model.rowCount()):

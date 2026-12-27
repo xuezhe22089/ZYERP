@@ -21,7 +21,7 @@
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>生产记录录入</h2><span class="hint">保存后自动扣减所选原粮日批次，并为本次生产生成一个成品批次</span></div>
+    <div class="card-head"><h2>生产记录录入</h2><span class="hint">原粮批次默认按品种先进先出自动跨批次匹配，也可在下拉中手动指定单一批次；比例合计自动保持 100%</span></div>
     <form id="prodForm" novalidate>
       <div class="form-grid">
         <div class="field"><label>生产日期</label><input type="date" id="production_date" required></div>
@@ -38,15 +38,15 @@
       <div class="section-title" style="margin-top:16px;">原粮领用（按成品数量比例分摊）</div>
       <div class="usage-grid">
         <div class="field"><label>原粮品种 1</label><select id="v1"></select></div>
-        <div class="field"><label>原粮批次 1</label><div class="field-row"><select id="lot1"></select><button type="button" class="btn btn-sm" id="pickLot1">选择批次</button></div></div>
-        <div class="field"><label>投放比例（%）</label><input type="number" id="input1" step="0.01" min="0" max="100" value="100" readonly></div>
+        <div class="field"><label>原粮批次 1（可手动指定）</label><select id="lot1"></select></div>
+        <div class="field"><label>投放比例（%）</label><input type="number" id="input1" step="0.01" min="0.01" max="99.99" value="100" readonly title="启用第二组后可输入第一组比例，第二组自动补足到 100%"></div>
         <div class="field"><label>扣减原粮（吨）</label><input type="text" id="used1" readonly></div>
       </div>
       <div class="field checkbox-line" style="padding-top:0;margin-bottom:8px;"><label><input type="checkbox" id="useSecond"> 启用第二组原粮领用</label></div>
       <div class="usage-grid" id="usage2" style="display:none;">
         <div class="field"><label>原粮品种 2</label><select id="v2"></select></div>
-        <div class="field"><label>原粮批次 2</label><div class="field-row"><select id="lot2"></select><button type="button" class="btn btn-sm" id="pickLot2">选择批次</button></div></div>
-        <div class="field"><label>投放比例（%）</label><input type="number" id="input2" step="0.01" min="0" max="100"></div>
+        <div class="field"><label>原粮批次 2（可手动指定）</label><select id="lot2"></select></div>
+        <div class="field"><label>投放比例（%，自动补足）</label><input type="number" id="input2" step="0.01" min="0" max="100" readonly></div>
         <div class="field"><label>扣减原粮（吨）</label><input type="text" id="used2" readonly></div>
       </div>
       <div class="field"><label>备注</label><input type="text" id="remark" placeholder="选填"></div>
@@ -222,7 +222,7 @@
       var vid = parseInt(vSel.value, 10);
       var cur = lotSel.value;
       var filtered = lots.filter(function (l) { return l.variety_id === vid && ZY.num(l.qty_remaining) > 0; });
-      lotSel.innerHTML = '<option value="">' + (vid ? '请选择原粮批次' : '先选品种') + '</option>' + filtered.map(function (l) {
+      lotSel.innerHTML = '<option value="">' + (vid ? '自动匹配（先进先出）' : '先选品种（自动匹配）') + '</option>' + filtered.map(function (l) {
         return '<option value="' + l.id + '">' + ZY.esc(l.batch_date) + '（' + ZY.esc(l.batch_no) + '）余 ' + ZY.tons(l.qty_remaining) + ' 吨</option>';
       }).join('');
       if (filtered.some(function (l) { return String(l.id) === cur; })) lotSel.value = cur;
@@ -258,6 +258,13 @@
         hint.style.color = '#C0392B';
       }
     }
+    function syncSecondRatio() {
+      if (!document.getElementById('useSecond').checked) return;
+      var r1 = ZY.num(input1.value);
+      if (r1 >= 0.01 && r1 <= 99.99) {
+        input2.value = (100 - r1).toFixed(2);
+      }
+    }
     function recalcAll() {
       updateUsed(v1, lot1, input1, used1);
       updateUsed(v2, lot2, input2, used2);
@@ -268,19 +275,21 @@
     fillVariety(v1); fillVariety(v2);
     fillLots(v1, lot1, input1, used1);
     v1.addEventListener('change', function () { fillLots(v1, lot1, input1, used1); });
-    input1.addEventListener('input', recalcAll);
+    input1.addEventListener('input', function () {
+      var r1 = ZY.num(input1.value);
+      if (r1 > 100) { input1.value = '99.99'; }
+      syncSecondRatio();
+      recalcAll();
+    });
     v2.addEventListener('change', function () { fillLots(v2, lot2, input2, used2); });
-    input2.addEventListener('input', recalcAll);
     document.getElementById('finished_tons').addEventListener('input', recalcAll);
     document.getElementById('useSecond').addEventListener('change', function () {
       var on = this.checked;
       document.getElementById('usage2').style.display = on ? 'grid' : 'none';
       if (on) {
-        if (ZY.num(input1.value) === 100 && ZY.num(input2.value) === 0) {
-          input1.value = '70';
-          input2.value = '30';
-        }
+        if (ZY.num(input1.value) >= 100 || !input1.value) input1.value = '70';
         input1.readOnly = false;
+        syncSecondRatio();
         fillLots(v2, lot2, input2, used2);
       } else {
         input1.value = '100';
@@ -289,68 +298,6 @@
       }
       recalcAll();
     });
-
-    function openLotPicker(group) {
-      var available = lots.filter(function (l) { return ZY.num(l.qty_remaining) > 0; });
-      var html = '<div class="modal-head"><h3>选择原粮批次（第 ' + group + ' 组）</h3>' +
-        '<button type="button" class="modal-close" id="lotPickerClose">×</button></div>' +
-        '<input type="text" id="lotPickerSearch" placeholder="搜索品种、批次号或日期">' +
-        '<div class="pick-list" id="lotPickerList"></div>';
-      ZY.showModal(html);
-      document.getElementById('lotPickerClose').addEventListener('click', ZY.closeModal);
-      var searchEl = document.getElementById('lotPickerSearch');
-      var listEl = document.getElementById('lotPickerList');
-      function render(keyword) {
-        var kw = String(keyword || '').trim().toLowerCase();
-        var filtered = available.filter(function (l) {
-          if (!kw) return true;
-          return [l.variety_name, l.batch_no, l.batch_date].join(' ').toLowerCase().indexOf(kw) >= 0;
-        });
-        if (!filtered.length) {
-          listEl.innerHTML = '<div class="empty">暂无可用原粮批次</div>';
-          return;
-        }
-        listEl.innerHTML = filtered.map(function (l) {
-          return '<button type="button" class="pick-item" data-lot-id="' + l.id + '">' +
-            '<b>' + ZY.esc(l.variety_name || '') + '</b>　批次 ' + ZY.esc(l.batch_no || '') +
-            '<span class="sub">日期 ' + ZY.esc(l.batch_date || '') + '　剩余 ' + ZY.tons(l.qty_remaining) + ' 吨</span></button>';
-        }).join('');
-        Array.prototype.forEach.call(listEl.querySelectorAll('.pick-item'), function (btn) {
-          btn.addEventListener('click', function () {
-            var lotId = parseInt(btn.getAttribute('data-lot-id'), 10);
-            var lot = lots.find(function (x) { return x.id === lotId; });
-            applyLotToGroup(group, lot);
-          });
-        });
-      }
-      render('');
-      searchEl.addEventListener('input', function () { render(searchEl.value); });
-    }
-    function applyLotToGroup(group, lot) {
-      if (!lot) return;
-      var target = group === 1
-        ? { v: v1, lot: lot1, input: input1, used: used1 }
-        : { v: v2, lot: lot2, input: input2, used: used2 };
-      if (group === 2) {
-        var cb = document.getElementById('useSecond');
-        if (!cb.checked) {
-          cb.checked = true;
-          document.getElementById('usage2').style.display = 'grid';
-          if (ZY.num(input1.value) === 100 && ZY.num(input2.value) === 0) {
-            input1.value = '70';
-            input2.value = '30';
-          }
-          input1.readOnly = false;
-        }
-      }
-      target.v.value = String(lot.variety_id);
-      fillLots(target.v, target.lot, target.input, target.used);
-      target.lot.value = String(lot.id);
-      recalcAll();
-      ZY.closeModal();
-    }
-    document.getElementById('pickLot1').addEventListener('click', function () { openLotPicker(1); });
-    document.getElementById('pickLot2').addEventListener('click', function () { openLotPicker(2); });
     updateProductInfo();
 
     function clearForm() {
@@ -359,6 +306,7 @@
       });
       input1.value = '100';
       input1.readOnly = true;
+      input2.readOnly = true;
       used1.value = '';
       used2.value = '';
       document.getElementById('useSecond').checked = false;
@@ -396,9 +344,66 @@
     }
     if (!mobile) await loadList();
 
-    document.getElementById('prodForm').addEventListener('submit', async function (e) {
+    function selectedLotText(lotSel) {
+      if (!lotSel.value) return '自动匹配（先进先出）';
+      return lotSel.options[lotSel.selectedIndex] ? lotSel.options[lotSel.selectedIndex].text : '手选批次';
+    }
+    function varietyName(sel) {
+      var v = varieties.find(function (x) { return String(x.id) === sel.value; });
+      return v ? v.name : '';
+    }
+    function openSaveConfirm(payload) {
+      var product = products.find(function (x) { return x.id === payload.product_id; });
+      var lines = [
+        '产品：' + ZY.esc(product ? product.name : ''),
+        '生产日期：' + ZY.esc(payload.production_date),
+        '成品数量：' + ZY.tons(payload.finished_tons) + ' 吨',
+        '执行标准：' + ZY.esc(payload.standard) + '（' + ZY.esc(payload.quality_grade) + '）'
+      ];
+      payload.usages.forEach(function (u, i) {
+        var lotText = i === 0 ? selectedLotText(lot1) : selectedLotText(lot2);
+        lines.push('第 ' + (i + 1) + ' 组：' + ZY.esc(varietyName(i === 0 ? v1 : v2)) + '，比例 ' +
+          Number(u.ratio_percent).toFixed(2) + '%，批次 ' + ZY.esc(lotText));
+      });
+      var checked = settings.production_auto_inspection_report === '1' ? ' checked' : '';
+      var html = '<div class="modal-head"><h3>保存生产记录</h3>' +
+        '<button type="button" class="modal-close" id="saveConfirmClose">×</button></div>' +
+        '<div style="line-height:1.9;margin-bottom:12px;">' + lines.join('<br>') + '</div>' +
+        '<label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:14px;line-height:1.5;">' +
+        '<input type="checkbox" id="autoReportCheck"' + checked + ' style="margin-top:3px;">' +
+        '<span>同时生成出厂检验报告（自动填入合格值并直接签发为已签发合格报告）</span></label>' +
+        '<div class="form-actions"><button type="button" class="btn btn-primary" id="saveConfirmOk">确认保存</button>' +
+        '<button type="button" class="btn" id="saveConfirmCancel">取消</button></div>';
+      ZY.showModal(html);
+      document.getElementById('saveConfirmClose').addEventListener('click', ZY.closeModal);
+      document.getElementById('saveConfirmCancel').addEventListener('click', ZY.closeModal);
+      document.getElementById('saveConfirmOk').addEventListener('click', async function () {
+        var autoReport = document.getElementById('autoReportCheck').checked;
+        var btn = document.getElementById('saveBtn');
+        var okBtn = document.getElementById('saveConfirmOk');
+        okBtn.disabled = true; okBtn.textContent = '保存中...';
+        payload.auto_inspection_report = autoReport;
+        try {
+          var res = await ZY.api('/api/production', { method: 'POST', json: payload });
+          settings.production_auto_inspection_report = autoReport ? '1' : '0';
+          ZY.closeModal();
+          if (res.auto_inspection_report) {
+            ZY.toast('生产记录已保存，成品批次：' + res.batch_no + '，检验报告 ' + (res.inspection_report_no || '') + ' 已签发合格');
+          } else {
+            ZY.toast('生产记录已保存，成品批次：' + res.batch_no + '（当前为待检状态，需签发合格出厂检验报告后方可出库）');
+          }
+          clearForm();
+          await loadLots();
+          if (!mobile) await loadList();
+        } catch (ex) {
+          ZY.toast(ex.message);
+          okBtn.disabled = false; okBtn.textContent = '确认保存';
+        }
+      });
+    }
+
+    document.getElementById('prodForm').addEventListener('submit', function (e) {
       e.preventDefault();
-      var btn = document.getElementById('saveBtn');
       var usages = [];
       if (!pSel.value) { ZY.toast('请选择产品'); return; }
       if (!document.getElementById('production_date').value) { ZY.toast('请选择生产日期'); return; }
@@ -406,13 +411,13 @@
       var second = document.getElementById('useSecond').checked;
       var ratio1 = second ? ZY.num(input1.value) : 100;
       var ratio2 = second ? ZY.num(input2.value) : 0;
-      if (!v1.value || !lot1.value || ratio1 <= 0) {
-        ZY.toast('请完整填写第一组原粮领用（品种、批次、投放比例）');
+      if (!v1.value || ratio1 <= 0) {
+        ZY.toast('请完整填写第一组原粮领用（品种、投放比例）');
         return;
       }
       if (second) {
-        if (!v2.value || !lot2.value || ratio2 <= 0) {
-          ZY.toast('已启用第二组原粮领用，请把品种、批次、投放比例填写完整');
+        if (!v2.value || ratio2 <= 0) {
+          ZY.toast('已启用第二组原粮领用，请把品种、投放比例填写完整');
           return;
         }
         if (Math.abs(ratio1 + ratio2 - 100) > 0.001) {
@@ -420,9 +425,9 @@
           return;
         }
       }
-      usages.push({ raw_variety_id: parseInt(v1.value, 10), raw_lot_id: parseInt(lot1.value, 10), ratio_percent: ratio1 });
+      usages.push({ raw_variety_id: parseInt(v1.value, 10), raw_lot_id: lot1.value ? parseInt(lot1.value, 10) : null, ratio_percent: ratio1 });
       if (second) {
-        usages.push({ raw_variety_id: parseInt(v2.value, 10), raw_lot_id: parseInt(lot2.value, 10), ratio_percent: ratio2 });
+        usages.push({ raw_variety_id: parseInt(v2.value, 10), raw_lot_id: lot2.value ? parseInt(lot2.value, 10) : null, ratio_percent: ratio2 });
       }
       var payload = {
         product_id: parseInt(pSel.value, 10),
@@ -436,15 +441,7 @@
         remark: document.getElementById('remark').value.trim(),
         usages: usages
       };
-      btn.disabled = true; btn.textContent = '保存中...';
-      try {
-        var res = await ZY.api('/api/production', { method: 'POST', json: payload });
-        ZY.toast('生产记录已保存，成品批次：' + res.batch_no + '（当前为待检状态，需签发合格出厂检验报告后方可出库）');
-        clearForm();
-        await loadLots();
-        if (!mobile) await loadList();
-      } catch (ex) { ZY.toast(ex.message); }
-      btn.disabled = false; btn.textContent = '保存生产记录';
+      openSaveConfirm(payload);
     });
   } catch (e) { ZY.toast(e.message); }
 })();

@@ -5,6 +5,7 @@
 app.include_router(inspection_api.router)。
 """
 from datetime import datetime
+import random
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -121,7 +122,9 @@ def compute_report_result(items):
 
 def is_report_shipped(conn, report_id):
     row = conn.execute(
-        "SELECT id FROM order_items WHERE inspection_report_id=? LIMIT 1",
+        """SELECT oi.id FROM order_items oi
+           JOIN orders o ON o.id = oi.order_id
+           WHERE oi.inspection_report_id=? AND COALESCE(o.voided, 0)=0 LIMIT 1""",
         (report_id,),
     ).fetchone()
     return row is not None
@@ -139,10 +142,21 @@ def lot_inspection_state(conn, lot_id):
             "reason": "成品批次不存在",
         }
     status = lot["inspection_status"] or "待检"
+    lot_status = lot["lot_status"] if "lot_status" in lot.keys() else "正常"
     latest_id = lot["latest_report_id"]
     report = None
     if latest_id:
         report = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (latest_id,)).fetchone()
+    if lot_status != "正常":
+        return {
+            "inspection_status": status,
+            "lot_status": lot_status,
+            "latest_report_id": latest_id,
+            "report_no": report["report_no"] if report else None,
+            "result": report["result"] if report else None,
+            "shippable": False,
+            "reason": "成品批次%s，禁止检验和出库" % lot_status,
+        }
     shippable = (
         status == "合格"
         and report is not None
@@ -159,6 +173,7 @@ def lot_inspection_state(conn, lot_id):
         reason = "检验报告不可用，禁止出库"
     return {
         "inspection_status": status,
+        "lot_status": lot_status,
         "latest_report_id": latest_id,
         "report_no": report["report_no"] if report else None,
         "result": report["result"] if report else None,
@@ -187,7 +202,12 @@ def assert_lot_shippable(conn, lot_row):
 
 
 def refresh_finished_lot_inspection(conn, finished_lot_id):
-    """用最新一份已签发且非作废报告重算批次状态；无则回到待检。"""
+    """用最新一份已签发且非作废报告重算批次状态；无则回到待检。
+    已报废/已作废的成品批次保持停用状态，不重置回待检。
+    """
+    lot = conn.execute("SELECT lot_status FROM finished_lots WHERE id=?", (finished_lot_id,)).fetchone()
+    if lot is not None and (lot["lot_status"] or "正常") != "正常":
+        return
     latest = conn.execute(
         """SELECT * FROM inspection_reports
            WHERE finished_lot_id=? AND report_status='已签发'
@@ -319,6 +339,87 @@ def _save_items(conn, report_id, items):
         )
 
 
+def build_qualified_items(lot_row):
+    """按“一键填合格值”的同一规则生成 12 项实测值，单项结论全部合格。"""
+    spec = float(lot_row["spec_kg"] or 0)
+    spec_text = ("%.3f" % spec).rstrip("0").rstrip(".") if spec else ""
+    values = {
+        "净含量": spec_text,
+        "感官要求": "符合",
+        "加工精度": "精碾",
+        "黄粒米": "%.2f" % (random.randint(1, 4) / 100.0),
+        "不完善粒": "%.1f" % (random.randint(3, 8) / 10.0),
+        "杂质总量": "%.2f" % (random.randint(1, 3) / 100.0),
+        "糠粉": "%.3f" % (random.randint(5, 15) / 1000.0),
+        "矿物质": "0",
+        "水份": "%.1f" % (random.randint(135, 150) / 10.0),
+        "碎米总量": "%.1f" % (random.randint(30, 65) / 10.0),
+        "直链淀粉": "%.1f" % (random.randint(160, 190) / 10.0),
+        "其他项目": "无",
+    }
+    return [
+        {
+            "line_no": d["line_no"],
+            "item_name": d["item_name"],
+            "unit": d["unit"],
+            "requirement": d["requirement"],
+            "measured_value": values.get(d["item_name"], ""),
+            "conclusion": "合格",
+        }
+        for d in DEFAULT_REPORT_ITEMS
+    ]
+
+
+def create_qualified_signed_report(conn, lot_row, user):
+    """为指定正常成品批次直接创建并签发一份合格的出厂检验报告。"""
+    if lot_row is None:
+        raise HTTPException(status_code=404, detail="成品批次不存在")
+    if (lot_row["lot_status"] or "正常") != "正常":
+        raise HTTPException(status_code=400, detail="该成品批次%s，不能新建检验报告" % lot_row["lot_status"])
+    settings = _settings(conn)
+    today = database.today_str()
+    report_no = _suggest_report_no(conn, today)
+    base_standard = (lot_row["standard"] or "").strip()
+    full_standard = default_basis_for_standard(base_standard, conn)
+    standard_grade = database.standard_quality_grade(conn, full_standard)
+    quality_grade = standard_grade or lot_row["quality_grade"]
+    items = build_qualified_items(lot_row)
+    _validate_sign(items)
+    result = compute_report_result(items)
+    conclusion = _auto_conclusion(result)
+    now = database.now_str()
+    cur = conn.execute(
+        """INSERT INTO inspection_reports(report_no, finished_lot_id, production_id, product_id,
+               product_name, spec_kg, batch_no, production_date, standard, quality_grade,
+               inspection_category, sampling_method, sampler, sampling_place, sampling_date,
+               sampling_qty, sampling_base, inspector, inspection_basis, conclusion, report_status,
+               result, approver, issue_date, void_reason, created_by, created_by_name, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            report_no, lot_row["id"], lot_row["production_id"], lot_row["product_id"],
+            lot_row["product_name"], lot_row["spec_kg"], lot_row["batch_no"], lot_row["production_date"],
+            base_standard, quality_grade, "出厂检验", "随机",
+            settings.get("default_quality_manager", ""),
+            settings.get("default_sampling_place", "成品库"),
+            today, database.FIXED_SAMPLING_QTY, "",
+            settings.get("inspection_inspector", ""),
+            full_standard, conclusion, "已签发", result,
+            settings.get("inspection_approver", ""), today, "",
+            user["id"], user["username"], now, now,
+        ),
+    )
+    report_id = cur.lastrowid
+    _save_items(conn, report_id, items)
+    refresh_finished_lot_inspection(conn, lot_row["id"])
+    database.log_action(conn, user, "出厂检验报告签发", "%s（生产保存自动生成）" % report_no)
+    return {
+        "inspection_report_id": report_id,
+        "inspection_report_no": report_no,
+        "inspection_report_status": "已签发",
+        "inspection_result": result,
+    }
+
+
 # ----------------------------- 请求模型 -----------------------------
 
 
@@ -397,6 +498,8 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (finished_lot_id,)).fetchone()
         if lot is None:
             raise HTTPException(status_code=404, detail="成品批次不存在")
+        if (lot["lot_status"] or "正常") != "正常":
+            raise HTTPException(status_code=400, detail="该成品批次%s，不能新建检验报告" % lot["lot_status"])
         prod = conn.execute(
             "SELECT * FROM production_records WHERE id=?", (lot["production_id"],)
         ).fetchone()
@@ -443,12 +546,16 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
             (lot["production_id"],),
         ).fetchall()
         raw_lots = []
+        seen_raw_lot_ids = set()
         for u in usages:
+            if u["raw_lot_id"] in seen_raw_lot_ids:
+                continue
+            seen_raw_lot_ids.add(u["raw_lot_id"])
             rl = conn.execute("SELECT * FROM raw_lots WHERE id=?", (u["raw_lot_id"],)).fetchone()
             if rl is None:
                 continue
             tickets = conn.execute(
-                "SELECT ticket_no, farmer_name, net_weight FROM weigh_tickets WHERE raw_lot_id=? ORDER BY id",
+                "SELECT ticket_no, farmer_name, net_weight FROM weigh_tickets WHERE raw_lot_id=? AND COALESCE(voided,0)=0 ORDER BY id",
                 (rl["id"],),
             ).fetchall()
             raw_lots.append(
@@ -485,6 +592,8 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (payload.finished_lot_id,)).fetchone()
         if lot is None:
             raise HTTPException(status_code=404, detail="成品批次不存在")
+        if (lot["lot_status"] or "正常") != "正常":
+            raise HTTPException(status_code=400, detail="该成品批次%s，不能新建检验报告" % lot["lot_status"])
         settings = _settings(conn)
         items = _normalize_items(payload.items)
         report_no = (payload.report_no or "").strip()
@@ -560,7 +669,7 @@ def get_report(report_id: int, user: dict = Depends(_get_user)):
         shipping = conn.execute(
             """SELECT oi.order_id, o.order_no, o.customer_name, o.order_date, oi.weight_tons
                FROM order_items oi JOIN orders o ON o.id=oi.order_id
-               WHERE oi.inspection_report_id=? ORDER BY oi.id""",
+               WHERE oi.inspection_report_id=? AND COALESCE(o.voided, 0)=0 ORDER BY oi.id""",
             (report_id,),
         ).fetchall()
         return {
@@ -586,6 +695,8 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
 
         action = payload.action if payload.action in ("draft", "sign") else "draft"
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (rep["finished_lot_id"],)).fetchone()
+        if lot is None or (lot["lot_status"] or "正常") != "正常":
+            raise HTTPException(status_code=400, detail="该成品批次已停用，不能修改检验报告")
         settings = _settings(conn)
         items = _normalize_items(payload.items)
         report_no = (payload.report_no or "").strip() or rep["report_no"]
@@ -656,6 +767,9 @@ def sign_report(report_id: int, user: dict = Depends(_get_user)):
             raise HTTPException(status_code=404, detail="报告不存在")
         if rep["report_status"] != "草稿":
             raise HTTPException(status_code=400, detail="仅草稿报告可签发")
+        lot = conn.execute("SELECT lot_status FROM finished_lots WHERE id=?", (rep["finished_lot_id"],)).fetchone()
+        if lot is None or (lot["lot_status"] or "正常") != "正常":
+            raise HTTPException(status_code=400, detail="该成品批次已停用，不能签发检验报告")
         items = _read_items(conn, report_id)
         _validate_sign(items)
         result = compute_report_result(items)
@@ -688,14 +802,20 @@ def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
         if rep is None:
             raise HTTPException(status_code=404, detail="报告不存在")
+        if rep["report_status"] == "已作废":
+            raise HTTPException(status_code=400, detail="该报告已作废，不能重复作废")
+        if not reason.strip():
+            raise HTTPException(status_code=400, detail="请填写作废原因")
         if is_report_shipped(conn, report_id):
             raise HTTPException(
                 status_code=400,
-                detail="该报告已用于出库，已锁定，不能作废，可新建更正或复检报告",
+                detail="该报告已用于出库，已锁定，不能作废，可先作废出库单",
             )
+        now = database.now_str()
         conn.execute(
-            "UPDATE inspection_reports SET report_status='已作废', void_reason=?, updated_at=? WHERE id=?",
-            (reason, database.now_str(), report_id),
+            """UPDATE inspection_reports SET report_status='已作废', void_reason=?, voided_at=?,
+                   voided_by_name=?, updated_at=? WHERE id=?""",
+            (reason.strip(), now, user.get("username", ""), now, report_id),
         )
         refresh_finished_lot_inspection(conn, rep["finished_lot_id"])
         database.log_action(conn, user, "出厂检验报告作废", "%s %s" % (rep["report_no"], reason))
@@ -726,6 +846,103 @@ def export_report(report_id: int, user: dict = Depends(_get_user)):
     return Response(content=buf.getvalue(), media_type=excel_export.XLSM_MEDIA_TYPE, headers=headers)
 
 
+@router.get("/api/export/inspection-reports")
+def export_inspection_reports(
+    status: str = "",
+    result: str = "",
+    finished_lot_id: int = 0,
+    start_date: str = "",
+    end_date: str = "",
+    q: str = "",
+    ids: str = "",
+    include_void: int = 0,
+    limit: int = 2000,
+    user: dict = Depends(_get_user),
+):
+    """导出出厂检验报告：传 ids 导出勾选，不传 ids 按筛选条件导出全部。"""
+    _require(user, ROLE_VIEWER)
+    id_text = (ids or "").strip()
+    selected_ids = []
+    if id_text:
+        for part in id_text.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                rid = int(part)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="报告 ID 格式不正确")
+            if rid not in selected_ids:
+                selected_ids.append(rid)
+        if not selected_ids:
+            raise HTTPException(status_code=400, detail="请选择要导出的报告")
+
+    conn = database.connect()
+    try:
+        if selected_ids:
+            marks = ",".join("?" for _ in selected_ids)
+            rows = conn.execute(
+                "SELECT * FROM inspection_reports WHERE id IN (%s)" % marks,
+                selected_ids,
+            ).fetchall()
+            by_id = {row["id"]: row for row in rows}
+            missing = [rid for rid in selected_ids if rid not in by_id]
+            if missing:
+                raise HTTPException(
+                    status_code=404,
+                    detail="报告不存在：%s" % "、".join(str(x) for x in missing),
+                )
+            report_rows = [by_id[rid] for rid in selected_ids]
+        else:
+            sql = "SELECT * FROM inspection_reports WHERE 1=1"
+            params = []
+            if status:
+                sql += " AND report_status=?"
+                params.append(status)
+            elif not include_void:
+                sql += " AND COALESCE(report_status, '')<>'已作废'"
+            if result:
+                sql += " AND result=?"
+                params.append(result)
+            if finished_lot_id:
+                sql += " AND finished_lot_id=?"
+                params.append(finished_lot_id)
+            if start_date:
+                sql += " AND issue_date>=?"
+                params.append(start_date)
+            if end_date:
+                sql += " AND issue_date<=?"
+                params.append(end_date)
+            if q:
+                like = "%" + q + "%"
+                sql += " AND (report_no LIKE ? OR product_name LIKE ? OR batch_no LIKE ? OR inspector LIKE ?)"
+                params += [like, like, like, like]
+            sql += " ORDER BY id DESC LIMIT ?"
+            params.append(max(1, min(int(limit), 2000)))
+            report_rows = conn.execute(sql, params).fetchall()
+
+        if not report_rows:
+            raise HTTPException(status_code=400, detail="没有符合条件的出厂检验报告")
+
+        pairs = []
+        for row in report_rows:
+            report = normalize_report_output(row, conn)
+            items = _read_items(conn, row["id"])
+            pairs.append((report, items))
+        settings = _settings(conn)
+    finally:
+        conn.close()
+
+    buf = excel_export.to_xlsm(
+        excel_export.build_inspection_reports_xlsx(pairs, settings))
+    fname = "出厂检验报告汇总_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
+    headers = {
+        "Content-Disposition": 'attachment; filename="export.xlsm"; filename*=UTF-8\'\'%s' % quote(fname),
+        "Cache-Control": "no-store",
+    }
+    return Response(content=buf.getvalue(), media_type=excel_export.XLSM_MEDIA_TYPE, headers=headers)
+
+
 # ----------------------------- 批次追溯 -----------------------------
 
 
@@ -745,6 +962,7 @@ def build_chain(conn, finished_lot_id):
         usage_dicts.append(
             {
                 "line_no": u["line_no"],
+                "usage_group": (u["usage_group"] if "usage_group" in u.keys() else u["line_no"]),
                 "raw_variety_id": u["raw_variety_id"],
                 "raw_variety_name": u["raw_variety_name"],
                 "raw_lot_id": u["raw_lot_id"],
@@ -785,7 +1003,7 @@ def build_chain(conn, finished_lot_id):
         if rl is None:
             continue
         tickets = conn.execute(
-            "SELECT * FROM weigh_tickets WHERE raw_lot_id=? ORDER BY id", (rid,)
+            "SELECT * FROM weigh_tickets WHERE raw_lot_id=? AND COALESCE(voided,0)=0 ORDER BY id", (rid,)
         ).fetchall()
         raw_lots.append(
             {
@@ -824,7 +1042,10 @@ def build_chain(conn, finished_lot_id):
         )
 
     order_items = conn.execute(
-        "SELECT * FROM order_items WHERE finished_lot_id=? ORDER BY id", (finished_lot_id,)
+        """SELECT oi.* FROM order_items oi
+           JOIN orders o ON o.id=oi.order_id
+           WHERE oi.finished_lot_id=? AND COALESCE(o.voided,0)=0 ORDER BY oi.id""",
+        (finished_lot_id,),
     ).fetchall()
     order_map = {}
     for oi in order_items:
@@ -862,7 +1083,7 @@ def build_chain(conn, finished_lot_id):
     sales_rows = conn.execute(
         """SELECT s.*, r.report_no FROM sales_records s
            LEFT JOIN inspection_reports r ON r.id=s.inspection_report_id
-           WHERE s.finished_lot_id=? ORDER BY s.id""",
+           WHERE s.finished_lot_id=? AND COALESCE(s.voided,0)=0 ORDER BY s.id""",
         (finished_lot_id,),
     ).fetchall()
     sales = [
@@ -900,6 +1121,9 @@ def build_chain(conn, finished_lot_id):
         "qty_in": lot["qty_in"],
         "qty_remaining": lot["qty_remaining"],
         "inspection_status": lot["inspection_status"],
+        "lot_status": lot["lot_status"] if "lot_status" in lot.keys() else "正常",
+        "status_reason": lot["status_reason"] if "status_reason" in lot.keys() else "",
+        "production_status": prod["business_status"] if prod is not None and "business_status" in prod.keys() else "正常",
         "latest_report_id": lot["latest_report_id"],
         "latest_report_no": latest_report["report_no"] if latest_report else None,
         "production_seq": prod["seq"] if prod else None,
@@ -947,11 +1171,19 @@ def _search_finished_lot_ids(conn, q):
         ids.add(r["finished_lot_id"])
     for r in conn.execute(
         """SELECT DISTINCT oi.finished_lot_id FROM order_items oi JOIN orders o ON o.id=oi.order_id
-           WHERE o.order_no LIKE ? OR o.customer_name LIKE ? OR o.sales_region LIKE ?""",
+           WHERE COALESCE(o.voided,0)=0 AND (o.order_no LIKE ? OR o.customer_name LIKE ? OR o.sales_region LIKE ?)""",
         (like, like, like),
     ):
         ids.add(r["finished_lot_id"])
-    return sorted(ids)
+    if not ids:
+        return []
+    ids_list = sorted(ids)
+    rows = conn.execute(
+        "SELECT id FROM finished_lots WHERE id IN (%s) AND COALESCE(lot_status,'正常')='正常' ORDER BY id"
+        % ",".join("?" for _ in ids_list),
+        ids_list,
+    ).fetchall()
+    return [r["id"] for r in rows]
 
 
 def _chains_by_raw_lot(conn, raw_lot_id):
@@ -959,7 +1191,9 @@ def _chains_by_raw_lot(conn, raw_lot_id):
     prod_ids = [
         r["production_id"]
         for r in conn.execute(
-            "SELECT DISTINCT production_id FROM production_raw_usage WHERE raw_lot_id=?",
+            """SELECT DISTINCT pu.production_id FROM production_raw_usage pu
+               JOIN production_records pr ON pr.id=pu.production_id
+               WHERE pu.raw_lot_id=? AND COALESCE(pr.business_status,'正常')<>'已作废'""",
             (raw_lot_id,),
         ).fetchall()
     ]
@@ -972,6 +1206,9 @@ def _chains_by_raw_lot(conn, raw_lot_id):
 
 
 def _chains_by_order(conn, order_id):
+    order = conn.execute("SELECT voided FROM orders WHERE id=?", (order_id,)).fetchone()
+    if order is None or int(order["voided"] or 0):
+        return []
     lot_ids = [
         r["finished_lot_id"]
         for r in conn.execute(
@@ -1111,7 +1348,9 @@ def fetch_reports_flat(conn):
 
 
 def fetch_trace_flat_rows(conn):
-    lots = conn.execute("SELECT * FROM finished_lots ORDER BY id").fetchall()
+    lots = conn.execute(
+        "SELECT * FROM finished_lots WHERE COALESCE(lot_status,'正常')='正常' ORDER BY id"
+    ).fetchall()
     out = []
     for lot in lots:
         prod = conn.execute("SELECT * FROM production_records WHERE id=?", (lot["production_id"],)).fetchone()
@@ -1127,7 +1366,7 @@ def fetch_trace_flat_rows(conn):
             if u["raw_batch_no"]:
                 raw_batches.append(u["raw_batch_no"])
             for t in conn.execute(
-                "SELECT ticket_no, farmer_name FROM weigh_tickets WHERE raw_lot_id=? ORDER BY id",
+                "SELECT ticket_no, farmer_name FROM weigh_tickets WHERE raw_lot_id=? AND COALESCE(voided,0)=0 ORDER BY id",
                 (u["raw_lot_id"],),
             ).fetchall():
                 raw_tickets.append(t["ticket_no"])
@@ -1146,13 +1385,12 @@ def fetch_trace_flat_rows(conn):
                 (lot["id"],),
             ).fetchone()
 
-        order_rows = conn.execute(
-            "SELECT order_id FROM order_items WHERE finished_lot_id=? ORDER BY id", (lot["id"],)
-        ).fetchall()
         order_nos, customers = [], []
         sales_tons, sales_amount = 0.0, 0.0
         for oi in conn.execute(
-            "SELECT * FROM order_items WHERE finished_lot_id=? ORDER BY id", (lot["id"],)
+            """SELECT oi.* FROM order_items oi JOIN orders o ON o.id=oi.order_id
+               WHERE oi.finished_lot_id=? AND COALESCE(o.voided,0)=0 ORDER BY oi.id""",
+            (lot["id"],),
         ).fetchall():
             o = conn.execute("SELECT order_no, customer_name FROM orders WHERE id=?", (oi["order_id"],)).fetchone()
             if o:

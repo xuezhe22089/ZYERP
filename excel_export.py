@@ -1,16 +1,24 @@
 import base64
 import io
+import re
 import zipfile
 from datetime import datetime
 from html import escape
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
 
 import database
+
+RAW_INSPECTION_TEMPLATE = Path(__file__).resolve().parent / "templates" / "raw_grain_inspection_report.xlsx"
+RAW_INSPECTION_STANDARD = "GB 1350-2025《稻谷》"
+RAW_INSPECTION_CONCLUSION = (
+    "检验结论：所检 8 项指标均符合 GB 1350-2025《稻谷》中粳稻谷的质量要求。"
+    "符合商品稻谷收购、储存、运输、加工和销售的质量要求。"
+)
 
 THIN = Side(style="thin", color="000000")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -754,14 +762,12 @@ def _report_standard_grade(report):
     return full_standard, grade
 
 
-def build_inspection_report_xlsx(report, items, settings=None):
+def _write_inspection_report_sheet(ws, report, items, settings=None):
+    """把一份出厂检验报告写入指定工作表，供单份和汇总导出共用。"""
     settings = settings or {}
     report = dict(report or {})
     company = settings.get("company_name") or "五常市志盈米业有限公司"
     full_standard, quality_grade = _report_standard_grade(report)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "出厂检验报告"
 
     widths = [8.0, 22.0, 10.0, 20.0, 14.0, 14.0]
     for idx, w in enumerate(widths, start=1):
@@ -809,7 +815,6 @@ def build_inspection_report_xlsx(report, items, settings=None):
         vc.font = f_base
         vc.alignment = CENTER_NW
         vc.border = BORDER
-        ws.row_dimensions[row].height = 19.0
 
     headers = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
     head_row = 8
@@ -818,25 +823,33 @@ def build_inspection_report_xlsx(report, items, settings=None):
         cell.font = f_label
         cell.alignment = CENTER
         cell.border = BORDER
-    ws.row_dimensions[head_row].height = 21.0
 
+    # 模板固定 12 项检验项目，占用第 9 至 20 行；少于 12 项时补空行，
+    # 保证结论行从第 21 行开始，表头与明细区行高一致。
+    items = list(items or [])
     r = head_row + 1
-    for it in items:
-        values = [
-            it.get("line_no"),
-            it.get("item_name") or "",
-            it.get("unit") or "",
-            it.get("requirement") or "",
-            it.get("measured_value") or "",
-            it.get("conclusion") or "",
-        ]
+    for idx in range(max(12, len(items))):
+        if idx < len(items):
+            it = items[idx]
+            values = [
+                it.get("line_no"),
+                it.get("item_name") or "",
+                it.get("unit") or "",
+                it.get("requirement") or "",
+                it.get("measured_value") or "",
+                it.get("conclusion") or "",
+            ]
+        else:
+            values = ["", "", "", "", "", ""]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
             cell.font = f_base
             cell.alignment = CENTER_NW
             cell.border = BORDER
-        ws.row_dimensions[r].height = 17.0
         r += 1
+
+    for row in range(3, 21):
+        ws.row_dimensions[row].height = 30.0
 
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
     cc = ws.cell(row=r, column=1, value="检验结论：" + (report.get("conclusion") or ""))
@@ -864,6 +877,50 @@ def build_inspection_report_xlsx(report, items, settings=None):
     ws.page_margins.right = 0.45
     ws.page_margins.top = 0.5
     ws.page_margins.bottom = 0.5
+    return r
+
+
+def build_inspection_report_xlsx(report, items, settings=None):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "出厂检验报告"
+    _write_inspection_report_sheet(ws, report, items, settings)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _safe_sheet_title(raw, used):
+    title = re.sub(r"[\\/*?:\[\]]", "_", str(raw or "").strip()).strip("'")
+    title = title or "检验报告"
+    title = title[:31]
+    base = title
+    seq = 2
+    while title in used:
+        suffix = "_%d" % seq
+        title = base[:31 - len(suffix)] + suffix
+        seq += 1
+    used.add(title)
+    return title
+
+
+def build_inspection_reports_xlsx(report_items, settings=None):
+    """多份出厂检验报告合并为一个工作簿，每份报告一个工作表。"""
+    wb = Workbook()
+    default_ws = wb.active
+    used_titles = set()
+    pairs = list(report_items or [])
+    for idx, pair in enumerate(pairs):
+        if isinstance(pair, dict) and "report" in pair:
+            report = pair.get("report") or {}
+            items = pair.get("items") or []
+        else:
+            report, items = pair
+        ws = default_ws if idx == 0 else wb.create_sheet()
+        ws.title = _safe_sheet_title((report or {}).get("report_no") or ("报告%d" % (idx + 1)), used_titles)
+        _write_inspection_report_sheet(ws, report, items, settings)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1377,6 +1434,87 @@ def build_full_data_xlsx(data):
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+def _fmt_raw_inspection_ton(value):
+    if value is None or value == "":
+        return ""
+    try:
+        text = ("%.2f" % float(value)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        text = str(value)
+    return text + " t"
+
+
+def _fmt_raw_inspection_date(value):
+    text = (value or "").strip()
+    try:
+        dt = datetime.strptime(text[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return text
+    return "%d 年 %d 月 %d 日" % (dt.year, dt.month, dt.day)
+
+
+def _fill_raw_grain_inspection_sheet(ws, report):
+    """在模板工作表上只替换报告数值，保留模板原有版式和打印设置。"""
+    report = report or {}
+    ws["C2"] = report.get("variety_name") or ""
+    ws["F2"] = report.get("report_no") or ""
+    ws["C3"] = "粳稻谷"
+    ws["F3"] = _fmt_raw_inspection_date(report.get("inbound_date"))
+    ws["C4"] = "按 GB/T 5491 扦样、分样"
+    ws["F4"] = "进厂检验"
+    ws["C5"] = "运粮车卸车前扦样"
+    ws["F5"] = report.get("sampler") or ""
+    ws["C6"] = "2.0 kg"
+    ws["F6"] = _fmt_raw_inspection_ton(report.get("net_weight"))
+    ws["C7"] = RAW_INSPECTION_STANDARD
+    ws["F7"] = "色泽、气味等 8 项"
+
+    ws["E9"] = report.get("appearance") or "正常"
+    ws["F9"] = "符合"
+    item_keys = [
+        "impurity",
+        "moisture",
+        "brown_rice_rate",
+        "head_rice_rate",
+        "yellow_kernel",
+        "mixed_rate",
+        "outer_brown",
+    ]
+    for row, key in enumerate(item_keys, start=10):
+        value = report.get(key)
+        cell = ws.cell(row=row, column=5, value=value)
+        cell.number_format = "0.0"
+        ws.cell(row=row, column=6, value="符合")
+    ws["A17"] = report.get("conclusion") or RAW_INSPECTION_CONCLUSION
+
+
+def build_raw_grain_inspections_xlsx(reports):
+    """按模板生成稻谷检验报告，一条入库明细一个工作表。"""
+    items = list(reports or [])
+    if not items:
+        raise ValueError("没有可导出的稻谷检验报告")
+    wb = load_workbook(RAW_INSPECTION_TEMPLATE)
+    base_ws = wb.active
+    used_titles = set()
+    if len(items) == 1:
+        sheets = [base_ws]
+    else:
+        sheets = [base_ws] + [wb.copy_worksheet(base_ws) for _ in items[1:]]
+    for idx, (ws, report) in enumerate(zip(sheets, items), start=1):
+        title = "检验报告" if len(items) == 1 else "检验报告_%03d" % idx
+        ws.title = _safe_sheet_title(title, used_titles)
+        _fill_raw_grain_inspection_sheet(ws, report)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_raw_grain_inspection_xlsx(report):
+    """单份稻谷检验报告。"""
+    return build_raw_grain_inspections_xlsx([report])
 
 
 def to_xlsm(buf):

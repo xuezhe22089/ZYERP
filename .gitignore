@@ -23,6 +23,9 @@ build/
 *.xlsx
 *.zip
 
+# 导出模板属于源码资源，需要进入 Git
+!templates/*.xlsx
+
 # 工具临时产物
 tools/python-3.8.10-amd64.exe
 tools/chrome-ui-profile/

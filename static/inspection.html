@@ -118,11 +118,14 @@
         <input type="date" id="filterEnd" style="max-width:160px;">
         <input type="text" id="filterQ" placeholder="报告编号 / 产品 / 批次 / 检验员" style="max-width:230px;">
         <button type="button" class="btn" id="reportRefreshBtn">查询</button>
+        <button type="button" class="btn" id="exportSelectedReportsBtn" disabled>导出选中 .xlsm</button>
+        <button type="button" class="btn" id="exportAllReportsBtn">导出全部 .xlsm</button>
+        <span class="hint" id="reportSelectedCount">已选 0 份</span>
       </div>
       <div class="table-wrap" style="margin-top:10px;">
         <table>
-          <thead><tr><th>报告编号</th><th>产品</th><th class="num">规格(kg)</th><th>批次</th><th>状态</th><th>结果</th><th>检验员</th><th>签发日期</th><th class="center">已发货</th><th class="center">锁定</th><th>操作</th></tr></thead>
-          <tbody id="reportBody"><tr><td colspan="11" class="empty">加载中...</td></tr></tbody>
+          <thead><tr><th style="width:36px;"><input type="checkbox" id="reportCheckAll" title="全选当前列表"></th><th>报告编号</th><th>产品</th><th class="num">规格(kg)</th><th>批次</th><th>状态</th><th>结果</th><th>检验员</th><th>签发日期</th><th class="center">已发货</th><th class="center">锁定</th><th>操作</th></tr></thead>
+          <tbody id="reportBody"><tr><td colspan="12" class="empty">加载中...</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -142,6 +145,7 @@
     lots: [],
     lotList: [],
     reports: [],
+    selectedReportIds: {},
     current: null,
     lot: null,
     upstream: null,
@@ -364,6 +368,106 @@
     return state.current && state.current.id ? state.current.id : null;
   }
 
+  function selectedReportIds() {
+    return Object.keys(state.selectedReportIds).map(function (k) {
+      return parseInt(k, 10);
+    }).filter(function (v) { return v > 0; });
+  }
+
+  function updateReportSelectionUI() {
+    var ids = selectedReportIds();
+    var countEl = document.getElementById('reportSelectedCount');
+    if (countEl) countEl.textContent = '已选 ' + ids.length + ' 份';
+    var btn = document.getElementById('exportSelectedReportsBtn');
+    if (btn) btn.disabled = ids.length === 0;
+    var all = document.getElementById('reportCheckAll');
+    if (all) {
+      var checks = document.querySelectorAll('.report-check');
+      var checked = 0;
+      Array.prototype.forEach.call(checks, function (el) { if (el.checked) checked += 1; });
+      all.checked = checks.length > 0 && checked === checks.length;
+      all.indeterminate = checked > 0 && checked < checks.length;
+    }
+  }
+
+  function resetReportSelection() {
+    state.selectedReportIds = {};
+    var all = document.getElementById('reportCheckAll');
+    if (all) { all.checked = false; all.indeterminate = false; }
+    updateReportSelectionUI();
+  }
+
+  function filterParams() {
+    var params = [];
+    var st = document.getElementById('filterStatus').value;
+    var rs = document.getElementById('filterResult').value;
+    var sd = document.getElementById('filterStart').value;
+    var ed = document.getElementById('filterEnd').value;
+    var q = document.getElementById('filterQ').value.trim();
+    if (st) params.push('status=' + encodeURIComponent(st));
+    if (rs) params.push('result=' + encodeURIComponent(rs));
+    if (sd) params.push('start_date=' + encodeURIComponent(sd));
+    if (ed) params.push('end_date=' + encodeURIComponent(ed));
+    if (q) params.push('q=' + encodeURIComponent(q));
+    return params;
+  }
+
+  function filenameFromDisposition(disposition, fallback) {
+    if (!disposition) return fallback;
+    var m = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch (e) {}
+    }
+    m = /filename="?([^";]+)"?/i.exec(disposition);
+    return m ? m[1] : fallback;
+  }
+
+  async function downloadReportExport(url, fallbackName) {
+    try {
+      var res = await fetch(url, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        location.href = '/login';
+        return;
+      }
+      if (!res.ok) {
+        var msg = '导出失败';
+        try {
+          var payload = await res.json();
+          if (payload && payload.detail) msg = payload.detail;
+        } catch (e) {}
+        throw new Error(msg);
+      }
+      var blob = await res.blob();
+      var name = filenameFromDisposition(res.headers.get('Content-Disposition') || '', fallbackName);
+      if (ZY.downloadBlob) {
+        ZY.downloadBlob(blob, name);
+      } else {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+    } catch (e) {
+      ZY.toast(e.message || '导出失败');
+    }
+  }
+
+  function exportSelectedReports() {
+    var ids = selectedReportIds();
+    if (!ids.length) { ZY.toast('请先勾选要导出的报告'); return; }
+    downloadReportExport('/api/export/inspection-reports?ids=' + encodeURIComponent(ids.join(',')),
+      '出厂检验报告汇总.xlsm');
+  }
+
+  function exportAllReports() {
+    var params = filterParams();
+    params.push('limit=2000');
+    downloadReportExport('/api/export/inspection-reports?' + params.join('&'),
+      '出厂检验报告汇总.xlsm');
+  }
+
   // ----------------------------- 保存 / 签发 -----------------------------
   async function saveReport(action) {
     var lotId = state.current ? state.current.finished_lot_id : (state.lot && state.lot.id);
@@ -482,9 +586,14 @@
   });
 
   document.getElementById('exportReportBtn').addEventListener('click', function () {
+    var ids = selectedReportIds();
+    if (ids.length) {
+      exportSelectedReports();
+      return;
+    }
     var id = currentReportId();
-    if (!id) { ZY.toast('请先保存报告后再导出'); return; }
-    location.href = '/api/inspection-reports/' + id + '/export';
+    if (!id) { ZY.toast('请先打开或勾选要导出的报告'); return; }
+    downloadReportExport('/api/inspection-reports/' + id + '/export', '出厂检验报告.xlsm');
   });
 
   document.getElementById('newBtn').addEventListener('click', function () {
@@ -514,17 +623,8 @@
   }
 
   async function loadReports() {
-    var params = [];
-    var st = document.getElementById('filterStatus').value;
-    var rs = document.getElementById('filterResult').value;
-    var sd = document.getElementById('filterStart').value;
-    var ed = document.getElementById('filterEnd').value;
-    var q = document.getElementById('filterQ').value.trim();
-    if (st) params.push('status=' + encodeURIComponent(st));
-    if (rs) params.push('result=' + encodeURIComponent(rs));
-    if (sd) params.push('start_date=' + encodeURIComponent(sd));
-    if (ed) params.push('end_date=' + encodeURIComponent(ed));
-    if (q) params.push('q=' + encodeURIComponent(q));
+    resetReportSelection();
+    var params = filterParams();
     params.push('limit=500');
     try {
       state.reports = await ZY.api('/api/inspection-reports?' + params.join('&')) || [];
@@ -539,6 +639,8 @@
     var html = '';
     state.reports.forEach(function (r) {
       html += '<tr>' +
+        '<td class="center"><input type="checkbox" class="report-check" data-id="' + r.id + '"' +
+          (state.selectedReportIds[r.id] ? ' checked' : '') + '></td>' +
         '<td><b>' + esc(r.report_no) + '</b></td>' +
         '<td>' + esc(r.product_name) + '</td>' +
         '<td class="num">' + esc(r.spec_kg) + '</td>' +
@@ -551,28 +653,51 @@
         '<td class="center">' + (r.locked ? '是' : '否') + '</td>' +
         '<td class="actions">' +
           '<button type="button" class="btn btn-sm" data-act="open" data-id="' + r.id + '">打开</button> ' +
-          '<a class="btn btn-sm" href="/print/inspection/' + r.id + '" target="_blank">打印</a> ' +
-          '<a class="btn btn-sm" href="/api/inspection-reports/' + r.id + '/export">导出</a>' +
+          '<button type="button" class="btn btn-sm" data-act="print" data-id="' + r.id + '">打印</button> ' +
+          '<button type="button" class="btn btn-sm" data-act="export" data-id="' + r.id + '">导出</button>' +
         '</td>' +
         '</tr>';
     });
-    document.getElementById('reportBody').innerHTML = html || '<tr><td colspan="11" class="empty">暂无检验报告</td></tr>';
+    document.getElementById('reportBody').innerHTML = html || '<tr><td colspan="12" class="empty">暂无检验报告</td></tr>';
+    updateReportSelectionUI();
   }
 
   document.getElementById('reportRefreshBtn').addEventListener('click', loadReports);
+  document.getElementById('exportSelectedReportsBtn').addEventListener('click', exportSelectedReports);
+  document.getElementById('exportAllReportsBtn').addEventListener('click', exportAllReports);
+
+  document.getElementById('reportCheckAll').addEventListener('change', function () {
+    var checked = this.checked;
+    state.selectedReportIds = {};
+    Array.prototype.forEach.call(document.querySelectorAll('.report-check'), function (el) {
+      el.checked = checked;
+      if (checked) state.selectedReportIds[el.getAttribute('data-id')] = true;
+    });
+    updateReportSelectionUI();
+  });
+
+  document.getElementById('reportBody').addEventListener('change', function (e) {
+    var chk = e.target.closest ? e.target.closest('.report-check') : null;
+    if (!chk) return;
+    var id = chk.getAttribute('data-id');
+    if (chk.checked) state.selectedReportIds[id] = true;
+    else delete state.selectedReportIds[id];
+    updateReportSelectionUI();
+  });
 
   document.getElementById('reportBody').addEventListener('click', function (e) {
-    var btn = e.target.closest ? e.target.closest('button, a') : null;
+    var btn = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!btn) return;
     var id = parseInt(btn.getAttribute('data-id'), 10);
     if (!id) return;
     var act = btn.getAttribute('data-act');
+    e.preventDefault();
     if (act === 'open') {
       openReport(id);
     } else if (act === 'print') {
       window.open('/print/inspection/' + id, '_blank');
     } else if (act === 'export') {
-      location.href = '/api/inspection-reports/' + id + '/export';
+      downloadReportExport('/api/inspection-reports/' + id + '/export', '出厂检验报告.xlsm');
     }
   });
 
@@ -606,7 +731,7 @@
 
     var html = '<div class="modal-head"><h3>作废报告 ' + esc(rep.report_no || '') +
       '</h3><button type="button" class="modal-close" id="voidCloseX">×</button></div>' +
-      '<div class="field"><label>作废原因（选填）</label><textarea id="voidReason" rows="3" placeholder="如：检验结果有误，需新建更正报告"></textarea></div>' +
+      '<div class="field"><label>作废原因（必填）</label><textarea id="voidReason" rows="3" placeholder="如：检验结果有误，需新建更正报告"></textarea></div>' +
       '<div class="modal-foot">' +
         '<button type="button" class="btn" id="voidCancelBtn">取消</button>' +
         '<button type="button" class="btn btn-danger" id="voidConfirmBtn">确认作废</button>' +
@@ -619,6 +744,7 @@
     });
     document.getElementById('voidConfirmBtn').addEventListener('click', async function () {
       var reason = document.getElementById('voidReason').value.trim();
+      if (!reason) { ZY.toast('请填写作废原因'); return; }
       try {
         await ZY.api('/api/inspection-reports/' + rep.id + '/void', { method: 'POST', json: { reason: reason } });
         ZY.closeModal();

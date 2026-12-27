@@ -11,7 +11,7 @@ TOP = "ZYERP绿色便携版"
 
 
 # 打包时排除的缓存/运行痕迹（不进入 zip）
-EXCLUDE_DIRS = {"__pycache__", ".spannercg"}
+EXCLUDE_DIRS = {"__pycache__", ".spannercg", "downloads"}
 EXCLUDE_EXTS = {".pyc"}
 EXCLUDE_FILES = {"server.pid", "server.port"}
 EXCLUDE_LOG_SUFFIX = ".log"

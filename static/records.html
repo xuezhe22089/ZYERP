@@ -29,10 +29,19 @@
     <div class="hint" style="margin-top:8px;">原粮收购记录每条检斤入库一行；进货查验记录每条检斤入库一张（A4 一页）。采购员取检斤单上的买受人，验证人员、检验人员、质量负责人批准人可在“系统管理 → 系统信息与台账签名”修改。</div>
   </div>
 
+  <div class="card" id="rawInspectionCard" style="display:none;">
+    <div class="card-head"><h2>稻谷检验报告</h2><span class="hint">数据来源入库明细，每条入库明细生成一份报告，版式与模板一致</span></div>
+    <div class="form-actions">
+      <a class="btn btn-primary" href="/api/export/raw-grain-inspection">导出全部稻谷检验报告 .xlsx</a>
+    </div>
+    <div class="hint" style="margin-top:8px;">需要只导出部分记录时，在下方“稻谷检验报告（勾选导出）”标签中勾选入库明细。</div>
+  </div>
+
   <div class="tabs">
     <button type="button" class="tab-btn active" data-tab="sales">销售记录</button>
     <button type="button" class="tab-btn" data-tab="production">生产明细</button>
     <button type="button" class="tab-btn" data-tab="rawledger" id="rawLedgerTab" style="display:none;">原粮收购记录</button>
+    <button type="button" class="tab-btn" data-tab="rawinspection" id="rawInspectionTab" style="display:none;">稻谷检验报告（勾选导出）</button>
     <button type="button" class="tab-btn" data-tab="orders">出库单（选中合并导出）</button>
   </div>
 
@@ -60,6 +69,20 @@
     </table></div>
   </div>
 
+  <div class="card tab-panel" id="panel-rawinspection">
+    <div class="card-head">
+      <h2>稻谷检验报告入库明细</h2>
+      <div class="form-actions" style="margin-top:0;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;"><input type="checkbox" id="rawInspectionCheckAll" style="width:16px;height:16px;"> 全选</label>
+        <button type="button" class="btn btn-primary" id="exportRawInspectionSelectedBtn">导出选中稻谷检验报告</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th style="width:36px;"></th><th>检验编号</th><th>入库日期</th><th>检斤单号</th><th>品种</th><th class="num">净重(吨)</th><th>农户</th><th>经手人</th></tr></thead>
+      <tbody id="rawInspectionBody"><tr><td colspan="8" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
   <div class="card tab-panel" id="panel-orders">
     <div class="card-head">
       <h2>出库单列表</h2>
@@ -83,6 +106,8 @@
     if (isAdmin) {
       document.getElementById('regCard').style.display = '';
       document.getElementById('rawLedgerTab').style.display = '';
+      document.getElementById('rawInspectionCard').style.display = '';
+      document.getElementById('rawInspectionTab').style.display = '';
     }
     if (me.role === '生产员') {
       document.getElementById('exportAllBtn').style.display = 'none';
@@ -143,7 +168,31 @@
           '<td class="num">' + Number(r.net_weight).toFixed(2) + '</td><td>' + ZY.esc(r.handler || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
       });
       document.getElementById('rawLedgerBody').innerHTML = rhtml || '<tr><td colspan="10" class="empty">还没有原粮入库记录</td></tr>';
+
+      var rawInspectionRows = await ZY.api('/api/raw-grain-inspections');
+      var riRows = rawInspectionRows.slice().reverse();
+      var rihtml = '';
+      riRows.forEach(function (r) {
+        rihtml += '<tr><td class="center"><input type="checkbox" class="raw-inspection-check" value="' + r.id + '" style="width:16px;height:16px;"></td>' +
+          '<td>' + ZY.esc(r.report_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.ticket_no) + '</td>' +
+          '<td>' + ZY.esc(r.variety_name) + '</td><td class="num">' + Number(r.net_weight || 0).toFixed(2) + '</td>' +
+          '<td>' + ZY.esc(r.farmer_name || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td></tr>';
+      });
+      document.getElementById('rawInspectionBody').innerHTML = rihtml || '<tr><td colspan="8" class="empty">还没有可导出检验报告的原粮入库明细</td></tr>';
     }
+
+    var rawInspectionCheckAll = document.getElementById('rawInspectionCheckAll');
+    rawInspectionCheckAll.addEventListener('change', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.raw-inspection-check'), function (c) { c.checked = rawInspectionCheckAll.checked; });
+    });
+    document.getElementById('exportRawInspectionSelectedBtn').addEventListener('click', function () {
+      var ids = [];
+      Array.prototype.forEach.call(document.querySelectorAll('.raw-inspection-check:checked'), function (c) {
+        ids.push(parseInt(c.value, 10));
+      });
+      if (!ids.length) { ZY.toast('请先勾选要导出的入库明细'); return; }
+      window.location.href = '/api/export/raw-grain-inspection?ids=' + encodeURIComponent(ids.join(','));
+    });
 
     var checkAll = document.getElementById('checkAll');
     checkAll.addEventListener('change', function () {

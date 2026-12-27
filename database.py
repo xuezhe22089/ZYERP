@@ -337,11 +337,27 @@ CREATE TABLE IF NOT EXISTS raw_lots (
     batch_no TEXT NOT NULL UNIQUE,
     qty_in REAL NOT NULL DEFAULT 0,
     qty_used REAL NOT NULL DEFAULT 0,
+    qty_scrapped REAL NOT NULL DEFAULT 0,
     qty_remaining REAL NOT NULL DEFAULT 0,
     total_cost REAL NOT NULL DEFAULT 0,
     avg_price REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     UNIQUE(variety_id, batch_date)
+);
+
+CREATE TABLE IF NOT EXISTS raw_scrap_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_lot_id INTEGER NOT NULL REFERENCES raw_lots(id),
+    qty REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '有效',
+    created_by INTEGER,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    reverted_by INTEGER,
+    reverted_by_name TEXT NOT NULL DEFAULT '',
+    reverted_at TEXT NOT NULL DEFAULT '',
+    revert_reason TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS weigh_tickets (
@@ -366,8 +382,30 @@ CREATE TABLE IF NOT EXISTS weigh_tickets (
     split_group TEXT,
     split_car_no INTEGER,
     split_car_total INTEGER,
+    voided INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT NOT NULL DEFAULT '',
+    voided_at TEXT NOT NULL DEFAULT '',
+    voided_by_name TEXT NOT NULL DEFAULT '',
     created_by INTEGER,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS raw_inspection_results (
+    weigh_ticket_id INTEGER PRIMARY KEY REFERENCES weigh_tickets(id) ON DELETE CASCADE,
+    appearance TEXT NOT NULL DEFAULT '正常',
+    impurity REAL NOT NULL DEFAULT 0,
+    moisture REAL NOT NULL DEFAULT 0,
+    brown_rice_rate REAL NOT NULL DEFAULT 0,
+    head_rice_rate REAL NOT NULL DEFAULT 0,
+    yellow_kernel REAL NOT NULL DEFAULT 0,
+    mixed_rate REAL NOT NULL DEFAULT 0,
+    outer_brown REAL NOT NULL DEFAULT 0,
+    result TEXT NOT NULL DEFAULT '合格',
+    conclusion TEXT NOT NULL DEFAULT '',
+    created_by INTEGER,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS production_records (
@@ -384,6 +422,10 @@ CREATE TABLE IF NOT EXISTS production_records (
     finished_tons REAL NOT NULL,
     quality_manager TEXT,
     remark TEXT,
+    business_status TEXT NOT NULL DEFAULT '正常',
+    status_reason TEXT NOT NULL DEFAULT '',
+    status_at TEXT NOT NULL DEFAULT '',
+    status_by_name TEXT NOT NULL DEFAULT '',
     created_by INTEGER,
     created_at TEXT NOT NULL
 );
@@ -392,6 +434,7 @@ CREATE TABLE IF NOT EXISTS production_raw_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     production_id INTEGER NOT NULL REFERENCES production_records(id) ON DELETE CASCADE,
     line_no INTEGER NOT NULL,
+    usage_group INTEGER NOT NULL DEFAULT 1,
     raw_variety_id INTEGER NOT NULL,
     raw_variety_name TEXT NOT NULL,
     yield_rate REAL NOT NULL,
@@ -418,6 +461,9 @@ CREATE TABLE IF NOT EXISTS finished_lots (
     qty_remaining REAL NOT NULL,
     inspection_status TEXT NOT NULL DEFAULT '待检',
     latest_report_id INTEGER,
+    lot_status TEXT NOT NULL DEFAULT '正常',
+    status_reason TEXT NOT NULL DEFAULT '',
+    status_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -434,6 +480,10 @@ CREATE TABLE IF NOT EXISTS orders (
     remark TEXT,
     total_weight REAL NOT NULL DEFAULT 0,
     total_amount REAL NOT NULL DEFAULT 0,
+    voided INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT NOT NULL DEFAULT '',
+    voided_at TEXT NOT NULL DEFAULT '',
+    voided_by_name TEXT NOT NULL DEFAULT '',
     created_by INTEGER,
     created_at TEXT NOT NULL
 );
@@ -475,6 +525,9 @@ CREATE TABLE IF NOT EXISTS sales_records (
     finished_lot_id INTEGER,
     inspection_report_id INTEGER,
     remark TEXT,
+    voided INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT NOT NULL DEFAULT '',
+    voided_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -492,7 +545,8 @@ CREATE TABLE IF NOT EXISTS stock_ledger (
     source_id INTEGER,
     source_no TEXT,
     operator TEXT,
-    remark TEXT
+    remark TEXT,
+    reversal_of_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS inspection_reports (
@@ -522,6 +576,8 @@ CREATE TABLE IF NOT EXISTS inspection_reports (
     approver TEXT NOT NULL DEFAULT '',
     issue_date TEXT NOT NULL DEFAULT '',
     void_reason TEXT NOT NULL DEFAULT '',
+    voided_at TEXT NOT NULL DEFAULT '',
+    voided_by_name TEXT NOT NULL DEFAULT '',
     created_by INTEGER,
     created_by_name TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -572,12 +628,73 @@ def _migrate(conn):
     cols = _table_columns(conn, "production_raw_usage")
     if "ratio_percent" not in cols:
         conn.execute("ALTER TABLE production_raw_usage ADD COLUMN ratio_percent REAL")
+    if "usage_group" not in cols:
+        conn.execute("ALTER TABLE production_raw_usage ADD COLUMN usage_group INTEGER NOT NULL DEFAULT 1")
+        conn.execute("UPDATE production_raw_usage SET usage_group=line_no")
 
     cols = _table_columns(conn, "sales_records")
     if "finished_lot_id" not in cols:
         conn.execute("ALTER TABLE sales_records ADD COLUMN finished_lot_id INTEGER")
     if "inspection_report_id" not in cols:
         conn.execute("ALTER TABLE sales_records ADD COLUMN inspection_report_id INTEGER")
+    if "voided" not in cols:
+        conn.execute("ALTER TABLE sales_records ADD COLUMN voided INTEGER NOT NULL DEFAULT 0")
+    if "void_reason" not in cols:
+        conn.execute("ALTER TABLE sales_records ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
+    if "voided_at" not in cols:
+        conn.execute("ALTER TABLE sales_records ADD COLUMN voided_at TEXT NOT NULL DEFAULT ''")
+
+    cols = _table_columns(conn, "raw_lots")
+    if "qty_scrapped" not in cols:
+        conn.execute("ALTER TABLE raw_lots ADD COLUMN qty_scrapped REAL NOT NULL DEFAULT 0")
+
+    cols = _table_columns(conn, "weigh_tickets")
+    if "voided" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN voided INTEGER NOT NULL DEFAULT 0")
+    if "void_reason" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
+    if "voided_at" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN voided_at TEXT NOT NULL DEFAULT ''")
+    if "voided_by_name" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN voided_by_name TEXT NOT NULL DEFAULT ''")
+
+    cols = _table_columns(conn, "production_records")
+    if "business_status" not in cols:
+        conn.execute("ALTER TABLE production_records ADD COLUMN business_status TEXT NOT NULL DEFAULT '正常'")
+    if "status_reason" not in cols:
+        conn.execute("ALTER TABLE production_records ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''")
+    if "status_at" not in cols:
+        conn.execute("ALTER TABLE production_records ADD COLUMN status_at TEXT NOT NULL DEFAULT ''")
+    if "status_by_name" not in cols:
+        conn.execute("ALTER TABLE production_records ADD COLUMN status_by_name TEXT NOT NULL DEFAULT ''")
+
+    cols = _table_columns(conn, "finished_lots")
+    if "lot_status" not in cols:
+        conn.execute("ALTER TABLE finished_lots ADD COLUMN lot_status TEXT NOT NULL DEFAULT '正常'")
+    if "status_reason" not in cols:
+        conn.execute("ALTER TABLE finished_lots ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''")
+    if "status_at" not in cols:
+        conn.execute("ALTER TABLE finished_lots ADD COLUMN status_at TEXT NOT NULL DEFAULT ''")
+
+    cols = _table_columns(conn, "orders")
+    if "voided" not in cols:
+        conn.execute("ALTER TABLE orders ADD COLUMN voided INTEGER NOT NULL DEFAULT 0")
+    if "void_reason" not in cols:
+        conn.execute("ALTER TABLE orders ADD COLUMN void_reason TEXT NOT NULL DEFAULT ''")
+    if "voided_at" not in cols:
+        conn.execute("ALTER TABLE orders ADD COLUMN voided_at TEXT NOT NULL DEFAULT ''")
+    if "voided_by_name" not in cols:
+        conn.execute("ALTER TABLE orders ADD COLUMN voided_by_name TEXT NOT NULL DEFAULT ''")
+
+    cols = _table_columns(conn, "stock_ledger")
+    if "reversal_of_id" not in cols:
+        conn.execute("ALTER TABLE stock_ledger ADD COLUMN reversal_of_id INTEGER")
+
+    cols = _table_columns(conn, "inspection_reports")
+    if "voided_at" not in cols:
+        conn.execute("ALTER TABLE inspection_reports ADD COLUMN voided_at TEXT NOT NULL DEFAULT ''")
+    if "voided_by_name" not in cols:
+        conn.execute("ALTER TABLE inspection_reports ADD COLUMN voided_by_name TEXT NOT NULL DEFAULT ''")
 
     indexes = [
         "CREATE INDEX IF NOT EXISTS idx_finished_lots_production ON finished_lots(production_id)",
@@ -587,6 +704,11 @@ def _migrate(conn):
         "CREATE INDEX IF NOT EXISTS idx_sales_report ON sales_records(inspection_report_id)",
         "CREATE INDEX IF NOT EXISTS idx_inspection_reports_lot ON inspection_reports(finished_lot_id)",
         "CREATE INDEX IF NOT EXISTS idx_inspection_report_items_report ON inspection_report_items(report_id)",
+        "CREATE INDEX IF NOT EXISTS idx_raw_scrap_lot ON raw_scrap_records(raw_lot_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_weigh_tickets_lot ON weigh_tickets(raw_lot_id)",
+        "CREATE INDEX IF NOT EXISTS idx_weigh_tickets_split_group ON weigh_tickets(split_group)",
+        "CREATE INDEX IF NOT EXISTS idx_orders_voided ON orders(voided)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_order ON sales_records(order_id)",
     ]
     for sql in indexes:
         conn.execute(sql)

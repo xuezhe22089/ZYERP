@@ -97,6 +97,38 @@ def read_xlsx_parts(content):
     return sheet_names, strings, sheet_xml.get("xl/worksheets/sheet1.xml", "")
 
 
+def xlsx_row_heights(sheet_xml):
+    """返回 {行号: 行高}，用于校验导出模板行高。"""
+    heights = {}
+    for tag in re.findall(r"<row\b[^>]*>", sheet_xml or ""):
+        rm = re.search(r'\br="(\d+)"', tag)
+        hm = re.search(r'\bht="([0-9.]+)"', tag)
+        if rm and hm:
+            heights[int(rm.group(1))] = float(hm.group(1))
+    return heights
+
+
+def xlsx_cell_values(content, sheet_name="xl/worksheets/sheet1.xml"):
+    """返回工作表单元格显示值，支持 inlineStr、数字文本和自闭合空单元格。"""
+    zf = zipfile.ZipFile(io.BytesIO(content))
+    xml = zf.read(sheet_name).decode("utf-8")
+    xml = re.sub(r"<c\b[^>]*/>", "", xml)
+    values = {}
+    for match in re.finditer(r"<c\b([^>]*)>(.*?)</c>", xml, re.S):
+        attrs, inner = match.group(1), match.group(2)
+        rm = re.search(r'\br="([A-Z]+\d+)"', attrs)
+        if not rm:
+            continue
+        ref = rm.group(1)
+        tm = re.search(r"<t[^>]*>([^<]*)</t>", inner)
+        vm = re.search(r"<v>([^<]*)</v>", inner)
+        if tm:
+            values[ref] = tm.group(1)
+        elif vm:
+            values[ref] = vm.group(1)
+    return values
+
+
 def main():
     from datetime import date, timedelta
     today = date.today().isoformat()
@@ -517,6 +549,10 @@ def main():
     check(status == 403, "生产员不能查看用户列表")
     status, _, data = prod.get("/api/export/raw-ledger")
     check(status == 403, "生产员不能导出原粮收购记录")
+    status, _, data = prod.get("/api/export/raw-grain-inspection")
+    check(status == 403, "生产员不能导出稻谷检验报告")
+    status, _, data = prod.get("/api/raw-grain-inspections")
+    check(status == 403, "生产员不能查看稻谷检验报告候选列表")
     status, _, data = prod.get("/api/export/inspection")
     check(status == 403, "生产员不能导出进货查验记录")
     status, _, data = prod.get("/api/export/regulatory")
@@ -562,6 +598,10 @@ def main():
     check(status == 403, "出库员不能清空业务数据")
     status, _, data = out.get("/api/export/inspection")
     check(status == 403, "出库员不能导出进货查验记录")
+    status, _, data = out.get("/api/export/raw-grain-inspection")
+    check(status == 403, "出库员不能导出稻谷检验报告")
+    status, _, data = out.get("/api/raw-grain-inspections")
+    check(status == 403, "出库员不能查看稻谷检验报告候选列表")
     status, _, data = out.post("/api/admin/settings", {"inspection_verifier": "越权"})
     check(status == 403, "出库员不能修改系统设置")
     # 出库员可保存出库单
@@ -650,10 +690,62 @@ def main():
                        "净重（吨）", "单价（元）", "金额（元）", "负责人", "经手人", "地址", "采购员"]
     check(all(h in strings for h in inbound_headers), "入库明细 14 列表头齐全")
 
+    # 稻谷检验报告：数据来源入库明细，一条入库明细一份
+    status, _, raw_candidates = admin.get("/api/raw-grain-inspections")
+    check(status == 200 and any(r.get("id") == inbound_ticket_id for r in raw_candidates),
+          "稻谷检验报告候选列表包含未作废入库明细")
+    raw_candidate = [r for r in raw_candidates if r.get("id") == inbound_ticket_id][0]
+    check(raw_candidate.get("report_no", "").startswith("ZY-%s-" % today.replace("-", ""))
+          and raw_candidate.get("report_no", "").endswith("-%03d" % inbound_ticket_id),
+          "稻谷检验报告编号使用 ZY-入库日期-入库明细ID")
+    status, headers, content = admin.request(
+        "GET", "/api/export/raw-grain-inspection?ids=%d" % inbound_ticket_id, raw=True)
+    check(status == 200 and content[:2] == b"PK"
+          and "spreadsheetml.sheet" in headers.get("content-type", "")
+          and "macroEnabled" not in headers.get("content-type", ""),
+          "单条入库明细导出稻谷检验报告返回 xlsx")
+    names, strings, raw_sheet_xml = read_xlsx_parts(content)
+    cell_values = xlsx_cell_values(content)
+    check(names == ["检验报告"], "单份稻谷检验报告工作表名为「检验报告」")
+    check(
+        cell_values.get("C2") == raw_candidate.get("variety_name")
+        and cell_values.get("F2") == raw_candidate.get("report_no")
+        and cell_values.get("C3") == "粳稻谷"
+        and cell_values.get("F6", "").endswith(" t")
+        and "检斤重量" not in "".join(strings)
+        and "GB 1350-2025《稻谷》" in "".join(strings)
+        and "2.0 kg" in "".join(strings)
+        and cell_values.get("E9") == "正常"
+        and cell_values.get("F9") == "符合"
+        and "检验结论" in cell_values.get("A17", ""),
+        "稻谷检验报告按入库明细替换数值且不显示检斤重量提示",
+    )
+    raw_ranges = {
+        "E10": (0.1, 0.9), "E11": (13.0, 14.5), "E12": (77.0, 81.0),
+        "E13": (55.0, 60.0), "E14": (0.0, 0.8), "E15": (0.0, 4.0), "E16": (0.0, 3.0),
+    }
+    check(all(lo <= float(cell_values.get(ref, "nan")) <= hi for ref, (lo, hi) in raw_ranges.items()),
+          "稻谷检验报告序号 2 至 8 检验结果均在技术要求范围内")
+    status, _, content_again = admin.request(
+        "GET", "/api/export/raw-grain-inspection?ids=%d" % inbound_ticket_id, raw=True)
+    values_again = xlsx_cell_values(content_again)
+    check(status == 200 and all(values_again.get(ref) == cell_values.get(ref) for ref in raw_ranges),
+          "同一入库明细重复导出稻谷检验报告检验结果保持一致")
+    status, headers, content = admin.request("GET", "/api/export/raw-grain-inspection", raw=True)
+    check(status == 200 and content[:2] == b"PK", "导出全部稻谷检验报告返回 xlsx")
+    all_names, _, _ = read_xlsx_parts(content)
+    check(len(all_names) >= 2 and all_names[0] == "检验报告_001" and all_names[1] == "检验报告_002",
+          "导出全部稻谷检验报告按入库明细每条一个工作表")
+    status, _, _ = admin.request("GET", "/api/export/raw-grain-inspection?ids=999999", raw=True)
+    check(status == 404, "导出不存在的入库明细稻谷检验报告返回 404")
+    status, _, _ = admin.request(
+        "GET", "/api/export/raw-grain-inspection?start_date=2000-01-01&end_date=2000-01-02", raw=True)
+    check(status == 400, "无符合条件入库明细时稻谷检验报告导出返回明确错误")
+
     # 单份出厂检验报告导出
     status, headers, content = admin.request("GET", "/api/inspection-reports/%d/export" % r1_id, raw=True)
     check(status == 200 and content[:2] == b"PK", "出厂检验报告导出返回 xlsm")
-    names, strings, _ = read_xlsx_parts(content)
+    names, strings, single_sheet_xml = read_xlsx_parts(content)
     check(
         "出厂检验报告" in names and "批准人" not in strings and "签发日期" not in strings
         and "检验依据" not in strings and "负责人：" in strings and "签发日期：" in strings
@@ -661,6 +753,43 @@ def main():
         and "优质一等" in strings and "2kg" in strings,
         "出厂检验报告导出删除中间批准人/签发日期/检验依据行，使用完整执行标准、优质一等、固定抽样数量并保留落款行",
     )
+    heights = xlsx_row_heights(single_sheet_xml)
+    check(
+        all(abs(heights.get(r, 0) - 30.0) < 0.01 for r in range(3, 21)),
+        "单份出厂检验报告第 3 至 20 行行高均为 30",
+    )
+
+    # 全部/勾选出厂检验报告汇总导出
+    status, headers, content = admin.request("GET", "/api/export/inspection-reports", raw=True)
+    check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""),
+          "导出全部出厂检验报告返回 xlsm 汇总工作簿")
+    names, strings, _ = read_xlsx_parts(content)
+    check(
+        r1_no in names and r5["report_no"] in names and r2["report_no"] not in names,
+        "导出全部按报告编号分工作表且默认排除已作废报告",
+    )
+    zf_all = zipfile.ZipFile(io.BytesIO(content))
+    all_sheet_xml = [zf_all.read(n).decode("utf-8") for n in zf_all.namelist()
+                     if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
+    check(
+        all(all(abs(xlsx_row_heights(xml).get(r, 0) - 30.0) < 0.01 for r in range(3, 21))
+            for xml in all_sheet_xml),
+        "汇总工作簿每份报告第 3 至 20 行行高均为 30",
+    )
+    status, headers, content = admin.request(
+        "GET", "/api/export/inspection-reports?ids=%d" % r1_id, raw=True)
+    check(status == 200 and content[:2] == b"PK", "勾选单份报告汇总导出返回 xlsm")
+    names, strings, _ = read_xlsx_parts(content)
+    check(names == [r1_no] and r1_no in strings, "按 ids 导出只包含勾选报告")
+    status, headers, content = admin.request(
+        "GET", "/api/export/inspection-reports?q=NO_SUCH_REPORT_XYZ", raw=True)
+    check(status == 400 and "没有符合条件" in content.decode("utf-8"),
+          "没有符合条件的检验报告时返回明确提示")
+    status, headers, content = admin.request(
+        "GET", "/api/export/inspection-reports?status=已作废", raw=True)
+    check(status == 200, "按已作废状态筛选导出正常")
+    names, _, _ = read_xlsx_parts(content)
+    check(names == [r2["report_no"]], "按状态筛选已作废时只导出作废报告")
 
     # 追溯导出：四表
     status, headers, content = admin.request("GET", "/api/trace/export?q=%s" % fl1["batch_no"], raw=True)

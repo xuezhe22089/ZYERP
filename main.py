@@ -1,4 +1,5 @@
 import io
+import random
 import re
 import secrets
 import threading
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -202,10 +203,12 @@ def require_roles(user, roles):
         raise HTTPException(status_code=403, detail="当前角色没有此操作权限")
 
 
-def fetch_order_detail(conn, order_id):
+def fetch_order_detail(conn, order_id, allow_voided=False):
     row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="出库单不存在")
+    if int(row["voided"] or 0) and not allow_voided:
+        raise HTTPException(status_code=400, detail="该出库单已作废，仅保留作废记录，不能查看原单用于业务操作")
     items = conn.execute(
         """SELECT oi.*, ir.report_no AS report_no
            FROM order_items oi
@@ -226,8 +229,11 @@ def fetch_order_detail(conn, order_id):
     return d
 
 
-def fetch_production_rows(conn):
-    recs = conn.execute("SELECT * FROM production_records ORDER BY seq, id").fetchall()
+def fetch_production_rows(conn, active_only=False):
+    sql = "SELECT * FROM production_records"
+    if active_only:
+        sql += " WHERE COALESCE(business_status, '正常')='正常'"
+    recs = conn.execute(sql + " ORDER BY seq, id").fetchall()
     out = []
     for rec in recs:
         usages = conn.execute(
@@ -236,6 +242,7 @@ def fetch_production_rows(conn):
         ).fetchall()
         lot = conn.execute(
             """SELECT fl.id AS finished_lot_id, fl.inspection_status, fl.latest_report_id,
+                      fl.lot_status, fl.status_reason,
                       ir.report_no AS latest_report_no
                FROM finished_lots fl
                LEFT JOIN inspection_reports ir ON ir.id = fl.latest_report_id
@@ -245,8 +252,11 @@ def fetch_production_rows(conn):
         item = dict(rec)
         item["finished_lot_id"] = lot["finished_lot_id"] if lot is not None else None
         item["inspection_status"] = lot["inspection_status"] if lot is not None else "待检"
+        item["lot_status"] = (lot["lot_status"] if lot is not None else "正常") or "正常"
+        item["lot_status_reason"] = lot["status_reason"] if lot is not None else ""
         item["latest_report_id"] = lot["latest_report_id"] if lot is not None else None
         item["latest_report_no"] = lot["latest_report_no"] if lot is not None else None
+        item["business_status"] = item.get("business_status") or "正常"
         item["eagle_mark"] = "是" if rec["eagle_mark"] else "否"
         item["raw_variety1"] = ""
         item["raw_batch1"] = ""
@@ -257,15 +267,39 @@ def fetch_production_rows(conn):
         item["raw_used2"] = None
         item["raw_ratio2"] = None
         item["usages"] = [dict(u) for u in usages]
-        for idx, u in enumerate(usages):
-            n = idx + 1
-            if n <= 2:
-                item["raw_variety%d" % n] = u["raw_variety_name"]
-                item["raw_batch%d" % n] = u["raw_batch_date"] or u["raw_batch_no"] or ""
-                item["raw_used%d" % n] = u["raw_used_tons"]
-                item["raw_ratio%d" % n] = u["ratio_percent"]
+        groups = {}
+        for u in usages:
+            g = int(u["usage_group"]) if "usage_group" in u.keys() and u["usage_group"] else len(groups) + 1
+            grp = groups.setdefault(g, {"variety": "", "batches": [], "used": 0.0, "ratio": None})
+            if not grp["variety"]:
+                grp["variety"] = u["raw_variety_name"] or ""
+            batch_text = u["raw_batch_date"] or u["raw_batch_no"] or ""
+            if batch_text and batch_text not in grp["batches"]:
+                grp["batches"].append(batch_text)
+            grp["used"] += float(u["raw_used_tons"] or 0)
+            if grp["ratio"] is None and u["ratio_percent"] is not None:
+                grp["ratio"] = u["ratio_percent"]
+        for n in (1, 2):
+            grp = groups.get(n)
+            if grp:
+                item["raw_variety%d" % n] = grp["variety"]
+                item["raw_batch%d" % n] = "、".join(grp["batches"])
+                item["raw_used%d" % n] = round(grp["used"], 3)
+                item["raw_ratio%d" % n] = grp["ratio"]
         out.append(item)
     return out
+
+
+def xlsx_response(buf, filename):
+    headers = {
+        "Content-Disposition": 'attachment; filename="export.xlsx"; filename*=UTF-8\'\'%s' % quote(filename),
+        "Cache-Control": "no-store",
+    }
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
+    )
 
 
 def xlsm_response(buf, filename):
@@ -374,7 +408,7 @@ class UserUpdateIn(BaseModel):
 
 class UsageIn(BaseModel):
     raw_variety_id: int
-    raw_lot_id: int
+    raw_lot_id: Optional[int] = None
     input_qty: Optional[float] = None
     ratio_percent: Optional[float] = None
 
@@ -390,6 +424,7 @@ class ProductionIn(BaseModel):
     finished_tons: float = Field(gt=0)
     remark: str = ""
     usages: List[UsageIn] = Field(default_factory=list)
+    auto_inspection_report: bool = False
 
 
 class OrderItemIn(BaseModel):
@@ -421,6 +456,37 @@ class ConfirmIn(BaseModel):
 
 class RestoreIn(BaseModel):
     file: str
+
+
+class VoidIn(BaseModel):
+    reason: str = ""
+
+
+class RawScrapIn(BaseModel):
+    raw_lot_id: int
+    qty: float
+    reason: str = ""
+
+
+class RawScrapRevertIn(BaseModel):
+    reason: str = ""
+
+
+def _require_reason(reason, label="操作"):
+    text = (reason or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="请填写%s原因" % label)
+    return text
+
+
+def _first_ledger_id(conn, source_type, source_id, change_type):
+    row = conn.execute(
+        """SELECT id FROM stock_ledger
+           WHERE source_type=? AND source_id=? AND change_type=?
+           ORDER BY id DESC LIMIT 1""",
+        (source_type, source_id, change_type),
+    ).fetchone()
+    return row["id"] if row else None
 
 
 # ----------------------------- 登录与用户 -----------------------------
@@ -924,16 +990,20 @@ def list_raw_inbound(
     variety_id: Optional[int] = None,
     farmer: str = "",
     limit: int = 300,
+    include_voided: int = 1,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
     conn = database.connect()
     try:
-        sql = """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no
+        sql = """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no,
+                      COALESCE(w.voided, 0) AS voided
                FROM weigh_tickets w
                JOIN raw_varieties v ON v.id = w.variety_id
                LEFT JOIN raw_lots l ON l.id = w.raw_lot_id
                WHERE 1=1"""
         params: List[Any] = []
+        if not include_voided:
+            sql += " AND COALESCE(w.voided, 0)=0"
         if start_date.strip():
             parse_date_or_400(start_date, "起始日期")
             sql += " AND w.inbound_date >= ?"
@@ -963,7 +1033,7 @@ def raw_inbound_used_tares(date: str = "", user: Dict[str, Any] = Depends(get_cu
     conn = database.connect()
     try:
         rows = conn.execute(
-            "SELECT tare_weight FROM weigh_tickets WHERE inbound_date = ? ORDER BY id",
+            "SELECT tare_weight FROM weigh_tickets WHERE inbound_date = ? AND COALESCE(voided, 0)=0 ORDER BY id",
             (day,),
         ).fetchall()
         tares = []
@@ -1036,16 +1106,18 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
             raise HTTPException(status_code=400, detail="原粮品种不存在")
         if split_provided:
             group_rows = conn.execute(
-                "SELECT split_car_total, variety_id, inbound_date FROM weigh_tickets WHERE split_group=?",
+                "SELECT split_car_total, variety_id, inbound_date, COALESCE(voided, 0) AS voided FROM weigh_tickets WHERE split_group=?",
                 (split_group,),
             ).fetchall()
             if any(int(r["split_car_total"] or 0) != int(payload.split_car_total) for r in group_rows):
                 raise HTTPException(status_code=400, detail="同一拆车批次的总车数不一致")
+            if any(int(r["voided"] or 0) for r in group_rows):
+                raise HTTPException(status_code=400, detail="该拆车批次已作废，请重新发起拆车录入")
             if any(r["variety_id"] != payload.variety_id or r["inbound_date"] != inbound_date
                    for r in group_rows):
                 raise HTTPException(status_code=400, detail="同一拆车批次必须保持同一品种和入库日期")
             dup_split = conn.execute(
-                "SELECT ticket_no FROM weigh_tickets WHERE split_group=? AND split_car_no=?",
+                "SELECT ticket_no FROM weigh_tickets WHERE split_group=? AND split_car_no=? AND COALESCE(voided, 0)=0",
                 (split_group, payload.split_car_no),
             ).fetchone()
             if dup_split is not None:
@@ -1056,6 +1128,7 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
         dup = conn.execute(
             """SELECT ticket_no FROM weigh_tickets
                WHERE variety_id=? AND inbound_date=? AND round(tare_weight,3)=?
+                 AND COALESCE(voided, 0)=0
                ORDER BY id LIMIT 1""",
             (payload.variety_id, inbound_date, tare3),
         ).fetchone()
@@ -1180,6 +1253,127 @@ def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get
     }
 
 
+@app.post("/api/raw/inbound/{ticket_id}/void")
+def void_raw_inbound(
+    ticket_id: int,
+    payload: VoidIn = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason if payload else "", "作废")
+    with database.tx() as conn:
+        ticket = conn.execute("SELECT * FROM weigh_tickets WHERE id=?", (ticket_id,)).fetchone()
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="检斤单不存在")
+        if int(ticket["voided"] or 0):
+            raise HTTPException(status_code=400, detail="该检斤单已作废，不能重复操作")
+        split_group = (ticket["split_group"] or "").strip()
+        if split_group:
+            group_rows = conn.execute(
+                "SELECT * FROM weigh_tickets WHERE split_group=? ORDER BY split_car_no, id",
+                (split_group,),
+            ).fetchall()
+            if any(int(r["voided"] or 0) for r in group_rows):
+                raise HTTPException(status_code=400, detail="该拆车批次内已有作废记录，不能部分再作废")
+            scope = list(group_rows)
+        else:
+            scope = [ticket]
+        if not scope:
+            raise HTTPException(status_code=400, detail="没有可作废的检斤单")
+
+        lot_void_qty = {}
+        lot_void_amount = {}
+        for row in scope:
+            lot_id = row["raw_lot_id"]
+            if lot_id is None:
+                raise HTTPException(status_code=400, detail="检斤单未关联原粮批次，无法自动冲回")
+            lot_void_qty[lot_id] = lot_void_qty.get(lot_id, 0.0) + float(row["net_weight"] or 0)
+            lot_void_amount[lot_id] = lot_void_amount.get(lot_id, 0.0) + float(row["amount"] or 0)
+
+        for lot_id in lot_void_qty:
+            usage = conn.execute(
+                """SELECT pr.batch_no, pr.product_name, pr.business_status
+                   FROM production_raw_usage pu
+                   JOIN production_records pr ON pr.id = pu.production_id
+                   WHERE pu.raw_lot_id=? AND COALESCE(pr.business_status, '正常') <> '已作废'
+                   ORDER BY pr.id LIMIT 1""",
+                (lot_id,),
+            ).fetchone()
+            if usage is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="原粮批次已有有效生产领用（%s %s），请先作废对应生产记录" % (
+                        usage["batch_no"], usage["product_name"]),
+                )
+            scrap = conn.execute(
+                "SELECT id FROM raw_scrap_records WHERE raw_lot_id=? AND status='有效' LIMIT 1",
+                (lot_id,),
+            ).fetchone()
+            if scrap is not None:
+                raise HTTPException(status_code=400, detail="原粮批次存在未回退的报废记录，请先回退报废")
+
+            lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (lot_id,)).fetchone()
+            if lot is None:
+                raise HTTPException(status_code=400, detail="原粮批次不存在")
+            void_qty = round(lot_void_qty[lot_id], 3)
+            void_amount = round(lot_void_amount[lot_id], 2)
+            new_qty_in = round(float(lot["qty_in"] or 0) - void_qty, 3)
+            new_cost = round(float(lot["total_cost"] or 0) - void_amount, 2)
+            new_rem = round(float(lot["qty_remaining"] or 0) - void_qty, 3)
+            if new_qty_in < -0.0005 or new_rem < -0.0005:
+                raise HTTPException(status_code=400, detail="原粮批次库存与检斤单不一致，无法作废")
+            if abs(new_qty_in) < 0.0005:
+                new_qty_in = 0.0
+                new_cost = 0.0
+                new_rem = 0.0
+            elif abs(new_cost) < 0.005:
+                new_cost = 0.0
+            avg_price = round(new_cost / new_qty_in, 2) if new_qty_in > 0 else 0.0
+            conn.execute(
+                "UPDATE raw_lots SET qty_in=?, qty_remaining=?, total_cost=?, avg_price=? WHERE id=?",
+                (new_qty_in, max(new_rem, 0.0), new_cost, avg_price, lot_id),
+            )
+
+        now = database.now_str()
+        voided_ids = []
+        for row in scope:
+            conn.execute(
+                """UPDATE weigh_tickets SET voided=1, void_reason=?, voided_at=?, voided_by_name=?
+                   WHERE id=?""",
+                (reason, now, user.get("username", ""), row["id"]),
+            )
+            orig_id = _first_ledger_id(conn, "weigh_ticket", row["id"], "原粮入库")
+            variety = conn.execute(
+                "SELECT name FROM raw_varieties WHERE id=?", (row["variety_id"],)
+            ).fetchone()
+            lot = conn.execute("SELECT batch_no FROM raw_lots WHERE id=?", (row["raw_lot_id"],)).fetchone()
+            conn.execute(
+                """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                            qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
+                   VALUES (?, 'raw', ?, ?, ?, '原粮入库冲回', 'out', ?, 'weigh_ticket_void', ?, ?, ?, ?, ?)""",
+                (
+                    now,
+                    row["raw_lot_id"],
+                    variety["name"] if variety else "",
+                    lot["batch_no"] if lot else "",
+                    row["net_weight"],
+                    row["id"],
+                    row["ticket_no"],
+                    user.get("username", ""),
+                    "作废原因：%s" % reason,
+                    orig_id,
+                ),
+            )
+            voided_ids.append(row["id"])
+        database.log_action(
+            conn,
+            user,
+            "作废原粮检斤单",
+            "、".join(r["ticket_no"] for r in scope) + "；原因：" + reason,
+        )
+    return {"ok": True, "voided_ticket_ids": voided_ids, "voided_count": len(voided_ids)}
+
+
 @app.get("/api/raw/lots")
 def list_raw_lots(only_available: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
@@ -1192,6 +1386,141 @@ def list_raw_lots(only_available: int = 0, user: Dict[str, Any] = Depends(get_cu
         return [dict(r) for r in conn.execute(sql).fetchall()]
     finally:
         conn.close()
+
+
+@app.get("/api/raw/scraps")
+def list_raw_scraps(user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
+        rows = conn.execute(
+            """SELECT s.*, l.batch_no, l.batch_date, l.qty_in, l.qty_remaining, l.qty_scrapped,
+                      v.name AS variety_name
+               FROM raw_scrap_records s
+               JOIN raw_lots l ON l.id = s.raw_lot_id
+               JOIN raw_varieties v ON v.id = l.variety_id
+               ORDER BY s.id DESC"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/raw/scraps")
+def create_raw_scrap(payload: RawScrapIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason, "报废")
+    qty = round(float(payload.qty or 0), 3)
+    if qty <= 0:
+        raise HTTPException(status_code=400, detail="报废数量必须大于 0")
+    with database.tx() as conn:
+        lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (payload.raw_lot_id,)).fetchone()
+        if lot is None:
+            raise HTTPException(status_code=404, detail="原粮批次不存在")
+        remaining = float(lot["qty_remaining"] or 0)
+        if qty > remaining + 1e-6:
+            raise HTTPException(
+                status_code=400,
+                detail="报废数量 %.2f 吨超过当前可用库存 %.2f 吨" % (qty, remaining),
+            )
+        new_rem = round(remaining - qty, 3)
+        if abs(new_rem) < 0.0005:
+            new_rem = 0.0
+        new_scrapped = round(float(lot["qty_scrapped"] or 0) + qty, 3)
+        now = database.now_str()
+        cur = conn.execute(
+            """INSERT INTO raw_scrap_records(raw_lot_id, qty, reason, status, created_by,
+                                             created_by_name, created_at)
+               VALUES (?, ?, ?, '有效', ?, ?, ?)""",
+            (lot["id"], qty, reason, user["id"], user.get("username", ""), now),
+        )
+        scrap_id = cur.lastrowid
+        conn.execute(
+            "UPDATE raw_lots SET qty_remaining=?, qty_scrapped=? WHERE id=?",
+            (new_rem, new_scrapped, lot["id"]),
+        )
+        variety = conn.execute("SELECT name FROM raw_varieties WHERE id=?", (lot["variety_id"],)).fetchone()
+        conn.execute(
+            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                        qty, source_type, source_id, source_no, operator, remark)
+               VALUES (?, 'raw', ?, ?, ?, '原粮报废', 'out', ?, 'raw_scrap', ?, ?, ?, ?)""",
+            (
+                now,
+                lot["id"],
+                variety["name"] if variety else "",
+                lot["batch_no"],
+                qty,
+                scrap_id,
+                lot["batch_no"],
+                user.get("username", ""),
+                "报废原因：%s" % reason,
+            ),
+        )
+        database.log_action(
+            conn,
+            user,
+            "原粮报废",
+            "%s 报废 %.2f 吨；原因：%s" % (lot["batch_no"], qty, reason),
+        )
+    return {"ok": True, "scrap_id": scrap_id, "qty": qty, "qty_remaining": new_rem, "qty_scrapped": new_scrapped}
+
+
+@app.post("/api/raw/scraps/{scrap_id}/revert")
+def revert_raw_scrap(
+    scrap_id: int,
+    payload: RawScrapRevertIn = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason if payload else "", "回退操作")
+    with database.tx() as conn:
+        scrap = conn.execute("SELECT * FROM raw_scrap_records WHERE id=?", (scrap_id,)).fetchone()
+        if scrap is None:
+            raise HTTPException(status_code=404, detail="原粮报废记录不存在")
+        if scrap["status"] != "有效":
+            raise HTTPException(status_code=400, detail="该报废记录已回退，不能重复操作")
+        lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (scrap["raw_lot_id"],)).fetchone()
+        if lot is None:
+            raise HTTPException(status_code=404, detail="原粮批次不存在")
+        qty = float(scrap["qty"] or 0)
+        new_rem = round(float(lot["qty_remaining"] or 0) + qty, 3)
+        new_scrapped = round(max(float(lot["qty_scrapped"] or 0) - qty, 0.0), 3)
+        if new_rem > float(lot["qty_in"] or 0) - float(lot["qty_used"] or 0) + 0.001:
+            raise HTTPException(status_code=400, detail="回退后库存超过批次可用数量，无法回退")
+        now = database.now_str()
+        conn.execute(
+            "UPDATE raw_lots SET qty_remaining=?, qty_scrapped=? WHERE id=?",
+            (new_rem, new_scrapped, lot["id"]),
+        )
+        conn.execute(
+            """UPDATE raw_scrap_records SET status='已回退', reverted_by=?, reverted_by_name=?,
+                   reverted_at=?, revert_reason=? WHERE id=?""",
+            (user["id"], user.get("username", ""), now, reason, scrap_id),
+        )
+        variety = conn.execute("SELECT name FROM raw_varieties WHERE id=?", (lot["variety_id"],)).fetchone()
+        conn.execute(
+            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                        qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
+               VALUES (?, 'raw', ?, ?, ?, '原粮报废回退', 'in', ?, 'raw_scrap_revert', ?, ?, ?, ?, ?)""",
+            (
+                now,
+                lot["id"],
+                variety["name"] if variety else "",
+                lot["batch_no"],
+                qty,
+                scrap_id,
+                lot["batch_no"],
+                user.get("username", ""),
+                "回退原因：%s；原报废原因：%s" % (reason, scrap["reason"] or ""),
+                _first_ledger_id(conn, "raw_scrap", scrap_id, "原粮报废"),
+            ),
+        )
+        database.log_action(
+            conn,
+            user,
+            "原粮报废回退",
+            "%s 加回 %.2f 吨；原因：%s" % (lot["batch_no"], qty, reason),
+        )
+    return {"ok": True, "scrap_id": scrap_id, "qty_remaining": new_rem, "qty_scrapped": new_scrapped}
 
 
 # ----------------------------- 生产记录 -----------------------------
@@ -1259,14 +1588,12 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
             raise HTTPException(status_code=400, detail="生产批次号已存在")
 
         usage_rows = []
-        lot_requirements = {}
+        lot_avail_cents = {}
+        line_seq = 0
         for idx, u in enumerate(payload.usages, start=1):
             variety = conn.execute("SELECT * FROM raw_varieties WHERE id=?", (u.raw_variety_id,)).fetchone()
             if variety is None:
                 raise HTTPException(status_code=400, detail="第 %d 组原粮品种不存在" % idx)
-            lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (u.raw_lot_id,)).fetchone()
-            if lot is None or lot["variety_id"] != u.raw_variety_id:
-                raise HTTPException(status_code=400, detail="第 %d 组原粮批次不属于所选品种" % idx)
             rate = float(variety["yield_rate"])
             if rate <= 0:
                 raise HTTPException(status_code=400, detail="第 %d 组原粮品种出米率必须大于 0" % idx)
@@ -1285,28 +1612,81 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                 raw_used = round(input_qty / rate + 1e-9, 2)
             if raw_used <= 0:
                 raise HTTPException(status_code=400, detail="第 %d 组原粮扣减量必须大于 0" % idx)
-            usage_rows.append(
-                {
-                    "line_no": idx,
-                    "raw_variety_id": variety["id"],
-                    "raw_variety_name": variety["name"],
-                    "yield_rate": rate,
-                    "raw_lot_id": lot["id"],
-                    "raw_batch_date": lot["batch_date"],
-                    "raw_batch_no": lot["batch_no"],
-                    "ratio_percent": ratio,
-                    "input_qty": input_qty,
-                    "raw_used_tons": raw_used,
-                }
-            )
-            lot_requirements[lot["id"]] = lot_requirements.get(lot["id"], 0.0) + raw_used
+            need_cents = int(round(raw_used * 100))
+            if need_cents <= 0:
+                raise HTTPException(status_code=400, detail="第 %d 组原粮扣减量必须大于 0.00 吨" % idx)
 
-        for lot_id, need in lot_requirements.items():
-            lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (lot_id,)).fetchone()
-            if float(lot["qty_remaining"]) + 1e-6 < need:
-                raise HTTPException(
-                    status_code=400,
-                    detail="原粮批次 %s 剩余 %.2f 吨，不够扣减 %.2f 吨" % (lot["batch_date"], lot["qty_remaining"], need),
+            def _avail_cents(lot_row):
+                lot_id = lot_row["id"]
+                if lot_id not in lot_avail_cents:
+                    lot_avail_cents[lot_id] = max(0, int(float(lot_row["qty_remaining"] or 0) * 100 + 1e-6))
+                return lot_avail_cents[lot_id]
+
+            plan = []
+            if u.raw_lot_id:
+                lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (u.raw_lot_id,)).fetchone()
+                if lot is None or lot["variety_id"] != u.raw_variety_id:
+                    raise HTTPException(status_code=400, detail="第 %d 组原粮批次不属于所选品种" % idx)
+                avail = _avail_cents(lot)
+                if avail < need_cents:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="原粮批次 %s 剩余 %.2f 吨，不够扣减 %.2f 吨"
+                        % (lot["batch_date"] or lot["batch_no"], avail / 100.0, need_cents / 100.0),
+                    )
+                lot_avail_cents[lot["id"]] = avail - need_cents
+                plan.append((lot, need_cents))
+            else:
+                lots = conn.execute(
+                    """SELECT * FROM raw_lots
+                       WHERE variety_id=? AND qty_remaining>0
+                       ORDER BY batch_date ASC, batch_no ASC, id ASC""",
+                    (variety["id"],),
+                ).fetchall()
+                for lot in lots:
+                    _avail_cents(lot)
+                total_avail = sum(lot_avail_cents[l["id"]] for l in lots)
+                if total_avail < need_cents:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="原粮品种「%s」可用库存不足：需要 %.2f 吨，可用 %.2f 吨"
+                        % (variety["name"], need_cents / 100.0, total_avail / 100.0),
+                    )
+                remaining_cents = need_cents
+                for lot in lots:
+                    if remaining_cents <= 0:
+                        break
+                    avail = lot_avail_cents[lot["id"]]
+                    if avail <= 0:
+                        continue
+                    take = min(avail, remaining_cents)
+                    lot_avail_cents[lot["id"]] = avail - take
+                    remaining_cents -= take
+                    plan.append((lot, take))
+
+            total_input_milli = int(round(input_qty * 1000))
+            allocated_milli = 0
+            for pos, (lot, take_cents) in enumerate(plan):
+                if pos == len(plan) - 1:
+                    row_input_milli = total_input_milli - allocated_milli
+                else:
+                    row_input_milli = int(total_input_milli * take_cents / need_cents)
+                    allocated_milli += row_input_milli
+                line_seq += 1
+                usage_rows.append(
+                    {
+                        "line_no": line_seq,
+                        "usage_group": idx,
+                        "raw_variety_id": variety["id"],
+                        "raw_variety_name": variety["name"],
+                        "yield_rate": rate,
+                        "raw_lot_id": lot["id"],
+                        "raw_batch_date": lot["batch_date"],
+                        "raw_batch_no": lot["batch_no"],
+                        "ratio_percent": ratio,
+                        "input_qty": round(row_input_milli / 1000.0, 3),
+                        "raw_used_tons": round(take_cents / 100.0, 2),
+                    }
                 )
 
         seq_row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM production_records").fetchone()
@@ -1338,13 +1718,14 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
 
         for ur in usage_rows:
             conn.execute(
-                """INSERT INTO production_raw_usage(production_id, line_no, raw_variety_id, raw_variety_name,
+                """INSERT INTO production_raw_usage(production_id, line_no, usage_group, raw_variety_id, raw_variety_name,
                                                     yield_rate, raw_lot_id, raw_batch_date, raw_batch_no,
                                                     ratio_percent, input_qty, raw_used_tons)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     production_id,
                     ur["line_no"],
+                    ur["usage_group"],
                     ur["raw_variety_id"],
                     ur["raw_variety_name"],
                     ur["yield_rate"],
@@ -1420,9 +1801,246 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
                 "规格 %skg，鹰标：%s" % (product["spec_kg"], "是" if eagle_mark else "否"),
             ),
         )
+        report_info = None
+        inspection_status = "待检"
+        if payload.auto_inspection_report:
+            finished_lot_row = conn.execute(
+                "SELECT * FROM finished_lots WHERE id=?", (finished_lot_id,)
+            ).fetchone()
+            report_info = inspection_api.create_qualified_signed_report(conn, finished_lot_row, user)
+            inspection_status = "合格"
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+            ("production_auto_inspection_report", "1" if payload.auto_inspection_report else "0"),
+        )
         database.log_action(conn, user, "生产记录保存", "批次 %s %s %.2f吨" % (batch_no, product["name"], finished_tons))
 
-    return {"ok": True, "production_id": production_id, "batch_no": batch_no, "finished_lot_id": finished_lot_id, "inspection_status": "待检"}
+    result = {
+        "ok": True,
+        "production_id": production_id,
+        "batch_no": batch_no,
+        "finished_lot_id": finished_lot_id,
+        "inspection_status": inspection_status,
+        "auto_inspection_report": bool(payload.auto_inspection_report),
+    }
+    if report_info:
+        result.update(report_info)
+    return result
+
+
+@app.post("/api/production/{production_id}/void")
+def void_production(
+    production_id: int,
+    payload: VoidIn = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason if payload else "", "作废")
+    with database.tx() as conn:
+        rec = conn.execute("SELECT * FROM production_records WHERE id=?", (production_id,)).fetchone()
+        if rec is None:
+            raise HTTPException(status_code=404, detail="生产记录不存在")
+        status = (rec["business_status"] or "正常").strip()
+        if status != "正常":
+            raise HTTPException(status_code=400, detail="该生产记录%s，不能作废" % status)
+        lot = conn.execute(
+            "SELECT * FROM finished_lots WHERE production_id=? ORDER BY id LIMIT 1", (production_id,)
+        ).fetchone()
+        if lot is None:
+            raise HTTPException(status_code=400, detail="生产记录未关联成品批次，无法作废")
+        report = conn.execute(
+            """SELECT report_no FROM inspection_reports
+               WHERE finished_lot_id=? AND report_status<>'已作废' ORDER BY id DESC LIMIT 1""",
+            (lot["id"],),
+        ).fetchone()
+        if report is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="成品批次存在未作废检验报告（%s），请先作废检验报告" % report["report_no"],
+            )
+        order = conn.execute(
+            """SELECT o.order_no FROM order_items oi JOIN orders o ON o.id=oi.order_id
+               WHERE oi.finished_lot_id=? AND COALESCE(o.voided, 0)=0 ORDER BY oi.id LIMIT 1""",
+            (lot["id"],),
+        ).fetchone()
+        if order is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="成品批次已用于有效出库单（%s），请先作废出库单" % order["order_no"],
+            )
+
+        usages = conn.execute(
+            "SELECT * FROM production_raw_usage WHERE production_id=? ORDER BY line_no",
+            (production_id,),
+        ).fetchall()
+        now = database.now_str()
+        username = user.get("username", "")
+        orig_ledger_by_lot = {}
+        for ledger_row in conn.execute(
+            """SELECT id, item_id FROM stock_ledger
+               WHERE source_type='production' AND source_id=? AND change_type='生产领用'
+               ORDER BY id ASC""",
+            (production_id,),
+        ).fetchall():
+            orig_ledger_by_lot.setdefault(ledger_row["item_id"], []).append(ledger_row["id"])
+        for u in usages:
+            raw_lot = conn.execute("SELECT * FROM raw_lots WHERE id=?", (u["raw_lot_id"],)).fetchone()
+            if raw_lot is None:
+                raise HTTPException(status_code=400, detail="原粮批次不存在，无法冲回原粮")
+            qty = float(u["raw_used_tons"] or 0)
+            new_used = round(max(float(raw_lot["qty_used"] or 0) - qty, 0.0), 3)
+            new_rem = round(float(raw_lot["qty_remaining"] or 0) + qty, 3)
+            if new_rem > float(raw_lot["qty_in"] or 0) - float(raw_lot["qty_scrapped"] or 0) + 0.001:
+                raise HTTPException(status_code=400, detail="原粮批次库存异常，无法冲回领用")
+            conn.execute(
+                "UPDATE raw_lots SET qty_used=?, qty_remaining=? WHERE id=?",
+                (new_used, new_rem, raw_lot["id"]),
+            )
+            orig_id = None
+            pending = orig_ledger_by_lot.get(raw_lot["id"]) or []
+            if pending:
+                orig_id = pending.pop(0)
+            conn.execute(
+                """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                            qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
+                   VALUES (?, 'raw', ?, ?, ?, '生产领用冲回', 'in', ?, 'production_void', ?, ?, ?, ?, ?)""",
+                (
+                    now,
+                    raw_lot["id"],
+                    u["raw_variety_name"],
+                    raw_lot["batch_no"],
+                    qty,
+                    production_id,
+                    rec["batch_no"],
+                    username,
+                    "生产作废，原粮退回；原因：%s" % reason,
+                    orig_id,
+                ),
+            )
+
+        finished_qty = float(lot["qty_remaining"] or lot["qty_in"] or 0)
+        conn.execute(
+            """UPDATE finished_lots SET qty_remaining=0, lot_status='已作废', status_reason=?, status_at=?
+               WHERE id=?""",
+            (reason, now, lot["id"]),
+        )
+        orig_in = conn.execute(
+            """SELECT id FROM stock_ledger
+               WHERE source_type='production' AND source_id=? AND change_type='生产入库'
+                 AND item_id=? ORDER BY id DESC LIMIT 1""",
+            (production_id, lot["id"]),
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                        qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
+               VALUES (?, 'finished', ?, ?, ?, '生产入库冲回', 'out', ?, 'production_void', ?, ?, ?, ?, ?)""",
+            (
+                now,
+                lot["id"],
+                lot["product_name"],
+                lot["batch_no"],
+                finished_qty,
+                production_id,
+                rec["batch_no"],
+                username,
+                "生产作废，成品库存冲回；原因：%s" % reason,
+                orig_in["id"] if orig_in else None,
+            ),
+        )
+        conn.execute(
+            """UPDATE production_records SET business_status='已作废', status_reason=?, status_at=?,
+                   status_by_name=? WHERE id=?""",
+            (reason, now, username, production_id),
+        )
+        database.log_action(
+            conn,
+            user,
+            "作废生产记录",
+            "批次 %s %s；原因：%s" % (rec["batch_no"], rec["product_name"], reason),
+        )
+    return {"ok": True, "production_id": production_id, "batch_no": rec["batch_no"], "business_status": "已作废"}
+
+
+@app.post("/api/production/{production_id}/scrap")
+def scrap_production(
+    production_id: int,
+    payload: VoidIn = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason if payload else "", "报废")
+    with database.tx() as conn:
+        rec = conn.execute("SELECT * FROM production_records WHERE id=?", (production_id,)).fetchone()
+        if rec is None:
+            raise HTTPException(status_code=404, detail="生产记录不存在")
+        status = (rec["business_status"] or "正常").strip()
+        if status != "正常":
+            raise HTTPException(status_code=400, detail="该生产记录%s，不能报废" % status)
+        lot = conn.execute(
+            "SELECT * FROM finished_lots WHERE production_id=? ORDER BY id LIMIT 1", (production_id,)
+        ).fetchone()
+        if lot is None:
+            raise HTTPException(status_code=400, detail="生产记录未关联成品批次，无法报废")
+        report = conn.execute(
+            """SELECT report_no FROM inspection_reports
+               WHERE finished_lot_id=? AND report_status<>'已作废' ORDER BY id DESC LIMIT 1""",
+            (lot["id"],),
+        ).fetchone()
+        if report is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="成品批次存在未作废检验报告（%s），请先作废检验报告" % report["report_no"],
+            )
+        order = conn.execute(
+            """SELECT o.order_no FROM order_items oi JOIN orders o ON o.id=oi.order_id
+               WHERE oi.finished_lot_id=? AND COALESCE(o.voided, 0)=0 ORDER BY oi.id LIMIT 1""",
+            (lot["id"],),
+        ).fetchone()
+        if order is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="成品批次已用于有效出库单（%s），请先作废出库单" % order["order_no"],
+            )
+        qty = round(float(lot["qty_remaining"] or 0), 3)
+        if qty <= 0.0005:
+            raise HTTPException(status_code=400, detail="成品批次已无可扣除库存")
+        now = database.now_str()
+        username = user.get("username", "")
+        conn.execute(
+            """UPDATE finished_lots SET qty_remaining=0, lot_status='已报废', status_reason=?, status_at=?
+               WHERE id=?""",
+            (reason, now, lot["id"]),
+        )
+        conn.execute(
+            """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                        qty, source_type, source_id, source_no, operator, remark)
+               VALUES (?, 'finished', ?, ?, ?, '生产报废', 'out', ?, 'production_scrap', ?, ?, ?, ?)""",
+            (
+                now,
+                lot["id"],
+                lot["product_name"],
+                lot["batch_no"],
+                qty,
+                production_id,
+                rec["batch_no"],
+                username,
+                "按过期垃圾处理，原粮不退回；原因：%s" % reason,
+            ),
+        )
+        conn.execute(
+            """UPDATE production_records SET business_status='已报废', status_reason=?, status_at=?,
+                   status_by_name=? WHERE id=?""",
+            (reason, now, username, production_id),
+        )
+        database.log_action(
+            conn,
+            user,
+            "生产报废",
+            "批次 %s %s 扣除成品库存 %.2f 吨；原因：%s" % (
+                rec["batch_no"], rec["product_name"], qty, reason),
+        )
+    return {"ok": True, "production_id": production_id, "batch_no": rec["batch_no"],
+            "business_status": "已报废", "scrapped_qty": qty}
 
 
 # ----------------------------- 成品库存和出库单 -----------------------------
@@ -1443,7 +2061,7 @@ def list_finished_lots(
                WHERE 1=1"""
         params = []
         if only_available:
-            sql += " AND fl.qty_remaining > 0.0005"
+            sql += " AND fl.qty_remaining > 0.0005 AND COALESCE(fl.lot_status, '正常')='正常'"
         if product_id:
             sql += " AND fl.product_id = ?"
             params.append(product_id)
@@ -1459,6 +2077,7 @@ def list_finished_lots(
             d["latest_report_id"] = state["latest_report_id"]
             d["latest_report_no"] = state["report_no"]
             d["production_seq"] = d.get("production_seq")
+            d["lot_status"] = state.get("lot_status", d.get("lot_status") or "正常")
             d["shippable"] = state["shippable"]
             d["status_reason"] = state["reason"]
             out.append(d)
@@ -1472,7 +2091,7 @@ def list_orders(user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
         ids = [r["id"] for r in conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 300").fetchall()]
-        return [fetch_order_detail(conn, oid) for oid in ids]
+        return [fetch_order_detail(conn, oid, allow_voided=True) for oid in ids]
     finally:
         conn.close()
 
@@ -1545,7 +2164,7 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
         candidates = conn.execute(
             """SELECT * FROM orders
                WHERE created_by=? AND created_at>=? AND order_date=?
-                 AND sales_region=? AND customer_name=?
+                 AND sales_region=? AND customer_name=? AND COALESCE(voided, 0)=0
                ORDER BY id DESC LIMIT 5""",
             (user["id"], cutoff, order_date, sales_region, customer_name),
         ).fetchall()
@@ -1703,6 +2322,80 @@ def create_order(payload: OrderIn, user: Dict[str, Any] = Depends(get_current_us
     return detail
 
 
+@app.post("/api/orders/{order_id}/void")
+def void_order(
+    order_id: int,
+    payload: VoidIn = Body(default=None),
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    reason = _require_reason(payload.reason if payload else "", "作废")
+    with database.tx() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if order is None:
+            raise HTTPException(status_code=404, detail="出库单不存在")
+        if int(order["voided"] or 0):
+            raise HTTPException(status_code=400, detail="该出库单已作废，不能重复冲回")
+        items = conn.execute(
+            "SELECT * FROM order_items WHERE order_id=? ORDER BY id", (order_id,)
+        ).fetchall()
+        now = database.now_str()
+        username = user.get("username", "")
+        for item in items:
+            lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (item["finished_lot_id"],)).fetchone()
+            if lot is None:
+                raise HTTPException(status_code=400, detail="出库单关联的成品批次不存在，无法冲回")
+            qty = float(item["weight_tons"] or 0)
+            new_rem = round(float(lot["qty_remaining"] or 0) + qty, 3)
+            if new_rem > float(lot["qty_in"] or 0) + 0.001:
+                raise HTTPException(
+                    status_code=400,
+                    detail="成品批次 %s 冲回后库存超过入库数量，无法作废" % lot["batch_no"],
+                )
+            conn.execute(
+                "UPDATE finished_lots SET qty_remaining=? WHERE id=?",
+                (new_rem, lot["id"]),
+            )
+            orig = conn.execute(
+                """SELECT id FROM stock_ledger
+                   WHERE source_type='order' AND source_id=? AND change_type='销售出库'
+                     AND item_id=? ORDER BY id DESC LIMIT 1""",
+                (order_id, lot["id"]),
+            ).fetchone()
+            conn.execute(
+                """INSERT INTO stock_ledger(ts, item_type, item_id, item_name, batch_no, change_type, direction,
+                                            qty, source_type, source_id, source_no, operator, remark, reversal_of_id)
+                   VALUES (?, 'finished', ?, ?, ?, '销售出库冲回', 'in', ?, 'order_void', ?, ?, ?, ?, ?)""",
+                (
+                    now,
+                    lot["id"],
+                    item["product_name"],
+                    item["batch_no"],
+                    qty,
+                    order_id,
+                    order["order_no"],
+                    username,
+                    "出库单作废，成品退回；原因：%s；原销售批次 %s" % (reason, item["batch_no"]),
+                    orig["id"] if orig else None,
+                ),
+            )
+        conn.execute(
+            """UPDATE sales_records SET voided=1, void_reason=?, voided_at=? WHERE order_id=?""",
+            (reason, now, order_id),
+        )
+        conn.execute(
+            """UPDATE orders SET voided=1, void_reason=?, voided_at=?, voided_by_name=? WHERE id=?""",
+            (reason, now, username, order_id),
+        )
+        database.log_action(
+            conn,
+            user,
+            "作废出库单",
+            "%s %s；原因：%s" % (order["order_no"], order["customer_name"], reason),
+        )
+    return {"ok": True, "order_id": order_id, "order_no": order["order_no"], "voided": 1}
+
+
 # ----------------------------- 库存、销售、看板 -----------------------------
 
 
@@ -1714,6 +2407,7 @@ def list_sales(user: Dict[str, Any] = Depends(get_current_user)):
             """SELECT s.*, ir.report_no AS report_no
                FROM sales_records s
                LEFT JOIN inspection_reports ir ON ir.id = s.inspection_report_id
+               WHERE COALESCE(s.voided, 0)=0
                ORDER BY s.order_id DESC, s.id ASC"""
         ).fetchall()
         return [dict(r) for r in rows]
@@ -1760,40 +2454,42 @@ def dashboard(start_date: str = "", end_date: str = "", user: Dict[str, Any] = D
         raw_stock = conn.execute("SELECT COALESCE(SUM(qty_remaining), 0) AS s FROM raw_lots").fetchone()["s"]
         finished_stock = conn.execute("SELECT COALESCE(SUM(qty_remaining), 0) AS s FROM finished_lots").fetchone()["s"]
         today_inbound = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date=?", (today,)
+            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided, 0)=0", (today,)
         ).fetchone()["s"]
         today_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date=?", (today,)
+            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided, 0)=0", (today,)
         ).fetchone()["c"]
         today_prod = conn.execute(
-            "SELECT COALESCE(SUM(finished_tons), 0) AS s FROM production_records WHERE production_date=?", (today,)
+            "SELECT COALESCE(SUM(finished_tons), 0) AS s FROM production_records WHERE production_date=? AND COALESCE(business_status, '正常')='正常'", (today,)
         ).fetchone()["s"]
         today_sales = conn.execute(
-            "SELECT COALESCE(SUM(total_amount), 0) AS s FROM orders WHERE order_date=?", (today,)
+            "SELECT COALESCE(SUM(total_amount), 0) AS s FROM orders WHERE order_date=? AND COALESCE(voided, 0)=0", (today,)
         ).fetchone()["s"]
         today_orders = conn.execute(
-            "SELECT COUNT(*) AS c FROM orders WHERE order_date=?", (today,)
+            "SELECT COUNT(*) AS c FROM orders WHERE order_date=? AND COALESCE(voided, 0)=0", (today,)
         ).fetchone()["c"]
         total_inbound_tons = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets"
+            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE COALESCE(voided, 0)=0"
         ).fetchone()["s"]
         total_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets"
+            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE COALESCE(voided, 0)=0"
         ).fetchone()["c"]
         range_inbound_tons = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ?",
+            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ? AND COALESCE(voided, 0)=0",
             (start, end),
         ).fetchone()["s"]
         range_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ?",
+            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ? AND COALESCE(voided, 0)=0",
             (start, end),
         ).fetchone()["c"]
         range_avg_tons = round(float(range_inbound_tons) / range_days, 2)
 
         counts = {
-            "orders": conn.execute("SELECT COUNT(*) AS c FROM orders").fetchone()["c"],
-            "productions": conn.execute("SELECT COUNT(*) AS c FROM production_records").fetchone()["c"],
-            "raw_tickets": conn.execute("SELECT COUNT(*) AS c FROM weigh_tickets").fetchone()["c"],
+            "orders": conn.execute("SELECT COUNT(*) AS c FROM orders WHERE COALESCE(voided, 0)=0").fetchone()["c"],
+            "productions": conn.execute(
+                "SELECT COUNT(*) AS c FROM production_records WHERE COALESCE(business_status, '正常')='正常'"
+            ).fetchone()["c"],
+            "raw_tickets": conn.execute("SELECT COUNT(*) AS c FROM weigh_tickets WHERE COALESCE(voided, 0)=0").fetchone()["c"],
         }
 
         variety_rows = conn.execute(
@@ -1802,12 +2498,12 @@ def dashboard(start_date: str = "", end_date: str = "", user: Dict[str, Any] = D
                       COALESCE(SUM(l.qty_in), 0) AS qty_in,
                       COALESCE(SUM(l.qty_used), 0) AS qty_used,
                       (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id AND w.inbound_date=?) AS today_tons,
+                       WHERE w.variety_id=v.id AND w.inbound_date=? AND COALESCE(w.voided, 0)=0) AS today_tons,
                       (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id AND w.inbound_date BETWEEN ? AND ?) AS range_tons,
+                       WHERE w.variety_id=v.id AND w.inbound_date BETWEEN ? AND ? AND COALESCE(w.voided, 0)=0) AS range_tons,
                       (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id) AS total_tons,
-                      (SELECT COUNT(*) FROM weigh_tickets w WHERE w.variety_id=v.id) AS total_count
+                       WHERE w.variety_id=v.id AND COALESCE(w.voided, 0)=0) AS total_tons,
+                      (SELECT COUNT(*) FROM weigh_tickets w WHERE w.variety_id=v.id AND COALESCE(w.voided, 0)=0) AS total_count
                FROM raw_varieties v LEFT JOIN raw_lots l ON l.variety_id = v.id
                GROUP BY v.id ORDER BY v.id""",
             (today, start, end),
@@ -1821,19 +2517,20 @@ def dashboard(start_date: str = "", end_date: str = "", user: Dict[str, Any] = D
             raw_by_variety.append(d)
 
         recent_orders = conn.execute(
-            "SELECT id, order_no, customer_name, sales_region, total_weight, total_amount, order_date, created_at FROM orders ORDER BY id DESC LIMIT 5"
+            "SELECT id, order_no, customer_name, sales_region, total_weight, total_amount, order_date, created_at FROM orders WHERE COALESCE(voided, 0)=0 ORDER BY id DESC LIMIT 5"
         ).fetchall()
         recent_production = conn.execute(
-            "SELECT id, seq, batch_no, product_name, finished_tons, production_date FROM production_records ORDER BY id DESC LIMIT 5"
+            "SELECT id, seq, batch_no, product_name, finished_tons, production_date FROM production_records WHERE COALESCE(business_status, '正常')='正常' ORDER BY id DESC LIMIT 5"
         ).fetchall()
         recent_tickets = conn.execute(
             """SELECT w.id, w.ticket_no, w.inbound_date, w.farmer_name, w.net_weight, v.name AS variety_name
                FROM weigh_tickets w JOIN raw_varieties v ON v.id = w.variety_id
+               WHERE COALESCE(w.voided, 0)=0
                ORDER BY w.id DESC LIMIT 5"""
         ).fetchall()
 
         pending_inspection = conn.execute(
-            "SELECT COUNT(*) AS c FROM finished_lots WHERE qty_remaining > 0.0005 AND inspection_status <> '合格'"
+            "SELECT COUNT(*) AS c FROM finished_lots WHERE qty_remaining > 0.0005 AND COALESCE(lot_status, '正常')='正常' AND inspection_status <> '合格'"
         ).fetchone()["c"]
 
         settings = get_settings_dict(conn)
@@ -1916,7 +2613,7 @@ def export_production(user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员", "生产员", "出库员"])
     conn = database.connect()
     try:
-        rows = fetch_production_rows(conn)
+        rows = fetch_production_rows(conn, active_only=True)
     finally:
         conn.close()
     buf = excel_export.to_xlsm(excel_export.build_production_xlsx(rows))
@@ -1929,7 +2626,7 @@ def export_sales(user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员", "生产员", "出库员"])
     conn = database.connect()
     try:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM sales_records ORDER BY seq, id").fetchall()]
+        rows = [dict(r) for r in conn.execute("SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq, id").fetchall()]
     finally:
         conn.close()
     buf = excel_export.to_xlsm(excel_export.build_sales_xlsx(rows))
@@ -1942,12 +2639,16 @@ def export_workbook(user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员", "出库员"])
     conn = database.connect()
     try:
-        ids = [r["id"] for r in conn.execute("SELECT id FROM orders ORDER BY id ASC").fetchall()]
+        ids = [r["id"] for r in conn.execute("SELECT id FROM orders WHERE COALESCE(voided, 0)=0 ORDER BY id ASC").fetchall()]
         if not ids:
             raise HTTPException(status_code=400, detail="还没有出库单")
         orders = [get_order_for_output(conn, oid) for oid in ids]
-        prod_rows = fetch_production_rows(conn)
-        sales_rows = [dict(r) for r in conn.execute("SELECT * FROM sales_records ORDER BY seq, id").fetchall()]
+        prod_rows = fetch_production_rows(conn, active_only=True)
+        sales_rows = [
+            dict(r) for r in conn.execute(
+                "SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq, id"
+            ).fetchall()
+        ]
     finally:
         conn.close()
     buf = excel_export.to_xlsm(excel_export.build_combined_xlsx(orders, prod_rows, sales_rows))
@@ -1968,14 +2669,18 @@ def export_combined(payload: CombinedExportIn, user: Dict[str, Any] = Depends(ge
     conn = database.connect()
     try:
         placeholders = ",".join("?" for _ in ids)
-        found = conn.execute("SELECT id FROM orders WHERE id IN (%s) ORDER BY id ASC" % placeholders, ids).fetchall()
+        found = conn.execute(
+            "SELECT id FROM orders WHERE id IN (%s) AND COALESCE(voided, 0)=0 ORDER BY id ASC" % placeholders, ids
+        ).fetchall()
         real_ids = [r["id"] for r in found]
         if not real_ids:
-            raise HTTPException(status_code=404, detail="所选出库单不存在")
+            raise HTTPException(status_code=404, detail="所选出库单不存在或已作废")
+        if len(real_ids) != len(ids):
+            raise HTTPException(status_code=400, detail="所选出库单中有已作废单据，不能导出")
         orders = [get_order_for_output(conn, oid) for oid in real_ids]
-        prod_rows = fetch_production_rows(conn)
+        prod_rows = fetch_production_rows(conn, active_only=True)
         sales_raw = conn.execute(
-            "SELECT * FROM sales_records WHERE order_id IN (%s) ORDER BY order_id ASC, id ASC"
+            "SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 AND order_id IN (%s) ORDER BY order_id ASC, id ASC"
             % ",".join("?" for _ in real_ids),
             real_ids,
         ).fetchall()
@@ -1992,11 +2697,178 @@ def export_combined(payload: CombinedExportIn, user: Dict[str, Any] = Depends(ge
     return xlsm_response(buf, fname)
 
 
+RAW_INSPECTION_RANGES = {
+    "impurity": (0.1, 0.9),
+    "moisture": (13.0, 14.5),
+    "brown_rice_rate": (77.0, 81.0),
+    "head_rice_rate": (55.0, 60.0),
+    "yellow_kernel": (0.0, 0.8),
+    "mixed_rate": (0.0, 4.0),
+    "outer_brown": (0.0, 3.0),
+}
+
+
+def raw_inspection_report_no(ticket):
+    day = re.sub(r"[^0-9]", "", str(ticket.get("inbound_date") or ""))[:8]
+    if len(day) != 8:
+        day = datetime.now().strftime("%Y%m%d")
+    return "ZY-%s-%03d" % (day, int(ticket.get("id") or 0))
+
+
+def _raw_inspection_random_values():
+    out = {"appearance": "正常", "result": "合格", "conclusion": excel_export.RAW_INSPECTION_CONCLUSION}
+    for key, (low, high) in RAW_INSPECTION_RANGES.items():
+        value = random.randint(int(round(low * 10)), int(round(high * 10))) / 10.0
+        out[key] = round(value, 1)
+    return out
+
+
+def ensure_raw_inspection_result(conn, ticket, user=None):
+    ticket_id = int(ticket["id"])
+    row = conn.execute(
+        "SELECT * FROM raw_inspection_results WHERE weigh_ticket_id=?", (ticket_id,)
+    ).fetchone()
+    if row is not None:
+        return dict(row)
+    values = _raw_inspection_random_values()
+    now = database.now_str()
+    operator = (user or {}).get("display_name") or (user or {}).get("username") or ""
+    conn.execute(
+        """INSERT OR IGNORE INTO raw_inspection_results(
+               weigh_ticket_id, appearance, impurity, moisture, brown_rice_rate,
+               head_rice_rate, yellow_kernel, mixed_rate, outer_brown, result,
+               conclusion, created_by, created_by_name, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            ticket_id, values["appearance"], values["impurity"], values["moisture"],
+            values["brown_rice_rate"], values["head_rice_rate"], values["yellow_kernel"],
+            values["mixed_rate"], values["outer_brown"], values["result"],
+            values["conclusion"], (user or {}).get("id"), operator, now, now,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM raw_inspection_results WHERE weigh_ticket_id=?", (ticket_id,)
+    ).fetchone()
+    return dict(row)
+
+
+def parse_raw_inspection_ids(text):
+    ids = []
+    for part in re.split(r"[,\s]+", (text or "").strip()):
+        if not part:
+            continue
+        try:
+            value = int(part)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ids 参数格式错误")
+        if value <= 0:
+            raise HTTPException(status_code=400, detail="ids 参数格式错误")
+        if value not in ids:
+            ids.append(value)
+    return ids
+
+
+def fetch_raw_inspection_rows(conn, ids=None, start_date="", end_date="", variety_id=None):
+    sql = """SELECT w.*, v.name AS variety_name, r.weigh_ticket_id AS result_ticket_id
+             FROM weigh_tickets w
+             JOIN raw_varieties v ON v.id = w.variety_id
+             LEFT JOIN raw_inspection_results r ON r.weigh_ticket_id = w.id
+             WHERE COALESCE(w.voided, 0)=0"""
+    params: List[Any] = []
+    if ids:
+        sql += " AND w.id IN (%s)" % ",".join("?" for _ in ids)
+        params.extend(ids)
+    if start_date.strip():
+        parse_date_or_400(start_date, "起始日期")
+        sql += " AND w.inbound_date >= ?"
+        params.append(start_date.strip())
+    if end_date.strip():
+        parse_date_or_400(end_date, "结束日期")
+        sql += " AND w.inbound_date <= ?"
+        params.append(end_date.strip())
+    if variety_id:
+        sql += " AND w.variety_id = ?"
+        params.append(variety_id)
+    sql += " ORDER BY w.inbound_date ASC, w.id ASC"
+    rows = []
+    for r in conn.execute(sql, params).fetchall():
+        d = dict(r)
+        d["report_no"] = raw_inspection_report_no(d)
+        d["has_result"] = bool(d.get("result_ticket_id"))
+        rows.append(d)
+    return rows
+
+
+@app.get("/api/raw-grain-inspections")
+def list_raw_grain_inspections(
+    start_date: str = "",
+    end_date: str = "",
+    variety_id: Optional[int] = None,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    conn = database.connect()
+    try:
+        return fetch_raw_inspection_rows(
+            conn, start_date=start_date, end_date=end_date, variety_id=variety_id
+        )
+    finally:
+        conn.close()
+
+
+@app.get("/api/export/raw-grain-inspection")
+def export_raw_grain_inspection(
+    ids: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    variety_id: Optional[int] = None,
+    user: Dict[str, Any] = Depends(get_current_user),
+):
+    require_roles(user, ["管理员"])
+    id_list = parse_raw_inspection_ids(ids)
+    conn = database.connect()
+    try:
+        rows = fetch_raw_inspection_rows(
+            conn, ids=id_list or None, start_date=start_date, end_date=end_date,
+            variety_id=variety_id,
+        )
+        if id_list:
+            found_ids = set(int(r["id"]) for r in rows)
+            if any(i not in found_ids for i in id_list):
+                raise HTTPException(status_code=404, detail="所选入库明细不存在或已作废")
+        if not rows:
+            raise HTTPException(status_code=400, detail="还没有可导出的原粮入库明细")
+        settings = get_settings_dict(conn)
+        reports = []
+        for row in rows:
+            result = ensure_raw_inspection_result(conn, row, user)
+            sampler = (row.get("handler") or "").strip()
+            if not sampler:
+                sampler = (settings.get("default_handler") or settings.get("inspection_inspector") or "").strip()
+            report = dict(row)
+            report["sampler"] = sampler
+            report["conclusion"] = result.get("conclusion") or excel_export.RAW_INSPECTION_CONCLUSION
+            for key in RAW_INSPECTION_RANGES:
+                report[key] = result.get(key)
+            report["appearance"] = result.get("appearance") or "正常"
+            reports.append(report)
+        conn.commit()
+    finally:
+        conn.close()
+    buf = excel_export.build_raw_grain_inspections_xlsx(reports)
+    if len(reports) == 1:
+        fname = "稻谷检验报告_%s.xlsx" % reports[0].get("ticket_no", reports[0].get("id"))
+    else:
+        fname = "稻谷检验报告_%s.xlsx" % datetime.now().strftime("%Y%m%d")
+    return xlsx_response(buf, fname)
+
+
 def fetch_raw_ledger_rows(conn):
     """原粮（原料）收购记录数据：来自原粮检斤入库，按入库日期和录入顺序编号。"""
     rows = conn.execute(
         """SELECT w.*, v.name AS variety_name
            FROM weigh_tickets w JOIN raw_varieties v ON v.id = w.variety_id
+           WHERE COALESCE(w.voided, 0)=0
            ORDER BY w.inbound_date ASC, w.id ASC"""
     ).fetchall()
     out = []
@@ -2053,7 +2925,7 @@ def export_inbound(
     try:
         sql = """SELECT w.*, v.name AS variety_name
                FROM weigh_tickets w JOIN raw_varieties v ON v.id = w.variety_id
-               WHERE 1=1"""
+               WHERE COALESCE(w.voided, 0)=0"""
         params: List[Any] = []
         if start_date.strip():
             parse_date_or_400(start_date, "起始日期")
@@ -2104,8 +2976,12 @@ def export_regulatory(user: Dict[str, Any] = Depends(get_current_user)):
         settings = get_settings_dict(conn)
         raw_rows = fetch_raw_ledger_rows(conn)
         inspection_records = fetch_inspection_records(conn, settings)
-        prod_rows = fetch_production_rows(conn)
-        sales_rows = [dict(r) for r in conn.execute("SELECT * FROM sales_records ORDER BY seq, id").fetchall()]
+        prod_rows = fetch_production_rows(conn, active_only=True)
+        sales_rows = [
+            dict(r) for r in conn.execute(
+                "SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq, id"
+            ).fetchall()
+        ]
         reports = inspection_api.fetch_reports_flat(conn)
         trace_rows = inspection_api.fetch_trace_flat_rows(conn)
     finally:
@@ -2131,15 +3007,16 @@ def export_full_data(user: Dict[str, Any] = Depends(get_current_user)):
             dict(r) for r in conn.execute(
                 """SELECT w.*, v.name AS variety_name
                    FROM weigh_tickets w JOIN raw_varieties v ON v.id = w.variety_id
+                   WHERE COALESCE(w.voided, 0)=0
                    ORDER BY w.inbound_date ASC, w.id ASC"""
             ).fetchall()
         ]
         raw_ledger_rows = fetch_raw_ledger_rows(conn)
         inspection_records = fetch_inspection_records(conn, settings)
-        production_rows = fetch_production_rows(conn)
+        production_rows = fetch_production_rows(conn, active_only=True)
         sales_rows = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM sales_records ORDER BY seq ASC, id ASC"
+                "SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq ASC, id ASC"
             ).fetchall()
         ]
         reports = [dict(r) for r in inspection_api.fetch_reports_flat(conn)]
@@ -2167,7 +3044,7 @@ def export_full_data(user: Dict[str, Any] = Depends(get_current_user)):
         ]
         order_ids = [
             r["id"] for r in conn.execute(
-                "SELECT id FROM orders ORDER BY order_date ASC, id ASC"
+                "SELECT id FROM orders WHERE COALESCE(voided, 0)=0 ORDER BY order_date ASC, id ASC"
             ).fetchall()
         ]
         orders = [fetch_order_detail(conn, oid) for oid in order_ids]
@@ -2417,6 +3294,7 @@ def clear_business_data(payload: ConfirmIn, user: Dict[str, Any] = Depends(get_c
     with database.tx() as conn:
         counts = {}
         for table in (
+            "raw_scrap_records",
             "sales_records",
             "order_items",
             "orders",
@@ -2431,7 +3309,7 @@ def clear_business_data(payload: ConfirmIn, user: Dict[str, Any] = Depends(get_c
         ):
             counts[table] = conn.execute("DELETE FROM %s" % table).rowcount
         conn.execute(
-            "DELETE FROM sqlite_sequence WHERE name IN ('sales_records','order_items','orders','stock_ledger',"
+            "DELETE FROM sqlite_sequence WHERE name IN ('raw_scrap_records','sales_records','order_items','orders','stock_ledger',"
             "'production_raw_usage','inspection_report_items','inspection_reports','finished_lots',"
             "'production_records','weigh_tickets','raw_lots')"
         )

@@ -11,7 +11,7 @@ from datetime import datetime
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QLineEdit, QGroupBox, QFrame, QScrollArea,
+    QLineEdit, QGroupBox, QFrame, QScrollArea, QDialog,
 )
 
 from ..api_client import ApiError
@@ -19,6 +19,93 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
 from .. import theme as T
+
+
+class RawInspectionExportDialog(QDialog):
+    """稻谷检验报告导出选择框：每条入库明细生成一份报告。"""
+
+    def __init__(self, page):
+        super(RawInspectionExportDialog, self).__init__(page)
+        self.page = page
+        self.setWindowTitle("导出稻谷检验报告")
+        self.resize(900, 560)
+        layout = QVBoxLayout(self)
+        tip = QLabel("每条入库明细生成一份报告，版式与模板一致。勾选后导出所选，或导出全部未作废入库明细。")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        self.table = DataTable(self, checkable=True)
+        self.table.set_columns([
+            {"key": "report_no", "title": "检验编号", "width": 150},
+            {"key": "inbound_date", "title": "入库日期", "width": 100},
+            {"key": "ticket_no", "title": "检斤单号", "width": 135},
+            {"key": "variety_name", "title": "品种", "width": 120},
+            {"key": "net_weight", "title": "净重(吨)", "width": 90, "align": "right", "kind": "qty"},
+            {"key": "farmer_name", "title": "农户", "width": 100},
+            {"key": "handler", "title": "经手人", "width": 90},
+        ])
+        layout.addWidget(self.table, 1)
+        actions = QHBoxLayout()
+        self.btn_check_all = QPushButton("全选")
+        self.btn_check_all.clicked.connect(self._check_all)
+        self.btn_export_selected = QPushButton("导出所选")
+        self.btn_export_selected.clicked.connect(self._export_selected)
+        self.btn_export_all = QPushButton("导出全部")
+        self.btn_export_all.clicked.connect(self._export_all)
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.clicked.connect(self.reject)
+        actions.addWidget(self.btn_check_all)
+        actions.addStretch(1)
+        actions.addWidget(self.btn_export_selected)
+        actions.addWidget(self.btn_export_all)
+        actions.addWidget(self.btn_close)
+        layout.addLayout(actions)
+        self._load_rows()
+
+    def _load_rows(self):
+        try:
+            rows = self.page.api.get("/api/raw-grain-inspections")
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        self.table.set_rows(list(reversed(rows)))
+        has_rows = bool(rows)
+        self.btn_export_selected.setEnabled(has_rows)
+        self.btn_export_all.setEnabled(has_rows)
+
+    def _check_all(self):
+        for row in range(self.table._model.rowCount()):
+            item = self.table._model.item(row, 0)
+            if item is not None:
+                item.setCheckState(Qt.Checked)
+
+    def _save_selected(self, ticket_ids, default_name):
+        path = dialogs.choose_save_path(
+            self, default_name, "Excel 工作簿 (*.xlsx);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            self.page.export_raw_grain_inspection_to(ticket_ids, path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self.accept()
+
+    def _export_selected(self):
+        rows = self.table.checked_rows()
+        ids = [int(r.get("id")) for r in rows if r.get("id")]
+        if not ids:
+            dialogs.warn(self, "请先勾选要导出的入库明细")
+            return
+        if len(ids) == 1:
+            name = "稻谷检验报告_%s.xlsx" % (rows[0].get("ticket_no") or rows[0].get("report_no") or ids[0])
+        else:
+            name = "稻谷检验报告_%s.xlsx" % datetime.now().strftime("%Y%m%d")
+        self._save_selected(ids, name)
+
+    def _export_all(self):
+        self._save_selected(None, "稻谷检验报告_全部_%s.xlsx" % datetime.now().strftime("%Y%m%d"))
 
 
 class ReportsPage(BasePage):
@@ -79,6 +166,15 @@ class ReportsPage(BasePage):
         self._add_button(raw_grid, 2, "regulatory", "监管台账合并 .xlsm", self._export_regulatory)
         self._add_button(raw_grid, 3, "inbound", "入库明细 14 列 .xlsm", self._export_inbound)
         scroll_layout.addWidget(group_raw)
+
+        # 原粮检验
+        group_raw_inspection = QGroupBox("原粮检验")
+        raw_inspection_grid = QGridLayout(group_raw_inspection)
+        self._add_button(
+            raw_inspection_grid, 0, "raw_grain_inspection",
+            "稻谷检验报告 .xlsx", self._export_raw_grain_inspection,
+        )
+        scroll_layout.addWidget(group_raw_inspection)
 
         # 生产销售
         group_prod = QGroupBox("生产销售")
@@ -149,6 +245,7 @@ class ReportsPage(BasePage):
             "inspection": ["管理员"],
             "regulatory": ["管理员"],
             "inbound": ["管理员"],
+            "raw_grain_inspection": ["管理员"],
             "full_data": ["管理员"],
             "production": ["管理员", "生产员"],
             "sales": ["管理员", "生产员", "出库员"],
@@ -190,6 +287,18 @@ class ReportsPage(BasePage):
     def export_inbound_to(self, path):
         result = self.api.download("/api/export/inbound", save_path=path)
         return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_raw_grain_inspection_to(self, ticket_ids, path):
+        params = {}
+        if ticket_ids:
+            params["ids"] = ",".join(str(int(i)) for i in ticket_ids)
+        result = self.api.download(
+            "/api/export/raw-grain-inspection", params=params, save_path=path)
+        out = {"path": result.get("path") or path, "size": result.get("size", 0)}
+        self._last_result = out
+        self.result_label.setText("已导出：%s（%d 字节）" % (out["path"], out["size"]))
+        self.result_frame.show()
+        return out
 
     def export_full_data_to(self, path):
         result = self.api.download("/api/export/full-data", save_path=path)
@@ -249,6 +358,9 @@ class ReportsPage(BasePage):
 
     def _export_inbound(self):
         self._run_export("入库明细.xlsm", self.export_inbound_to)
+
+    def _export_raw_grain_inspection(self):
+        RawInspectionExportDialog(self).exec_()
 
     def _export_full_data(self):
         self._run_export("全量数据_%s.xlsm" % datetime.now().strftime("%Y%m%d"),

@@ -68,8 +68,8 @@
   <div class="card" id="listCard">
     <div class="card-head"><h2>最近检斤入库记录</h2><span class="hint">显示最近 100 条</span></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>买受人</th><th>经手人</th><th>操作</th></tr></thead>
-      <tbody id="listBody"><tr><td colspan="13" class="empty">加载中...</td></tr></tbody>
+      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>买受人</th><th>经手人</th><th class="center">状态</th><th>操作</th></tr></thead>
+      <tbody id="listBody"><tr><td colspan="14" class="empty">加载中...</td></tr></tbody>
     </table></div>
   </div>
 </main>
@@ -558,16 +558,42 @@
       var rows = await ZY.api('/api/raw/inbound');
       var html = '';
       rows.slice(0, 100).forEach(function (r) {
-        html += '<tr><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
+        var voided = Number(r.voided || 0) === 1;
+        var status = voided ? '<span class="badge badge-muted">已作废</span>' : '<span class="badge">正常</span>';
+        var actions = '';
+        if (!voided) {
+          actions = '<a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a> ' +
+            '<button type="button" class="btn btn-sm" data-shot-id="' + r.id + '">截图</button> ' +
+            '<button type="button" class="btn btn-sm btn-danger" data-void-id="' + r.id + '">作废</button>';
+        }
+        html += '<tr' + (voided ? ' style="opacity:0.65;"' : '') + '><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
           '<td class="num">' + Number(r.gross_weight).toFixed(2) + '</td><td class="num">' + Number(r.tare_weight).toFixed(2) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(2) + '</b></td>' +
           '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.buyer || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td>' +
-          '<td class="actions"><a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a> ' +
-          '<button type="button" class="btn btn-sm" data-shot-id="' + r.id + '">截图</button></td></tr>';
+          '<td class="center">' + status + '</td>' +
+          '<td class="actions">' + actions + '</td></tr>';
       });
-      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="13" class="empty">暂无入库记录</td></tr>';
+      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="14" class="empty">暂无入库记录</td></tr>';
     }
 
     document.getElementById('listBody').addEventListener('click', async function (event) {
+      var voidBtn = event.target.closest ? event.target.closest('[data-void-id]') : null;
+      if (voidBtn) {
+        var voidId = voidBtn.getAttribute('data-void-id');
+        var reason = window.prompt('请输入作废原因（必填）：\n拆车批次会整组作废并冲回库存。', '');
+        if (reason === null) return;
+        reason = reason.trim();
+        if (!reason) { ZY.toast('请填写作废原因'); return; }
+        if (!window.confirm('确认作废检斤单？作废后将冲回原粮批次库存。')) return;
+        try {
+          voidBtn.disabled = true;
+          var result = await ZY.api('/api/raw/inbound/' + voidId + '/void', { method: 'POST', json: { reason: reason } });
+          ZY.toast('已作废 ' + (result.voided_count || 1) + ' 张检斤单并冲回库存');
+          await loadList();
+          await loadLots();
+        } catch (ex) { ZY.toast(ex.message); }
+        voidBtn.disabled = false;
+        return;
+      }
       var btn = event.target.closest ? event.target.closest('[data-shot-id]') : null;
       if (!btn) return;
       var ticketId = btn.getAttribute('data-shot-id');
