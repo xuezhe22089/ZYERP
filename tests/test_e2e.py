@@ -98,8 +98,9 @@ def read_xlsx_parts(content):
 
 
 def main():
-    today = "2026-12-27"  # 固定测试日期，避免跨天；与当前系统日期无关
-    other_day = "2026-12-28"
+    from datetime import date, timedelta
+    today = date.today().isoformat()
+    other_day = (date.today() - timedelta(days=1)).isoformat()
     admin = Client()
 
     status, _, data = admin.get("/api/me")
@@ -175,18 +176,18 @@ def main():
     status, _, rows = admin.get("/api/raw/inbound?start_date=%s&end_date=%s&variety_id=%d&farmer=测试农户"
                                % (today, today, variety_id))
     check(status == 200 and len(rows) == 2, "入库列表按日期/品种/农户筛选返回两单")
-    status, _, rows = admin.get("/api/raw/inbound?start_date=2026-12-01&end_date=2026-12-26")
+    status, _, rows = admin.get("/api/raw/inbound?start_date=2000-01-01&end_date=2000-01-02")
     check(status == 200 and len(rows) == 0, "日期区间之外无入库记录")
     status, _, _ = admin.get("/api/raw/inbound?start_date=bad-date")
     check(status == 400, "非法入库日期返回 400")
 
-    # 皮重重复 409：用次日新批次，避免影响上面的吨数断言
+    # 皮重重复 409：用昨日新批次，避免影响上面的吨数断言
     dup_base = {
         "inbound_date": other_day, "variety_id": variety_id, "farmer_name": "重复皮重农户",
         "gross_weight": 8.0, "tare_weight": 0.02, "unit_price": 5000.0,
     }
     status, _, data = admin.post("/api/raw/inbound", dup_base)
-    check(status == 200 and data.get("duplicate_tare") is False, "次日同皮重首张入库成功")
+    check(status == 200 and data.get("duplicate_tare") is False, "昨日同皮重首张入库成功")
     status, _, data = admin.post("/api/raw/inbound", dict(dup_base, gross_weight=7.0))
     check(status == 409 and "皮重" in data.get("detail", ""), "同日同品种同皮重未确认返回 409")
     status, _, data = admin.post("/api/raw/inbound", dict(dup_base, gross_weight=7.0, confirm_duplicate_tare=True))
