@@ -5,15 +5,16 @@
 构造: InspectionPage(api, main_window)
 """
 
+import random
 from datetime import datetime
 
-from PyQt5.QtCore import Qt, QDate
+from PyQt5.QtCore import Qt, QDate, QEvent
 from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QDateEdit, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QTabWidget, QTextBrowser, QHeaderView,
-    QSplitter, QCheckBox,
+    QSplitter, QCheckBox, QScrollArea, QSizePolicy,
 )
 
 from ..api_client import ApiError
@@ -62,9 +63,15 @@ class InspectionPage(BasePage):
     # ---------------- 界面 ----------------
 
     def _build_ui(self):
+        # 检验页字段/行数多：本页控件紧凑化（主题默认输入高约 40px，
+        # 1280x760 下表头表单+12 行必然溢出滚动）。只改尺寸不改配色。
+        self.setStyleSheet(
+            "QLineEdit, QComboBox, QDateEdit, QPlainTextEdit {"
+            " min-height: 18px; padding: 2px 8px; }"
+            "QPushButton { min-height: 18px; padding: 3px 10px; }")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
-        layout.setSpacing(T.SPACE_CARD_GAP)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
@@ -105,29 +112,71 @@ class InspectionPage(BasePage):
         # Tab2 出厂检验报告
         self.report_tab = QWidget()
         rep_layout = QVBoxLayout(self.report_tab)
+        rep_layout.setContentsMargins(8, 6, 8, 6)
+        rep_layout.setSpacing(6)
 
         top_bar = QHBoxLayout()
         self.lot_combo = QComboBox()
-        self.lot_combo.setMinimumWidth(260)
+        self.lot_combo.setMinimumWidth(170)
         self.lot_combo.currentIndexChanged.connect(self._on_lot_combo_changed)
         self.btn_pick_lot = QPushButton("选择成品批次")
         self.btn_pick_lot.clicked.connect(self._pick_lot)
         self.show_inspected_check = QCheckBox("显示已检验合格批次")
         self.show_inspected_check.stateChanged.connect(lambda _s: self._reload_lots())
+        self.btn_toggle_reports = QPushButton("报告列表")
+        self.btn_toggle_reports.setCheckable(True)
+        self.btn_toggle_reports.setToolTip("显示/隐藏右侧出厂检验报告列表")
+        self.btn_toggle_reports.toggled.connect(self._toggle_reports)
+        top_bar.setSpacing(6)
         top_bar.addWidget(QLabel("成品批次"))
         top_bar.addWidget(self.lot_combo, 1)
         top_bar.addWidget(self.show_inspected_check)
         top_bar.addWidget(self.btn_pick_lot)
+        top_bar.addWidget(self.btn_toggle_reports)
         rep_layout.addLayout(top_bar)
 
         body_split = QSplitter(Qt.Horizontal)
+        self.body_split = body_split
         left_box = QWidget()
-        left_layout = QVBoxLayout(left_box)
-        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_outer = QVBoxLayout(left_box)
+        left_outer.setContentsMargins(0, 0, 0, 0)
+        left_outer.setSpacing(6)
+        # 表头 11 行字段默认折叠成一行摘要（默认值已带出，偶尔才改），
+        # 把高度让给 12 项检验表：1280x760 下 12 行一次看全、免竖滚；
+        # 展开时表单在限高滚动区内，不把表格挤出屏幕。
+        summary_bar = QHBoxLayout()
+        summary_bar.setSpacing(6)
+        self.summary_label = QLabel("未选择成品批次")
+        self.summary_label.setWordWrap(False)
+        self.summary_label.setMinimumWidth(0)
+        self.btn_toggle_form = QPushButton("展开表头编辑")
+        self.btn_toggle_form.setCheckable(True)
+        self.btn_toggle_form.toggled.connect(self._toggle_form)
+        self.btn_autofill = QPushButton("一键填合格值")
+        self.btn_autofill.setToolTip(
+            "按标准要求随机生成合格实测值并全部判定合格；"
+            "每点一次重新随机，填完仍可手动修改")
+        self.btn_autofill.clicked.connect(self.autofill_qualified_values)
+        summary_bar.addWidget(self.summary_label, 1)
+        summary_bar.addWidget(self.btn_autofill)
+        summary_bar.addWidget(self.btn_toggle_form)
+        left_outer.addLayout(summary_bar)
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.form_scroll.setMaximumHeight(230)
+        left_content = QWidget()
+        left_layout = QVBoxLayout(left_content)
+        left_layout.setContentsMargins(0, 0, 6, 0)
+        left_layout.setSpacing(6)
+        self.form_scroll.setWidget(left_content)
+        self.form_scroll.setVisible(False)
+        left_outer.addWidget(self.form_scroll)
 
         # 产品信息只读区
         info_grid = QGridLayout()
-        info_grid.setSpacing(6)
+        info_grid.setSpacing(4)
         self.product_name_label = QLineEdit()
         self.product_name_label.setReadOnly(True)
         self.spec_label = QLineEdit()
@@ -160,7 +209,7 @@ class InspectionPage(BasePage):
 
         # 报告表头字段
         form_grid = QGridLayout()
-        form_grid.setSpacing(6)
+        form_grid.setSpacing(4)
         self.report_no_edit = QLineEdit()
         self.category_edit = QLineEdit()
         self.sampling_method_edit = QLineEdit()
@@ -178,7 +227,7 @@ class InspectionPage(BasePage):
         self.issue_date.setCalendarPopup(True)
         self.issue_date.setDisplayFormat("yyyy-MM-dd")
         self.conclusion_edit = QPlainTextEdit()
-        self.conclusion_edit.setMaximumHeight(70)
+        self.conclusion_edit.setMaximumHeight(34)
 
         form_grid.addWidget(QLabel("报告编号"), 0, 0)
         form_grid.addWidget(self.report_no_edit, 0, 1)
@@ -208,12 +257,23 @@ class InspectionPage(BasePage):
         form_grid.addWidget(self.conclusion_edit, 6, 1, 1, 3)
         left_layout.addLayout(form_grid)
 
-        # 12 项检验项目表
+        # 12 项检验项目表：占满左侧剩余高度，行高/列宽随窗口自适应
+        # （见 _fit_items_table），1280 窗口化与大窗口最大化都不横滚、
+        # 尽量不竖滚。序号列已有，隐藏行头再省 40px 宽。
         self.items_table = QTableWidget(0, len(ITEM_COLUMNS))
         self.items_table.setHorizontalHeaderLabels(ITEM_COLUMNS)
+        self.items_table.verticalHeader().setVisible(False)
         self.items_table.verticalHeader().setDefaultSectionSize(32)
-        self.items_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        left_layout.addWidget(self.items_table, 1)
+        header = self.items_table.horizontalHeader()
+        header.setFixedHeight(30)
+        header.setMinimumSectionSize(30)
+        for col, width in enumerate((42, 140, 64, 170, 140, 120)):
+            self.items_table.setColumnWidth(col, width)
+            header.setSectionResizeMode(col, QHeaderView.Interactive)
+        self.items_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.items_table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.items_table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        left_outer.addWidget(self.items_table, 1)
 
         # 操作按钮
         btn_bar = QHBoxLayout()
@@ -229,18 +289,24 @@ class InspectionPage(BasePage):
         self.btn_new_report.clicked.connect(self.new_report)
         self.btn_void_report = QPushButton("作废报告")
         self.btn_void_report.clicked.connect(self._void_current)
-        btn_bar.addWidget(self.btn_save_draft)
-        btn_bar.addWidget(self.btn_save_sign)
-        btn_bar.addWidget(self.btn_print_report)
-        btn_bar.addWidget(self.btn_export_report)
-        btn_bar.addWidget(self.btn_new_report)
-        btn_bar.addWidget(self.btn_void_report)
-        left_layout.addLayout(btn_bar)
+        btn_bar.setSpacing(6)
+        for btn in (self.btn_save_draft, self.btn_save_sign, self.btn_print_report,
+                    self.btn_export_report, self.btn_new_report, self.btn_void_report):
+            # 报告列表展开时左栏变窄：按钮可收缩，文字不裁切
+            btn.setMinimumWidth(0)
+            btn.setStyleSheet("padding: 3px 4px;")
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            btn_bar.addWidget(btn, 1)
+        left_outer.addLayout(btn_bar)
 
         body_split.addWidget(left_box)
 
-        # 右侧：报告列表 + 上游提示
+        # 右侧：报告列表 + 上游提示。默认收起（上游在主窗口右栏已有），
+        # 否则 1280 下左栏只剩约 430px，实测/结论列被挤出横滚；
+        # 点顶部「报告列表」展开选历史报告。
         right_box = QWidget()
+        self.right_box = right_box
+        right_box.setMinimumWidth(0)
         right_layout = QVBoxLayout(right_box)
         right_layout.setContentsMargins(0, 0, 0, 0)
         self.reports_table = DataTable(right_box)
@@ -264,10 +330,88 @@ class InspectionPage(BasePage):
         right_layout.addWidget(self.upstream_panel, 1)
 
         body_split.addWidget(right_box)
-        body_split.setStretchFactor(0, 3)
-        body_split.setStretchFactor(1, 2)
+        right_box.setVisible(False)
+        body_split.setStretchFactor(0, 1)
+        body_split.setStretchFactor(1, 0)
         rep_layout.addWidget(body_split, 1)
         self.tabs.addTab(self.report_tab, "出厂检验报告")
+
+    # ---------------- 布局自适应 ----------------
+
+    def _toggle_form(self, checked):
+        self.form_scroll.setVisible(bool(checked))
+        self.btn_toggle_form.setText("收起表头编辑" if checked else "展开表头编辑")
+        self._fit_items_table()
+
+    def _toggle_reports(self, checked):
+        self.right_box.setVisible(bool(checked))
+        if checked:
+            total = max(self.body_split.width(), 640)
+            self.body_split.setSizes([total - 250, 250])
+        self._fit_items_table()
+
+    def _update_summary(self):
+        parts = [self.product_name_label.text(), self.batch_label.text(),
+                 self.report_no_edit.text()]
+        text = " · ".join(p for p in parts if p)
+        if self.inspector_edit.text():
+            text += " · 检验员 " + self.inspector_edit.text()
+        self.summary_label.setText(text or "未选择成品批次")
+        self.summary_label.setToolTip(text)
+
+    def resizeEvent(self, event):
+        super(InspectionPage, self).resizeEvent(event)
+        self._fit_items_table()
+
+    def showEvent(self, event):
+        super(InspectionPage, self).showEvent(event)
+        self._fit_items_table()
+
+    def _fit_items_table(self):
+        table = getattr(self, "items_table", None)
+        if table is None:
+            return
+        avail = table.viewport().width() - 6  # 边框余量，防差几px出横滚
+        if avail <= 100:
+            avail = table.width() - 4
+        if avail > 100:
+            # 固定列按比例收缩，标准要求列吃剩余；总宽恒等于可视宽，
+            # 实测/结论列永远在屏内、不横滚。
+            fixed = [42, 140, 64, 0, 140, 120]
+            minimum = [34, 96, 46, 64, 100, 92]
+            total_fixed = sum(fixed)
+            if total_fixed + minimum[3] > avail:
+                scale = float(avail - minimum[3]) / total_fixed
+                widths = [max(minimum[i], int(fixed[i] * scale)) if i != 3 else 0
+                          for i in range(6)]
+            elif avail > 760:
+                # 大窗口最大化：各列适度放宽（上限 1.35 倍），
+                # 多余宽度给标准要求列，避免实测列被推到屏幕最右
+                scale = min(1.35, float(avail) / 760)
+                widths = [int(fixed[i] * scale) if i != 3 else 0 for i in range(6)]
+            else:
+                widths = list(fixed)
+            widths[3] = max(minimum[3], avail - sum(widths))
+            # 极窄时再从项目/实测列匀一点给标准列，保证总宽不超
+            overflow = sum(widths) - avail
+            for col in (1, 4, 5, 2, 0):
+                if overflow <= 0:
+                    break
+                cut = min(overflow, widths[col] - minimum[col])
+                if cut > 0:
+                    widths[col] -= cut
+                    overflow -= cut
+            for col, width in enumerate(widths):
+                if table.columnWidth(col) != width:
+                    table.setColumnWidth(col, width)
+        rows = table.rowCount()
+        if rows:
+            header_h = table.horizontalHeader().height() or 30
+            row_h = (table.viewport().height() - header_h) // rows
+            row_h = max(28, min(44, row_h))
+            for row in range(rows):
+                if table.rowHeight(row) != row_h:
+                    table.setRowHeight(row, row_h)
 
     # ---------------- 数据加载 ----------------
 
@@ -408,6 +552,7 @@ class InspectionPage(BasePage):
         self.standard_label.setText(report.get("standard") or lot.get("standard") or "")
         self.grade_label.setText(report.get("quality_grade") or lot.get("quality_grade") or "")
         self.seq_label.setText(str(lot.get("production_seq") or ""))
+        self._update_summary()
 
     def _fill_items_table(self, items):
         self.items_table.setRowCount(0)
@@ -417,17 +562,48 @@ class InspectionPage(BasePage):
             self.items_table.setItem(row, 0, QTableWidgetItem(str(item.get("line_no") or row + 1)))
             self.items_table.setItem(row, 1, QTableWidgetItem(item.get("item_name") or ""))
             self.items_table.setItem(row, 2, QTableWidgetItem(item.get("unit") or ""))
-            self.items_table.setItem(row, 3, QTableWidgetItem(item.get("requirement") or ""))
+            req_item = QTableWidgetItem(item.get("requirement") or "")
+            req_item.setToolTip(item.get("requirement") or "")
+            self.items_table.setItem(row, 3, req_item)
             measured = QLineEdit(item.get("measured_value") or "")
+            measured.setPlaceholderText("输入实测值")
             self.items_table.setCellWidget(row, 4, measured)
             combo = QComboBox()
             combo.addItems(["", "合格", "不合格"])
             conclusion = item.get("conclusion") or ""
             combo.setCurrentText(conclusion)
             self.items_table.setCellWidget(row, 5, combo)
+            # 回车跳到本行结论，Tab 按 实测->结论->下一行实测 顺序走，
+            # 不再跳出表格丢失焦点
+            measured.returnPressed.connect(combo.setFocus)
+            measured.installEventFilter(self)
+            combo.installEventFilter(self)
+            measured.setProperty("insp_row", row)
+            measured.setProperty("insp_col", 4)
+            combo.setProperty("insp_row", row)
+            combo.setProperty("insp_col", 5)
             for col in (0, 1, 2, 3):
                 self.items_table.item(row, col).setFlags(
                     self.items_table.item(row, col).flags() & ~Qt.ItemIsEditable)
+        self._fit_items_table()
+
+    def eventFilter(self, obj, event):
+        # 表格内嵌控件的 Tab 会被 QTableWidget 截走丢焦点，手动按
+        # 实测 -> 结论 -> 下一行实测 顺序跳转（Shift+Tab 反向）。
+        if event.type() == QEvent.KeyPress and obj.property("insp_row") is not None:
+            if event.key() in (Qt.Key_Tab, Qt.Key_Backtab):
+                row = int(obj.property("insp_row"))
+                col = int(obj.property("insp_col"))
+                step = -1 if event.key() == Qt.Key_Backtab else 1
+                pos = row * 2 + (0 if col == 4 else 1) + step
+                if 0 <= pos < self.items_table.rowCount() * 2:
+                    target = self.items_table.cellWidget(pos // 2, 4 + pos % 2)
+                    if target is not None:
+                        target.setFocus()
+                        if isinstance(target, QLineEdit):
+                            target.selectAll()
+                        return True
+        return super(InspectionPage, self).eventFilter(obj, event)
 
     def fill_report_items(self, measured_value="10.0", conclusion="合格"):
         """把全部 12 项实测值与单项结论写入当前表格。"""
@@ -438,6 +614,75 @@ class InspectionPage(BasePage):
                 measured.setText(str(measured_value))
             if combo is not None:
                 combo.setCurrentText(conclusion)
+
+    def _qualified_measured_values(self):
+        """按 12 项标准要求生成一组合格实测值（数值项随机、留安全余量）。
+
+        净含量=规格值（要求 ±0.075kg）；感官=符合；加工精度=精碾
+        （GB/T 1354 分精碾/适碾对照标样检验，GB/T 19266 五常大米
+        各等级均要求精碾）；上限项在限值内随机，矿物质要求 0 填 0，
+        直链淀粉在 15-20 内随机；其他项目无要求填「无」。
+        """
+        try:
+            spec = float(self.spec_label.text())
+        except (TypeError, ValueError):
+            spec = float((self._current_lot or {}).get("spec_kg") or 0)
+        rnd = random
+        return {
+            "净含量": _fmt_qty(spec) if spec else "",
+            "感官要求": "符合",
+            "加工精度": "精碾",
+            "黄粒米": "%.2f" % (rnd.randint(1, 4) / 100.0),        # ≤0.05
+            "不完善粒": "%.1f" % (rnd.randint(3, 8) / 10.0),       # ≤1.0
+            "杂质总量": "%.2f" % (rnd.randint(1, 3) / 100.0),       # ≤0.05
+            "糠粉": "%.3f" % (rnd.randint(5, 15) / 1000.0),         # ≤0.02
+            "矿物质": "0",                                          # 要求 0
+            "水份": "%.1f" % (rnd.randint(135, 150) / 10.0),        # ≤15.5
+            "碎米总量": "%.1f" % (rnd.randint(30, 65) / 10.0),      # ≤8.0
+            "直链淀粉": "%.1f" % (rnd.randint(160, 190) / 10.0),    # 15-20
+            "其他项目": "无",
+        }
+
+    def autofill_qualified_values(self):
+        """一键填合格值：12 项实测填满、结论全合格，每点一次重新随机。
+
+        只填表格不保存，填完仍可手动改；已签发只读时按钮禁用。
+        """
+        if not self.items_table.rowCount():
+            dialogs.warn(self, "请先选择成品批次")
+            return
+        values = self._qualified_measured_values()
+        if not values.get("净含量"):
+            dialogs.warn(self, "未取到产品规格，无法填写净含量")
+            return
+        # 与当前表格数值完全相同时重摇，保证再点一次数值有变化
+        current = tuple(
+            (self.items_table.cellWidget(row, 4).text()
+             if self.items_table.cellWidget(row, 4) else "")
+            for row in range(self.items_table.rowCount()))
+        for _ in range(20):
+            candidate = tuple(
+                values.get(self.items_table.item(row, 1).text(), "")
+                if self.items_table.item(row, 1) else ""
+                for row in range(self.items_table.rowCount()))
+            if candidate != current:
+                break
+            values = self._qualified_measured_values()
+        for row in range(self.items_table.rowCount()):
+            name_item = self.items_table.item(row, 1)
+            name = name_item.text() if name_item else ""
+            measured = self.items_table.cellWidget(row, 4)
+            combo = self.items_table.cellWidget(row, 5)
+            if measured is not None and name in values:
+                measured.setText(values[name])
+            if combo is not None:
+                combo.setCurrentText("合格")
+        # 总体结论为空或写着不合格时同步为合格文字，避免签发被拦；
+        # 已有合格结论文字不覆盖。
+        conclusion = self.conclusion_edit.toPlainText().strip()
+        if not conclusion or "不合格" in conclusion:
+            self.conclusion_edit.setPlainText(
+                "经检验，该批产品所检项目符合标准要求，判定为合格。")
 
     def _fill_upstream_panel(self, panel):
         panel.clear()
@@ -517,6 +762,7 @@ class InspectionPage(BasePage):
                 combo.setEnabled(not readonly)
         self.btn_save_draft.setEnabled(not readonly)
         self.btn_save_sign.setEnabled(not readonly)
+        self.btn_autofill.setEnabled(not readonly)
         # 已签发报告只读，但管理员仍应能作废（未发货/未锁定时）；
         # 之前 readonly 把作废按钮一并禁用，签发后无法在界面作废。
         _cur = self._current_report or {}
