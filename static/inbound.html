@@ -68,8 +68,8 @@
   <div class="card" id="listCard">
     <div class="card-head"><h2>最近检斤入库记录</h2><span class="hint">显示最近 100 条</span></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>经手人</th></tr></thead>
-      <tbody id="listBody"><tr><td colspan="11" class="empty">加载中...</td></tr></tbody>
+      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>经手人</th><th>操作</th></tr></thead>
+      <tbody id="listBody"><tr><td colspan="12" class="empty">加载中...</td></tr></tbody>
     </table></div>
   </div>
 </main>
@@ -560,9 +560,33 @@
       rows.slice(0, 100).forEach(function (r) {
         html += '<tr><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
           '<td class="num">' + Number(r.gross_weight).toFixed(3) + '</td><td class="num">' + Number(r.tare_weight).toFixed(3) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(3) + '</b></td>' +
-          '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td></tr>';
+          '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td>' +
+          '<td class="actions"><a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a></td></tr>';
       });
-      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="11" class="empty">暂无入库记录</td></tr>';
+      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="12" class="empty">暂无入库记录</td></tr>';
+    }
+
+    function openTicketModal(res, payload) {
+      if (mobile || !res || !res.ticket_id) return;
+      var variety = varieties.filter(function (v) { return v.id === payload.variety_id; })[0] || {};
+      var html = '<div class="modal-head"><h3>检斤单 ' + ZY.esc(res.ticket_no || '') + '</h3><button type="button" class="modal-close" id="ticketModalCloseX">&times;</button></div>' +
+        '<div class="meta-grid">' +
+          '<div class="item"><div class="k">入库日期</div><div class="v">' + ZY.esc(payload.inbound_date || '') + '</div></div>' +
+          '<div class="item"><div class="k">原粮品种</div><div class="v">' + ZY.esc(variety.name || '') + '</div></div>' +
+          '<div class="item"><div class="k">农户姓名</div><div class="v">' + ZY.esc(payload.farmer_name || '') + '</div></div>' +
+          '<div class="item"><div class="k">毛重 / 皮重</div><div class="v">' + Number(payload.gross_weight || 0).toFixed(2) + ' / ' + Number(payload.tare_weight || 0).toFixed(2) + ' 吨</div></div>' +
+          '<div class="item"><div class="k">净重</div><div class="v">' + Number(res.net_weight || 0).toFixed(2) + ' 吨</div></div>' +
+          '<div class="item"><div class="k">金额</div><div class="v">¥' + ZY.money(res.amount || 0) + '</div></div>' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<a class="btn btn-primary" href="/print/inbound/' + res.ticket_id + '" target="_blank">打印检斤单</a>' +
+          '<button type="button" class="btn" id="ticketModalCloseBtn">关闭</button>' +
+        '</div>';
+      ZY.showModal(html);
+      ['ticketModalCloseX', 'ticketModalCloseBtn'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.addEventListener('click', function () { ZY.closeModal(); });
+      });
     }
     if (!mobile) await loadList();
     document.getElementById('split_hint').textContent = splitHintDefault;
@@ -663,6 +687,7 @@
           }
         }
         var savedIdx = (splitGroup && splitCars.length > 1) ? matchSplitSavedIndex(payload.gross_weight, payload.tare_weight) : null;
+        var showTicketModal = false;
         if (savedIdx !== null) {
           splitSaved[savedIdx] = true;
           splitActiveIndex = null;
@@ -671,6 +696,7 @@
           if (splitAllSaved()) {
             setSplitInputsLocked(false);
             document.getElementById('split_hint').textContent = '本组拆车已全部保存；修改总价款/数量可开始新拆分，或点击“清空”。';
+            showTicketModal = !mobile;
           } else {
             setSplitInputsLocked(true);
             document.getElementById('split_hint').textContent = '本组已保存部分车辆，总价款、数量、品种、日期与皮重范围已锁定；请完成剩余车辆或点击“清空”重新开始。';
@@ -685,9 +711,11 @@
         } else {
           invalidateUsedTares(payload.inbound_date);
           clearForm(true);
+          showTicketModal = !mobile;
         }
         await loadLots();
         if (!mobile) await loadList();
+        if (showTicketModal) openTicketModal(res, payload);
         ZY.toast('已入库：' + (res && res.ticket_no ? res.ticket_no : ''));
       } catch (ex) {
         if (!ex || !ex.cancelled) ZY.toast(ex && ex.message ? ex.message : '保存失败');
