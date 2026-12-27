@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QDateEdit, QPlainTextEdit, QTableWidget,
     QTableWidgetItem, QTabWidget, QTextBrowser, QHeaderView,
-    QSplitter,
+    QSplitter, QCheckBox,
 )
 
 from ..api_client import ApiError
@@ -109,10 +109,14 @@ class InspectionPage(BasePage):
         top_bar = QHBoxLayout()
         self.lot_combo = QComboBox()
         self.lot_combo.setMinimumWidth(260)
+        self.lot_combo.currentIndexChanged.connect(self._on_lot_combo_changed)
         self.btn_pick_lot = QPushButton("选择成品批次")
         self.btn_pick_lot.clicked.connect(self._pick_lot)
+        self.show_inspected_check = QCheckBox("显示已检验合格批次")
+        self.show_inspected_check.stateChanged.connect(lambda _s: self._reload_lots())
         top_bar.addWidget(QLabel("成品批次"))
         top_bar.addWidget(self.lot_combo, 1)
+        top_bar.addWidget(self.show_inspected_check)
         top_bar.addWidget(self.btn_pick_lot)
         rep_layout.addLayout(top_bar)
 
@@ -304,15 +308,23 @@ class InspectionPage(BasePage):
             self._lots = []
         if not isinstance(self._lots, list):
             self._lots = []
+        # 默认只列待检/不合格（需检验或复检）；已检验合格的默认隐藏，
+        # 勾选「显示已检验合格批次」后才出现（复检/更正时用）。
+        show_inspected = getattr(self, "show_inspected_check", None) is not None \
+            and self.show_inspected_check.isChecked()
+        if not show_inspected:
+            self._lots = [lot for lot in self._lots
+                          if (lot.get("inspection_status") or "待检") != "合格"]
         current = self.lot_combo.currentData()
         self.lot_combo.blockSignals(True)
         self.lot_combo.clear()
         self.lot_combo.addItem("请选择成品批次", None)
         for lot in self._lots:
             self.lot_combo.addItem(
-                "%s · %s · 余 %s 吨" % (
+                "%s · %s · 余 %s 吨 · %s" % (
                     lot.get("batch_no") or "", lot.get("product_name") or "",
-                    _fmt_qty(lot.get("qty_remaining"))),
+                    _fmt_qty(lot.get("qty_remaining")),
+                    lot.get("inspection_status") or "待检"),
                 lot,
             )
             if isinstance(current, dict) and current.get("id") == lot.get("id"):
@@ -321,17 +333,28 @@ class InspectionPage(BasePage):
 
     # ---------------- 报告选择与填表 ----------------
 
+    def _on_lot_combo_changed(self, index):
+        data = self.lot_combo.itemData(index)
+        if isinstance(data, dict) and data.get("id"):
+            self.select_lot(data.get("id"))
+
     def _pick_lot(self):
         from ..widgets.batch_picker import pick_finished_lot
 
-        lot = pick_finished_lot(self, self.api, require_qualified=False)
+        lot = pick_finished_lot(
+            self, self.api, require_qualified=False,
+            only_uninspected=not self.show_inspected_check.isChecked())
         if lot is None:
             return
         for i in range(self.lot_combo.count()):
             data = self.lot_combo.itemData(i)
             if isinstance(data, dict) and data.get("id") == lot.get("id"):
-                self.lot_combo.setCurrentIndex(i)
-                break
+                if self.lot_combo.currentIndex() == i:
+                    self.select_lot(lot.get("id"))
+                else:
+                    # 触发 currentIndexChanged 联动加载，避免重复请求模板
+                    self.lot_combo.setCurrentIndex(i)
+                return
         self.select_lot(lot.get("id"))
 
     def select_lot(self, finished_lot_id):
@@ -479,9 +502,10 @@ class InspectionPage(BasePage):
         self._set_readonly(report.get("report_status") == "已签发" or bool(report.get("locked")))
 
     def _set_readonly(self, readonly):
-        for edit in (self.report_no_edit, self.sampling_method_edit, self.sampler_edit,
-                     self.sampling_place_edit, self.sampling_qty_edit, self.sampling_base_edit,
-                     self.inspector_edit, self.basis_edit, self.approver_edit):
+        for edit in (self.report_no_edit, self.category_edit, self.sampling_method_edit,
+                     self.sampler_edit, self.sampling_place_edit, self.sampling_qty_edit,
+                     self.sampling_base_edit, self.inspector_edit, self.basis_edit,
+                     self.approver_edit):
             edit.setReadOnly(readonly)
         self.conclusion_edit.setReadOnly(readonly)
         for row in range(self.items_table.rowCount()):
@@ -493,8 +517,15 @@ class InspectionPage(BasePage):
                 combo.setEnabled(not readonly)
         self.btn_save_draft.setEnabled(not readonly)
         self.btn_save_sign.setEnabled(not readonly)
+        # 已签发报告只读，但管理员仍应能作废（未发货/未锁定时）；
+        # 之前 readonly 把作废按钮一并禁用，签发后无法在界面作废。
+        _cur = self._current_report or {}
+        report = _cur.get("report") if isinstance(_cur.get("report"), dict) else _cur
         self.btn_void_report.setEnabled(
-            not readonly and (self.api.user or {}).get("role") == "管理员")
+            bool(report.get("id"))
+            and report.get("report_status") != "已作废"
+            and not report.get("shipped") and not report.get("locked")
+            and (self.api.user or {}).get("role") == "管理员")
 
     def _collect_items(self):
         items = []
@@ -548,7 +579,7 @@ class InspectionPage(BasePage):
                 "/api/inspection-reports/%d" % report_obj["id"], payload)
         else:
             result = self.api.post("/api/inspection-reports", payload)
-        self._current_report = result if isinstance(result, dict) else {"report": result}
+        self._current_report = result if isinstance(result, dict) and "report" in result else {"report": result}
         self._refresh_reports()
         return result
 
@@ -568,6 +599,9 @@ class InspectionPage(BasePage):
             return
         dialogs.info(self, "报告已签发")
         self._refresh_reports()
+        # 签发后锁定表单防重复签发，并刷新待检下拉（合格批次默认消失）
+        self._set_readonly(True)
+        self._reload_lots()
 
     def sign_current(self, report_id=None):
         rid = report_id
@@ -581,8 +615,10 @@ class InspectionPage(BasePage):
         except ApiError as exc:
             dialogs.error(self, exc.message)
             return
-        self._current_report = result
+        self._current_report = result if isinstance(result, dict) and "report" in result else {"report": result}
         self._refresh_reports()
+        self._set_readonly(True)
+        self._reload_lots()
         dialogs.info(self, "报告已签发")
 
     def void_report(self, report_id, reason=""):
@@ -593,6 +629,7 @@ class InspectionPage(BasePage):
             dialogs.error(self, exc.message)
             return None
         self._refresh_reports()
+        self._reload_lots()
         return result
 
     def _void_current(self):
