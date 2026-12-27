@@ -1216,7 +1216,7 @@ td{{border:1px solid #555;padding:6px 10px;}}
 
     def on_print_preview(self):
         html = self.build_print_html()
-        printing.preview_html(self, html, "检斤单打印预览")
+        printing.preview_html(self, html, "检斤单打印")
 
     def on_export(self):
         path = dialogs.choose_save_path(self, "入库明细_%s.xlsm" % QDate.currentDate().toString("yyyyMMdd"))

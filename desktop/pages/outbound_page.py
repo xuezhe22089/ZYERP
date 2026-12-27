@@ -764,7 +764,7 @@ table.form td.left, table.form th.left { text-align: left; }
 
     def on_print_preview(self):
         order = self._last_order or self._build_current_order_dict()
-        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
+        printing.preview_html(self, self.build_print_html(order), "出库单打印")
 
     def export_order_to(self, order_id, path):
         result = self.api.download("/api/orders/%d/export" % order_id, save_path=path)
