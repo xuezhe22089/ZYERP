@@ -84,7 +84,7 @@ class InventoryPage(BasePage):
             {"key": "product_name", "title": "产品", "width": 130},
             {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right"},
             {"key": "standard", "title": "执行标准", "width": 100},
-            {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center"},
+            {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center", "kind": "bool"},
             {"key": "quality_grade", "title": "等级", "width": 70},
             {"key": "qty_in", "title": "入库(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "qty_remaining", "title": "剩余(吨)", "width": 90, "align": "right", "kind": "qty"},
