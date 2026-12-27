@@ -6,7 +6,7 @@ import zipfile
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版")
-DST = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版_0.1.0.zip")
+DST = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版_0.1.1.zip")
 TOP = "ZYERP绿色便携版"
 
 

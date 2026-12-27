@@ -24,7 +24,7 @@ COOKIE_NAME = "zyerp_session"
 
 database.init_db()
 
-app = FastAPI(title="志盈米业进销存 ERP", version="0.1.0")
+app = FastAPI(title="志盈米业进销存 ERP", version="0.1.1")
 app.include_router(inspection_api.router)
 
 
@@ -449,7 +449,7 @@ def logout(request: Request):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "zyerp", "version": "0.1.0", "db": database.db_info()}
+    return {"ok": True, "app": "zyerp", "version": "0.1.1", "db": database.db_info()}
 
 
 @app.get("/api/me")

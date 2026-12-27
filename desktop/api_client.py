@@ -61,7 +61,7 @@ class ApiClient(object):
         url = self._build_url(path, params)
         body = None
         headers = {
-            "User-Agent": "ZYERP-Desktop/0.1.0",
+            "User-Agent": "ZYERP-Desktop/0.1.1",
             "Accept": "application/json",
         }
         if data is not None:

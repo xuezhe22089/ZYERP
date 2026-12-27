@@ -64,7 +64,7 @@ def _probe_health(port, timeout=2.0):
     """探测已有服务是否为本项目 zyerp 服务，返回 (is_zyerp, health_dict)。"""
     url = "http://127.0.0.1:%d/api/health" % port
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "ZYERP-Desktop/0.1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "ZYERP-Desktop/0.1.1"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         if isinstance(payload, dict) and (payload.get("app") == "zyerp" or payload.get("ok") is True):
