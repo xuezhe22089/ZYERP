@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""报表导出页面（契约 5.3）：分组导出按钮 + 权限控制 + 结果条。
+
+类: ReportsPage(BasePage)
+构造: ReportsPage(api, main_window)
+"""
+
+import os
+from datetime import datetime
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
+    QLineEdit, QGroupBox, QFrame, QScrollArea,
+)
+
+from ..api_client import ApiError
+from ..widgets.base_page import BasePage
+from ..widgets.data_table import DataTable
+from ..widgets import dialogs
+from .. import theme as T
+
+
+class ReportsPage(BasePage):
+    """报表与台账导出中心。"""
+
+    module_key = "reports"
+
+    def __init__(self, api, main_window):
+        super(ReportsPage, self).__init__(api, main_window)
+        self._last_result = None
+        self._order_rows = []
+        self._build_ui()
+        self.refresh()
+
+    # ---------------- 界面 ----------------
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
+        layout.setSpacing(T.SPACE_CARD_GAP)
+
+        # 结果条
+        self.result_frame = QFrame()
+        result_bar = QHBoxLayout(self.result_frame)
+        self.result_label = QLabel("")
+        self.result_label.setWordWrap(True)
+        self.btn_open_folder = QPushButton("打开所在文件夹")
+        self.btn_open_folder.clicked.connect(self._open_folder)
+        self.btn_open_excel = QPushButton("用 Excel 打开")
+        self.btn_open_excel.clicked.connect(self._open_excel)
+        result_bar.addWidget(self.result_label, 1)
+        result_bar.addWidget(self.btn_open_folder)
+        result_bar.addWidget(self.btn_open_excel)
+        self.result_frame.hide()
+        layout.addWidget(self.result_frame)
+
+        body = QHBoxLayout()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll_content = QWidget()
+        scroll_layout = QVBoxLayout(scroll_content)
+        scroll_layout.setSpacing(12)
+
+        self.btn_map = {}
+
+        # 全量数据
+        group_full = QGroupBox("全量数据")
+        full_grid = QGridLayout(group_full)
+        self._add_button(full_grid, 0, "full_data", "全量数据完整导出 .xlsm", self._export_full_data)
+        scroll_layout.addWidget(group_full)
+
+        # 监管台账
+        group_raw = QGroupBox("监管台账")
+        raw_grid = QGridLayout(group_raw)
+        self._add_button(raw_grid, 0, "raw_ledger", "原粮收购记录 .xlsm", self._export_raw_ledger)
+        self._add_button(raw_grid, 1, "inspection", "进货查验记录 .xlsm", self._export_inspection)
+        self._add_button(raw_grid, 2, "regulatory", "监管台账合并 .xlsm", self._export_regulatory)
+        self._add_button(raw_grid, 3, "inbound", "入库明细 14 列 .xlsm", self._export_inbound)
+        scroll_layout.addWidget(group_raw)
+
+        # 生产销售
+        group_prod = QGroupBox("生产销售")
+        prod_grid = QGridLayout(group_prod)
+        self._add_button(prod_grid, 0, "production", "生产明细 .xlsm", self._export_production)
+        self._add_button(prod_grid, 1, "sales", "销售记录 .xlsm", self._export_sales)
+        scroll_layout.addWidget(group_prod)
+
+        # 出库单
+        group_order = QGroupBox("出库单")
+        order_grid = QGridLayout(group_order)
+        self._add_button(order_grid, 0, "workbook", "合并导出全部", self._export_workbook)
+        self._add_button(order_grid, 1, "combined", "合并导出所选", self._export_combined)
+        scroll_layout.addWidget(group_order)
+
+        # 批次追溯
+        group_trace = QGroupBox("批次追溯")
+        trace_bar = QHBoxLayout()
+        self.trace_keyword_edit = QLineEdit()
+        self.trace_keyword_edit.setPlaceholderText("检斤单号 / 批次号 / 报告编号 / 出库单号 / 客户名称")
+        self.btn_trace_export = QPushButton("按关键词导出追溯报告")
+        self.btn_trace_export.clicked.connect(self._export_trace)
+        trace_bar.addWidget(self.trace_keyword_edit, 1)
+        trace_bar.addWidget(self.btn_trace_export)
+        group_trace.setLayout(trace_bar)
+        scroll_layout.addWidget(group_trace)
+
+        scroll_layout.addStretch(1)
+        scroll.setWidget(scroll_content)
+        body.addWidget(scroll, 1)
+
+        # 右侧：可勾选出库单
+        right_box = QWidget()
+        right_layout = QVBoxLayout(right_box)
+        right_layout.addWidget(QLabel("出库单（勾选后合并导出所选）"))
+        self.orders_table = DataTable(right_box, checkable=True)
+        self.orders_table.set_columns([
+            {"key": "order_no", "title": "出库单号", "width": 130},
+            {"key": "order_date", "title": "日期", "width": 100},
+            {"key": "sales_region", "title": "销售地区", "width": 120},
+            {"key": "customer_name", "title": "企业名称", "width": 150},
+            {"key": "total_weight", "title": "重量(吨)", "width": 100, "align": "right", "kind": "qty"},
+            {"key": "total_amount", "title": "金额(元)", "width": 110, "align": "right", "kind": "money"},
+        ])
+        right_layout.addWidget(self.orders_table, 1)
+        body.addWidget(right_box, 1)
+
+        layout.addLayout(body, 1)
+
+        self._apply_permissions()
+
+    def _add_button(self, grid, row, key, label, callback):
+        btn = QPushButton(label)
+        btn.clicked.connect(callback)
+        grid.addWidget(btn, row, 0)
+        self.btn_map[key] = btn
+
+    # ---------------- 权限 ----------------
+
+    def _role(self):
+        return (self.api.user or {}).get("role") or ""
+
+    def _apply_permissions(self):
+        role = self._role()
+        # 各按钮可见角色；管理员全量
+        visible = {
+            "raw_ledger": ["管理员"],
+            "inspection": ["管理员"],
+            "regulatory": ["管理员"],
+            "inbound": ["管理员"],
+            "full_data": ["管理员"],
+            "production": ["管理员", "生产员"],
+            "sales": ["管理员", "生产员", "出库员"],
+            "workbook": ["管理员", "出库员"],
+            "combined": ["管理员", "出库员"],
+            "trace": ["管理员", "生产员", "出库员"],
+        }
+        for key, btn in self.btn_map.items():
+            btn.setEnabled(role in visible.get(key, ["管理员"]))
+        self.btn_trace_export.setEnabled(role in visible["trace"])
+        self.trace_keyword_edit.setEnabled(role in visible["trace"])
+
+    # ---------------- 数据 ----------------
+
+    def refresh(self):
+        try:
+            self._order_rows = self.api.get("/api/orders")
+        except ApiError:
+            self._order_rows = []
+        if not isinstance(self._order_rows, list):
+            self._order_rows = []
+        self.orders_table.set_rows(self._order_rows)
+        self._apply_permissions()
+
+    # ---------------- 导出核心方法（不弹框，直接落盘） ----------------
+
+    def export_raw_ledger_to(self, path):
+        result = self.api.download("/api/export/raw-ledger", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_inspection_to(self, path):
+        result = self.api.download("/api/export/inspection", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_regulatory_to(self, path):
+        result = self.api.download("/api/export/regulatory", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_inbound_to(self, path):
+        result = self.api.download("/api/export/inbound", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_full_data_to(self, path):
+        result = self.api.download("/api/export/full-data", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_production_to(self, path):
+        result = self.api.download("/api/export/production", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_sales_to(self, path):
+        result = self.api.download("/api/export/sales", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_workbook_to(self, path):
+        result = self.api.download("/api/export/workbook", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def export_combined_to(self, order_ids, path):
+        ids = list(order_ids or [])
+        if not ids:
+            raise ApiError("请先勾选要合并导出的出库单")
+        raw_body, _ = self.api._request_raw(
+            "POST", "/api/export/combined", data={"order_ids": ids})
+        with open(path, "wb") as fh:
+            fh.write(raw_body)
+        return {"path": path, "size": len(raw_body)}
+
+    def export_trace_to(self, keyword, path):
+        result = self.api.download(
+            "/api/trace/export", params={"q": keyword or ""}, save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    # ---------------- 交互入口 ----------------
+
+    def _run_export(self, default_name, method):
+        path = dialogs.choose_save_path(
+            self, default_name, "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = method(path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._last_result = result
+        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
+        self.result_frame.show()
+
+    def _export_raw_ledger(self):
+        self._run_export("原粮收购记录.xlsm", self.export_raw_ledger_to)
+
+    def _export_inspection(self):
+        self._run_export("进货查验记录.xlsm", self.export_inspection_to)
+
+    def _export_regulatory(self):
+        self._run_export("监管台账.xlsm", self.export_regulatory_to)
+
+    def _export_inbound(self):
+        self._run_export("入库明细.xlsm", self.export_inbound_to)
+
+    def _export_full_data(self):
+        self._run_export("全量数据_%s.xlsm" % datetime.now().strftime("%Y%m%d"),
+                         self.export_full_data_to)
+
+    def _export_production(self):
+        self._run_export("生产明细.xlsm", self.export_production_to)
+
+    def _export_sales(self):
+        self._run_export("销售记录.xlsm", self.export_sales_to)
+
+    def _export_workbook(self):
+        self._run_export("合并导出_全部.xlsm", self.export_workbook_to)
+
+    def _export_combined(self):
+        ids = [r.get("id") for r in self.orders_table.checked_rows() if r.get("id")]
+        if not ids:
+            dialogs.warn(self, "请先勾选要合并导出的出库单")
+            return
+        path = dialogs.choose_save_path(
+            self, "合并导出_所选.xlsm", "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_combined_to(ids, path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._last_result = result
+        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
+        self.result_frame.show()
+
+    def _export_trace(self):
+        keyword = self.trace_keyword_edit.text().strip()
+        path = dialogs.choose_save_path(
+            self, "批次追溯报告.xlsm", "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_trace_to(keyword, path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._last_result = result
+        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
+        self.result_frame.show()
+
+    def on_export(self):
+        """Ctrl+E：按角色默认导出生产明细或销售记录。"""
+        role = self._role()
+        if role in ("管理员", "生产员"):
+            self._export_production()
+        else:
+            self._export_sales()
+
+    def _open_folder(self):
+        if not self._last_result:
+            return
+        path = self._last_result.get("path")
+        if path:
+            dialogs.open_folder(os.path.dirname(os.path.normpath(path)))
+
+    def _open_excel(self):
+        if not self._last_result:
+            return
+        dialogs.open_file(self._last_result.get("path"))

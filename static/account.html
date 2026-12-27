@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>修改密码 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="card" style="max-width:520px;">
+    <div class="card-head"><h2>修改本人密码</h2></div>
+    <form id="pwdForm">
+      <div class="field" style="margin-bottom:10px;"><label>原密码</label><input type="password" id="oldPwd" autocomplete="current-password"></div>
+      <div class="field" style="margin-bottom:10px;"><label>新密码（至少 6 位）</label><input type="password" id="newPwd" autocomplete="new-password"></div>
+      <div class="field"><label>确认新密码</label><input type="password" id="newPwd2" autocomplete="new-password"></div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary" id="pwdBtn">保存新密码</button></div>
+    </form>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try {
+    await ZY.initShell('account');
+    document.getElementById('pwdForm').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var oldP = document.getElementById('oldPwd').value;
+      var newP = document.getElementById('newPwd').value;
+      var newP2 = document.getElementById('newPwd2').value;
+      if (!oldP || !newP) { ZY.toast('请填写原密码和新密码'); return; }
+      if (newP.length < 6) { ZY.toast('新密码至少 6 位'); return; }
+      if (newP !== newP2) { ZY.toast('两次输入的新密码不一致'); return; }
+      var btn = document.getElementById('pwdBtn');
+      btn.disabled = true;
+      try {
+        await ZY.api('/api/change-password', { method: 'POST', json: { old_password: oldP, new_password: newP } });
+        ZY.toast('密码已修改');
+        document.getElementById('oldPwd').value = '';
+        document.getElementById('newPwd').value = '';
+        document.getElementById('newPwd2').value = '';
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false;
+    });
+  } catch (e) { ZY.toast(e.message); }
+})();
+</script>
+</body>
+</html>

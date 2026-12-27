@@ -1,0 +1,830 @@
+# -*- coding: utf-8 -*-
+"""检验台账页面（契约 5.3）：进货查验记录 + 出厂检验报告。
+
+类: InspectionPage(BasePage)
+构造: InspectionPage(api, main_window)
+"""
+
+from datetime import datetime
+
+from PyQt5.QtCore import Qt, QDate
+from PyQt5 import sip
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
+    QPushButton, QComboBox, QDateEdit, QPlainTextEdit, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTextBrowser, QHeaderView,
+    QSplitter,
+)
+
+from ..api_client import ApiError
+from ..widgets.base_page import BasePage
+from ..widgets.data_table import DataTable
+from ..widgets.right_panel import RightPanel
+from ..widgets import dialogs
+from .. import printing
+from .. import theme as T
+
+
+def _esc(text):
+    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _fmt_qty(value):
+    try:
+        return ("%.3f" % float(value)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(value if value is not None else "")
+
+
+ITEM_COLUMNS = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
+
+
+class InspectionPage(BasePage):
+    """进货查验记录预览 + 出厂检验报告录入签发。"""
+
+    module_key = "inspection"
+
+    def __init__(self, api, main_window):
+        super(InspectionPage, self).__init__(api, main_window)
+        self._settings = {}
+        self._lots = []
+        self._records = []
+        self._reports = []
+        self._current_report = None
+        self._current_lot = None
+        self._upstream = {"raw_lots": [], "production": {}}
+        self._items = []
+        self._active_right_panel = None
+        self._build_ui()
+        self.refresh()
+
+    # ---------------- 界面 ----------------
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
+        layout.setSpacing(T.SPACE_CARD_GAP)
+
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+
+        # Tab1 进货查验记录
+        self.records_tab = QWidget()
+        rec_layout = QVBoxLayout(self.records_tab)
+        rec_bar = QHBoxLayout()
+        self.btn_rec_preview = QPushButton("打印预览")
+        self.btn_rec_preview.clicked.connect(self._preview_record)
+        self.btn_rec_export = QPushButton("导出入库查验记录")
+        self.btn_rec_export.clicked.connect(self._export_record)
+        rec_bar.addWidget(self.btn_rec_preview)
+        rec_bar.addWidget(self.btn_rec_export)
+        rec_bar.addStretch(1)
+        rec_layout.addLayout(rec_bar)
+
+        rec_split = QSplitter(Qt.Horizontal)
+        self.records_table = DataTable(self.records_tab)
+        self.records_table.set_columns([
+            {"key": "ticket_no", "title": "检斤单号", "width": 130},
+            {"key": "inbound_date", "title": "入库日期", "width": 100},
+            {"key": "variety_name", "title": "品种", "width": 130},
+            {"key": "farmer_name", "title": "农户", "width": 120},
+            {"key": "net_weight", "title": "净重(吨)", "width": 100, "align": "right", "kind": "qty"},
+            {"key": "buyer", "title": "采购员", "width": 100},
+        ])
+        self.records_table.row_activated.connect(self._show_record_preview)
+
+        self.inspection_preview = QTextBrowser()
+        rec_split.addWidget(self.records_table)
+        rec_split.addWidget(self.inspection_preview)
+        rec_split.setStretchFactor(0, 1)
+        rec_split.setStretchFactor(1, 1)
+        rec_layout.addWidget(rec_split, 1)
+        self.tabs.addTab(self.records_tab, "进货查验记录")
+
+        # Tab2 出厂检验报告
+        self.report_tab = QWidget()
+        rep_layout = QVBoxLayout(self.report_tab)
+
+        top_bar = QHBoxLayout()
+        self.lot_combo = QComboBox()
+        self.lot_combo.setMinimumWidth(260)
+        self.btn_pick_lot = QPushButton("选择成品批次")
+        self.btn_pick_lot.clicked.connect(self._pick_lot)
+        top_bar.addWidget(QLabel("成品批次"))
+        top_bar.addWidget(self.lot_combo, 1)
+        top_bar.addWidget(self.btn_pick_lot)
+        rep_layout.addLayout(top_bar)
+
+        body_split = QSplitter(Qt.Horizontal)
+        left_box = QWidget()
+        left_layout = QVBoxLayout(left_box)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+
+        # 产品信息只读区
+        info_grid = QGridLayout()
+        info_grid.setSpacing(6)
+        self.product_name_label = QLineEdit()
+        self.product_name_label.setReadOnly(True)
+        self.spec_label = QLineEdit()
+        self.spec_label.setReadOnly(True)
+        self.batch_label = QLineEdit()
+        self.batch_label.setReadOnly(True)
+        self.production_date_label = QLineEdit()
+        self.production_date_label.setReadOnly(True)
+        self.standard_label = QLineEdit()
+        self.standard_label.setReadOnly(True)
+        self.grade_label = QLineEdit()
+        self.grade_label.setReadOnly(True)
+        self.seq_label = QLineEdit()
+        self.seq_label.setReadOnly(True)
+        info_grid.addWidget(QLabel("产品名称"), 0, 0)
+        info_grid.addWidget(self.product_name_label, 0, 1)
+        info_grid.addWidget(QLabel("规格"), 0, 2)
+        info_grid.addWidget(self.spec_label, 0, 3)
+        info_grid.addWidget(QLabel("批次号"), 1, 0)
+        info_grid.addWidget(self.batch_label, 1, 1)
+        info_grid.addWidget(QLabel("生产日期"), 1, 2)
+        info_grid.addWidget(self.production_date_label, 1, 3)
+        info_grid.addWidget(QLabel("执行标准"), 2, 0)
+        info_grid.addWidget(self.standard_label, 2, 1)
+        info_grid.addWidget(QLabel("质量等级"), 2, 2)
+        info_grid.addWidget(self.grade_label, 2, 3)
+        info_grid.addWidget(QLabel("生产序号"), 3, 0)
+        info_grid.addWidget(self.seq_label, 3, 1)
+        left_layout.addLayout(info_grid)
+
+        # 报告表头字段
+        form_grid = QGridLayout()
+        form_grid.setSpacing(6)
+        self.report_no_edit = QLineEdit()
+        self.category_edit = QLineEdit()
+        self.sampling_method_edit = QLineEdit()
+        self.sampler_edit = QLineEdit()
+        self.sampling_place_edit = QLineEdit()
+        self.sampling_date = QDateEdit()
+        self.sampling_date.setCalendarPopup(True)
+        self.sampling_date.setDisplayFormat("yyyy-MM-dd")
+        self.sampling_qty_edit = QLineEdit()
+        self.sampling_base_edit = QLineEdit()
+        self.inspector_edit = QLineEdit()
+        self.basis_edit = QLineEdit()
+        self.approver_edit = QLineEdit()
+        self.issue_date = QDateEdit()
+        self.issue_date.setCalendarPopup(True)
+        self.issue_date.setDisplayFormat("yyyy-MM-dd")
+        self.conclusion_edit = QPlainTextEdit()
+        self.conclusion_edit.setMaximumHeight(70)
+
+        form_grid.addWidget(QLabel("报告编号"), 0, 0)
+        form_grid.addWidget(self.report_no_edit, 0, 1)
+        form_grid.addWidget(QLabel("检验类别"), 0, 2)
+        form_grid.addWidget(self.category_edit, 0, 3)
+        form_grid.addWidget(QLabel("抽样方式"), 1, 0)
+        form_grid.addWidget(self.sampling_method_edit, 1, 1)
+        form_grid.addWidget(QLabel("抽样人"), 1, 2)
+        form_grid.addWidget(self.sampler_edit, 1, 3)
+        form_grid.addWidget(QLabel("抽样地点"), 2, 0)
+        form_grid.addWidget(self.sampling_place_edit, 2, 1)
+        form_grid.addWidget(QLabel("抽样日期"), 2, 2)
+        form_grid.addWidget(self.sampling_date, 2, 3)
+        form_grid.addWidget(QLabel("抽样数量"), 3, 0)
+        form_grid.addWidget(self.sampling_qty_edit, 3, 1)
+        form_grid.addWidget(QLabel("抽样基数"), 3, 2)
+        form_grid.addWidget(self.sampling_base_edit, 3, 3)
+        form_grid.addWidget(QLabel("检验员"), 4, 0)
+        form_grid.addWidget(self.inspector_edit, 4, 1)
+        form_grid.addWidget(QLabel("检验依据"), 4, 2)
+        form_grid.addWidget(self.basis_edit, 4, 3)
+        form_grid.addWidget(QLabel("批准人"), 5, 0)
+        form_grid.addWidget(self.approver_edit, 5, 1)
+        form_grid.addWidget(QLabel("签发日期"), 5, 2)
+        form_grid.addWidget(self.issue_date, 5, 3)
+        form_grid.addWidget(QLabel("检验结论"), 6, 0)
+        form_grid.addWidget(self.conclusion_edit, 6, 1, 1, 3)
+        left_layout.addLayout(form_grid)
+
+        # 12 项检验项目表
+        self.items_table = QTableWidget(0, len(ITEM_COLUMNS))
+        self.items_table.setHorizontalHeaderLabels(ITEM_COLUMNS)
+        self.items_table.verticalHeader().setDefaultSectionSize(32)
+        self.items_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        left_layout.addWidget(self.items_table, 1)
+
+        # 操作按钮
+        btn_bar = QHBoxLayout()
+        self.btn_save_draft = QPushButton("保存草稿")
+        self.btn_save_draft.clicked.connect(self.save_draft)
+        self.btn_save_sign = QPushButton("保存并签发")
+        self.btn_save_sign.clicked.connect(self.save_sign)
+        self.btn_print_report = QPushButton("打印预览")
+        self.btn_print_report.clicked.connect(self.on_print_preview)
+        self.btn_export_report = QPushButton("导出 .xlsm")
+        self.btn_export_report.clicked.connect(self.on_export)
+        self.btn_new_report = QPushButton("新建报告")
+        self.btn_new_report.clicked.connect(self.new_report)
+        self.btn_void_report = QPushButton("作废报告")
+        self.btn_void_report.clicked.connect(self._void_current)
+        btn_bar.addWidget(self.btn_save_draft)
+        btn_bar.addWidget(self.btn_save_sign)
+        btn_bar.addWidget(self.btn_print_report)
+        btn_bar.addWidget(self.btn_export_report)
+        btn_bar.addWidget(self.btn_new_report)
+        btn_bar.addWidget(self.btn_void_report)
+        left_layout.addLayout(btn_bar)
+
+        body_split.addWidget(left_box)
+
+        # 右侧：报告列表 + 上游提示
+        right_box = QWidget()
+        right_layout = QVBoxLayout(right_box)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        self.reports_table = DataTable(right_box)
+        self.reports_table.set_columns([
+            {"key": "report_no", "title": "报告编号", "width": 130},
+            {"key": "product_name", "title": "产品", "width": 130},
+            {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "center"},
+            {"key": "batch_no", "title": "批次", "width": 110},
+            {"key": "report_status", "title": "状态", "width": 80, "align": "center"},
+            {"key": "result", "title": "结果", "width": 80, "align": "center"},
+            {"key": "inspector", "title": "检验员", "width": 90},
+            {"key": "issue_date", "title": "签发日期", "width": 100},
+            {"key": "shipped", "title": "已发货", "width": 70, "align": "center", "kind": "bool"},
+            {"key": "locked", "title": "锁定", "width": 70, "align": "center", "kind": "bool"},
+        ])
+        self.reports_table.row_activated.connect(self._open_report)
+        self.upstream_panel = RightPanel(right_box)
+        self.upstream_panel.set_title("上游原粮批次与领用")
+        right_layout.addWidget(QLabel("出厂检验报告列表"))
+        right_layout.addWidget(self.reports_table, 1)
+        right_layout.addWidget(self.upstream_panel, 1)
+
+        body_split.addWidget(right_box)
+        body_split.setStretchFactor(0, 3)
+        body_split.setStretchFactor(1, 2)
+        rep_layout.addWidget(body_split, 1)
+        self.tabs.addTab(self.report_tab, "出厂检验报告")
+
+    # ---------------- 数据加载 ----------------
+
+    def refresh(self):
+        try:
+            self._settings = self.api.get("/api/settings") or {}
+        except ApiError:
+            self._settings = {}
+        self._refresh_records()
+        self._refresh_reports()
+        self._reload_lots()
+        self._render_upstream()
+
+    def _refresh_records(self):
+        try:
+            rows = self.api.get("/api/raw/inbound", params={"limit": 300})
+        except ApiError:
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        self._records = rows
+        self.records_table.set_rows(rows)
+
+    def _refresh_reports(self):
+        try:
+            rows = self.api.get("/api/inspection-reports", params={"limit": 500})
+        except ApiError:
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        self._reports = rows
+        self.reports_table.set_rows(rows)
+
+    def _reload_lots(self):
+        try:
+            self._lots = self.api.get("/api/finished-lots", params={"only_available": 1})
+        except ApiError:
+            self._lots = []
+        if not isinstance(self._lots, list):
+            self._lots = []
+        current = self.lot_combo.currentData()
+        self.lot_combo.blockSignals(True)
+        self.lot_combo.clear()
+        self.lot_combo.addItem("请选择成品批次", None)
+        for lot in self._lots:
+            self.lot_combo.addItem(
+                "%s · %s · 余 %s 吨" % (
+                    lot.get("batch_no") or "", lot.get("product_name") or "",
+                    _fmt_qty(lot.get("qty_remaining"))),
+                lot,
+            )
+            if isinstance(current, dict) and current.get("id") == lot.get("id"):
+                self.lot_combo.setCurrentIndex(self.lot_combo.count() - 1)
+        self.lot_combo.blockSignals(False)
+
+    # ---------------- 报告选择与填表 ----------------
+
+    def _pick_lot(self):
+        from ..widgets.batch_picker import pick_finished_lot
+
+        lot = pick_finished_lot(self, self.api, require_qualified=False)
+        if lot is None:
+            return
+        for i in range(self.lot_combo.count()):
+            data = self.lot_combo.itemData(i)
+            if isinstance(data, dict) and data.get("id") == lot.get("id"):
+                self.lot_combo.setCurrentIndex(i)
+                break
+        self.select_lot(lot.get("id"))
+
+    def select_lot(self, finished_lot_id):
+        """调模板接口填表，返回模板 dict。"""
+        if not finished_lot_id:
+            return None
+        try:
+            template = self.api.get(
+                "/api/inspection-reports/template",
+                params={"finished_lot_id": finished_lot_id},
+            )
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return None
+        report = template.get("report") or {}
+        self._current_lot = template.get("lot") or report
+        self._upstream = template.get("upstream") or {"raw_lots": [], "production": {}}
+        self._items = list(template.get("items") or [])
+        self._fill_report_form(report)
+        self._fill_items_table(self._items)
+        self._render_upstream()
+        self._current_report = None
+        self._set_readonly(False)
+        return template
+
+    def _fill_report_form(self, report):
+        self.report_no_edit.setText(report.get("report_no") or "")
+        self.category_edit.setText(report.get("inspection_category") or "出厂检验")
+        self.sampling_method_edit.setText(report.get("sampling_method") or "随机")
+        self.sampler_edit.setText(report.get("sampler") or "")
+        self.sampling_place_edit.setText(report.get("sampling_place") or "")
+        self.sampling_qty_edit.setText(report.get("sampling_qty") or "")
+        self.sampling_base_edit.setText(report.get("sampling_base") or "")
+        self.inspector_edit.setText(report.get("inspector") or "")
+        self.basis_edit.setText(report.get("inspection_basis") or "")
+        self.approver_edit.setText(report.get("approver") or "")
+        self.conclusion_edit.setPlainText(report.get("conclusion") or "")
+        if report.get("sampling_date"):
+            self.sampling_date.setDate(QDate.fromString(report["sampling_date"], "yyyy-MM-dd"))
+        if report.get("issue_date"):
+            self.issue_date.setDate(QDate.fromString(report["issue_date"], "yyyy-MM-dd"))
+        else:
+            self.issue_date.setDate(QDate.currentDate())
+
+        lot = self._current_lot or {}
+        self.product_name_label.setText(report.get("product_name") or lot.get("product_name") or "")
+        self.spec_label.setText(_fmt_qty(report.get("spec_kg") or lot.get("spec_kg")))
+        self.batch_label.setText(report.get("batch_no") or lot.get("batch_no") or "")
+        self.production_date_label.setText(
+            report.get("production_date") or lot.get("production_date") or "")
+        self.standard_label.setText(report.get("standard") or lot.get("standard") or "")
+        self.grade_label.setText(report.get("quality_grade") or lot.get("quality_grade") or "")
+        self.seq_label.setText(str(lot.get("production_seq") or ""))
+
+    def _fill_items_table(self, items):
+        self.items_table.setRowCount(0)
+        for item in items:
+            row = self.items_table.rowCount()
+            self.items_table.insertRow(row)
+            self.items_table.setItem(row, 0, QTableWidgetItem(str(item.get("line_no") or row + 1)))
+            self.items_table.setItem(row, 1, QTableWidgetItem(item.get("item_name") or ""))
+            self.items_table.setItem(row, 2, QTableWidgetItem(item.get("unit") or ""))
+            self.items_table.setItem(row, 3, QTableWidgetItem(item.get("requirement") or ""))
+            measured = QLineEdit(item.get("measured_value") or "")
+            self.items_table.setCellWidget(row, 4, measured)
+            combo = QComboBox()
+            combo.addItems(["", "合格", "不合格"])
+            conclusion = item.get("conclusion") or ""
+            combo.setCurrentText(conclusion)
+            self.items_table.setCellWidget(row, 5, combo)
+            for col in (0, 1, 2, 3):
+                self.items_table.item(row, col).setFlags(
+                    self.items_table.item(row, col).flags() & ~Qt.ItemIsEditable)
+
+    def fill_report_items(self, measured_value="10.0", conclusion="合格"):
+        """把全部 12 项实测值与单项结论写入当前表格。"""
+        for row in range(self.items_table.rowCount()):
+            measured = self.items_table.cellWidget(row, 4)
+            combo = self.items_table.cellWidget(row, 5)
+            if measured is not None:
+                measured.setText(str(measured_value))
+            if combo is not None:
+                combo.setCurrentText(conclusion)
+
+    def _fill_upstream_panel(self, panel):
+        panel.clear()
+        production = (self._upstream or {}).get("production") or {}
+        if production:
+            panel.add_text(
+                "生产序号 %s · 批次 %s · 质检员 %s" % (
+                    production.get("seq") or "", production.get("batch_no") or "",
+                    production.get("quality_manager") or ""),
+                bold=True,
+            )
+        raw_lots = (self._upstream or {}).get("raw_lots") or []
+        panel.add_clickable_list(
+            "上游原粮批次", raw_lots,
+            lambda raw: "%s · %s · %s 吨" % (
+                raw.get("batch_no") or "", raw.get("variety_name") or "",
+                _fmt_qty(raw.get("qty_in"))),
+        )
+        for raw in raw_lots:
+            for ticket in raw.get("tickets") or []:
+                panel.add_text(
+                    "　检斤单 %s · 农户 %s · 净重 %s 吨" % (
+                        ticket.get("ticket_no") or "", ticket.get("farmer_name") or "",
+                        _fmt_qty(ticket.get("net_weight"))),
+                )
+
+    def _render_upstream(self):
+        self._fill_upstream_panel(self.upstream_panel)
+        ext = self._active_right_panel
+        if ext is not None and not sip.isdeleted(ext) and ext is not self.upstream_panel:
+            self._fill_upstream_panel(ext)
+
+    def _set_upstream_message(self, text):
+        self.upstream_panel.clear()
+        if text:
+            self.upstream_panel.add_text(text)
+        ext = self._active_right_panel
+        if ext is not None and not sip.isdeleted(ext) and ext is not self.upstream_panel:
+            ext.clear()
+            if text:
+                ext.add_text(text)
+
+    # ---------------- 报告加载与保存 ----------------
+
+    def _open_report(self, row):
+        report_id = row.get("id")
+        if not report_id:
+            return
+        try:
+            detail = self.api.get("/api/inspection-reports/%d" % report_id)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._current_report = detail
+        report = detail.get("report") or {}
+        self._items = list(detail.get("items") or [])
+        self._current_lot = report
+        self._fill_report_form(report)
+        self._fill_items_table(self._items)
+        self._upstream = {"raw_lots": [], "production": {}}
+        self._set_upstream_message("已加载报告 %s" % (report.get("report_no") or ""))
+        self._set_readonly(report.get("report_status") == "已签发" or bool(report.get("locked")))
+
+    def _set_readonly(self, readonly):
+        for edit in (self.report_no_edit, self.sampling_method_edit, self.sampler_edit,
+                     self.sampling_place_edit, self.sampling_qty_edit, self.sampling_base_edit,
+                     self.inspector_edit, self.basis_edit, self.approver_edit):
+            edit.setReadOnly(readonly)
+        self.conclusion_edit.setReadOnly(readonly)
+        for row in range(self.items_table.rowCount()):
+            measured = self.items_table.cellWidget(row, 4)
+            combo = self.items_table.cellWidget(row, 5)
+            if measured:
+                measured.setReadOnly(readonly)
+            if combo:
+                combo.setEnabled(not readonly)
+        self.btn_save_draft.setEnabled(not readonly)
+        self.btn_save_sign.setEnabled(not readonly)
+        self.btn_void_report.setEnabled(
+            not readonly and (self.api.user or {}).get("role") == "管理员")
+
+    def _collect_items(self):
+        items = []
+        for row in range(self.items_table.rowCount()):
+            measured = self.items_table.cellWidget(row, 4)
+            combo = self.items_table.cellWidget(row, 5)
+            name_item = self.items_table.item(row, 1)
+            unit_item = self.items_table.item(row, 2)
+            req_item = self.items_table.item(row, 3)
+            items.append({
+                "line_no": row + 1,
+                "item_name": name_item.text() if name_item else "",
+                "unit": unit_item.text() if unit_item else "",
+                "requirement": req_item.text() if req_item else "",
+                "measured_value": measured.text().strip() if measured else "",
+                "conclusion": combo.currentText() if combo else "",
+            })
+        return items
+
+    def submit_report(self, action="sign"):
+        """提交报告，action: draft / sign。返回后端报告 dict。"""
+        report = self._current_report or {}
+        report_obj = report.get("report") if isinstance(report, dict) else None
+        finished_lot_id = (report_obj or {}).get("finished_lot_id")
+        if not finished_lot_id and self._current_lot:
+            finished_lot_id = self._current_lot.get("id")
+        if not finished_lot_id:
+            raise ApiError("请先选择成品批次")
+
+        payload = {
+            "finished_lot_id": finished_lot_id,
+            "report_no": self.report_no_edit.text().strip(),
+            "inspection_category": self.category_edit.text().strip(),
+            "sampling_method": self.sampling_method_edit.text().strip(),
+            "sampler": self.sampler_edit.text().strip(),
+            "sampling_place": self.sampling_place_edit.text().strip(),
+            "sampling_date": self.sampling_date.date().toString("yyyy-MM-dd"),
+            "sampling_qty": self.sampling_qty_edit.text().strip(),
+            "sampling_base": self.sampling_base_edit.text().strip(),
+            "inspector": self.inspector_edit.text().strip(),
+            "inspection_basis": self.basis_edit.text().strip(),
+            "conclusion": self.conclusion_edit.toPlainText().strip(),
+            "approver": self.approver_edit.text().strip(),
+            "issue_date": self.issue_date.date().toString("yyyy-MM-dd"),
+            "action": action,
+            "items": self._collect_items(),
+        }
+
+        if self._current_report and report_obj and report_obj.get("report_status") == "草稿":
+            result = self.api.put(
+                "/api/inspection-reports/%d" % report_obj["id"], payload)
+        else:
+            result = self.api.post("/api/inspection-reports", payload)
+        self._current_report = result if isinstance(result, dict) else {"report": result}
+        self._refresh_reports()
+        return result
+
+    def save_draft(self):
+        try:
+            self.submit_report("draft")
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "草稿已保存")
+
+    def save_sign(self):
+        try:
+            self.submit_report("sign")
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "报告已签发")
+        self._refresh_reports()
+
+    def sign_current(self, report_id=None):
+        rid = report_id
+        if rid is None and self._current_report:
+            rid = (self._current_report.get("report") or {}).get("id")
+        if not rid:
+            dialogs.warn(self, "请先选择要签发的草稿报告")
+            return
+        try:
+            result = self.api.post("/api/inspection-reports/%d/sign" % rid, {})
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._current_report = result
+        self._refresh_reports()
+        dialogs.info(self, "报告已签发")
+
+    def void_report(self, report_id, reason=""):
+        try:
+            result = self.api.post(
+                "/api/inspection-reports/%d/void" % report_id, {"reason": reason or ""})
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return None
+        self._refresh_reports()
+        return result
+
+    def _void_current(self):
+        if not self._current_report:
+            dialogs.warn(self, "请先选择要作废的报告")
+            return
+        report = self._current_report.get("report") or {}
+        if report.get("shipped") or report.get("locked"):
+            dialogs.error(self, "该报告已用于出库，已锁定，不能作废，可新建更正或复检报告")
+            return
+        reason = dialogs.prompt_text(self, "作废原因（选填）", "作废报告") or ""
+        if not dialogs.confirm(self, "确认作废报告 %s？" % (report.get("report_no") or "")):
+            return
+        self.void_report(report.get("id"), reason)
+
+    def new_report(self):
+        self._current_report = None
+        self._current_lot = None
+        self._items = []
+        self.lot_combo.setCurrentIndex(0)
+        self._fill_report_form({})
+        self._fill_items_table([])
+        self._upstream = {"raw_lots": [], "production": {}}
+        self._set_upstream_message(None)
+        self._set_readonly(False)
+
+    def on_save(self):
+        """新建→保存草稿；草稿→保存；已签发→提示新建复检。"""
+        report = self._current_report
+        if report and report.get("report") and report["report"].get("report_status") == "已签发":
+            dialogs.info(self, "已签发报告不能直接修改，请新建复检或更正报告")
+            return
+        if report and report.get("report") and report["report"].get("report_status") == "草稿":
+            try:
+                self.submit_report("draft")
+            except ApiError as exc:
+                dialogs.error(self, exc.message)
+                return
+            dialogs.info(self, "草稿已保存")
+            return
+        self.save_draft()
+
+    # ---------------- 进货查验记录预览与导出 ----------------
+
+    def _show_record_preview(self, row):
+        self.inspection_preview.setHtml(self.build_inspection_print_html(row))
+
+    def _preview_record(self):
+        row = self.records_table.selected_row()
+        if row is None and self._records:
+            row = self._records[0]
+        if row is None:
+            dialogs.warn(self, "暂无进货查验记录")
+            return
+        self.inspection_preview.setHtml(self.build_inspection_print_html(row))
+        printing.preview_html(self, self.build_inspection_print_html(row), "进货查验记录预览")
+
+    def build_inspection_print_html(self, ticket_dict):
+        """进货查验记录 A4 一页 HTML，对齐原模板版式。"""
+        ticket = ticket_dict or {}
+        settings = self._settings
+        verifier = settings.get("inspection_verifier") or settings.get("default_quality_manager") or "许国庆"
+        inspector = settings.get("inspection_inspector") or settings.get("default_keeper") or "李顺志"
+        approver = settings.get("inspection_approver") or settings.get("default_quality_manager") or "许国庆"
+        buyer = ticket.get("buyer") or settings.get("default_buyer") or "李明"
+        inbound_date = ticket.get("inbound_date") or ""
+        cn_date = inbound_date.replace("-", " 年 ", 1) if inbound_date else ""
+
+        return """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>进货查验记录</title>
+<style>
+@page { size: A4 portrait; margin: 18mm 16mm; }
+body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 11pt; }
+h1 { text-align: center; font-size: 20pt; margin: 0 0 4pt; }
+.sub { text-align: center; font-size: 14pt; margin-bottom: 10pt; }
+table.info { width: 100%%; border-collapse: collapse; }
+table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
+.box { border: 1px solid #000; margin-top: 10pt; padding: 8px; min-height: 60pt; }
+.sign { margin-top: 10pt; font-size: 11pt; }
+</style></head>
+<body>
+<h1>进货查验记录</h1>
+<div class="sub">（含原粮、食品相关产品）</div>
+<table class="info">
+  <tr><td style="width:18%%">产品名称</td><td style="width:32%%">%s</td>
+    <td style="width:18%%">批次（生产日期）</td><td style="width:32%%">%s</td></tr>
+  <tr><td>生产单位</td><td>%s</td><td>供货单位</td><td>%s</td></tr>
+  <tr><td>规格型号</td><td>%s</td><td>到货数量（吨）</td><td>%s　采购员：%s</td></tr>
+</table>
+<div class="box"><b>1、产品合格证明文件验证情况（附合格证明）</b><br><br>附农户信息</div>
+<div class="box"><b>2、检验项目及检验结果（附检验报告单）</b><br><br>合格</div>
+<div class="box"><b>判定：</b>经检验 合格　同意入库✔</div>
+<table class="sign" width="100%%">
+  <tr><td>验证人员：%s</td><td style="text-align:right">%s</td></tr>
+  <tr><td>检验人员：%s</td><td style="text-align:right">%s</td></tr>
+  <tr><td>质量负责（食品安全员/总监）人批准：%s</td><td style="text-align:right">%s</td></tr>
+</table>
+</body></html>""" % (
+            _esc(ticket.get("variety_name") or ""), _esc(inbound_date),
+            _esc(ticket.get("farmer_name") or ""), _esc(ticket.get("address") or ""),
+            _esc(ticket.get("variety_name") or ""),
+            _esc(_fmt_qty(ticket.get("net_weight"))), _esc(buyer),
+            _esc(verifier), _esc(cn_date),
+            _esc(inspector), _esc(cn_date),
+            _esc(approver), _esc(cn_date),
+        )
+
+    def export_inspection_to(self, path):
+        result = self.api.download("/api/export/inspection", save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def _export_record(self):
+        path = dialogs.choose_save_path(
+            self, "进货查验记录.xlsm", "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_inspection_to(path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "已导出：%s（%d 字节）" % (result["path"], result["size"]))
+
+    # ---------------- 出厂检验报告打印与导出 ----------------
+
+    def build_report_print_html(self, report=None):
+        """出厂检验报告 A4 纵向 HTML，字段与 Excel 导出一致。"""
+        if report is None:
+            report = self._current_report or {}
+        report_obj = report.get("report") if isinstance(report, dict) else report
+        report_obj = report_obj or {}
+        items = report.get("items") if isinstance(report, dict) else self._items
+        if not items:
+            items = self._items
+
+        company = self._settings.get("company_name") or "五常市志盈米业有限公司"
+        rows_html = ""
+        for idx, item in enumerate(items, start=1):
+            rows_html += (
+                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+                % (
+                    idx, _esc(item.get("item_name") or ""), _esc(item.get("unit") or ""),
+                    _esc(item.get("requirement") or ""), _esc(item.get("measured_value") or ""),
+                    _esc(item.get("conclusion") or ""),
+                )
+            )
+        if not rows_html:
+            rows_html = "<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>"
+
+        def _g(key, default=""):
+            return report_obj.get(key) or default
+
+        return """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>出厂检验报告</title>
+<style>
+@page { size: A4 portrait; margin: 18mm 16mm; }
+body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 10.5pt; }
+h1 { text-align: center; font-size: 18pt; margin: 0 0 4pt; }
+.sub { text-align: center; margin-bottom: 10pt; }
+table { width: 100%%; border-collapse: collapse; }
+table.info td { border: 1px solid #000; padding: 3px 6px; height: 24px; }
+table.items th, table.items td { border: 1px solid #000; padding: 3px 6px; text-align: center; }
+.conclusion { border: 1px solid #000; margin-top: 8pt; padding: 6px; min-height: 40pt; }
+.sign { margin-top: 10pt; }
+</style></head>
+<body>
+<h1>%s</h1>
+<div class="sub">出厂检验报告　报告编号：%s</div>
+<table class="info">
+  <tr><td style="width:18%%">产品名称</td><td>%s</td><td style="width:18%%">规格型号</td><td>%s</td></tr>
+  <tr><td>生产日期</td><td>%s</td><td>生产批次</td><td>%s</td></tr>
+  <tr><td>产品等级</td><td>%s</td><td>执行标准</td><td>%s</td></tr>
+  <tr><td>检验类别</td><td>%s</td><td>抽样方式</td><td>%s</td></tr>
+  <tr><td>抽样人</td><td>%s</td><td>抽样地点</td><td>%s</td></tr>
+  <tr><td>抽样日期</td><td>%s</td><td>抽样数量</td><td>%s</td></tr>
+  <tr><td>抽样基数</td><td>%s</td><td>检验员</td><td>%s</td></tr>
+  <tr><td>检验依据</td><td>%s</td><td>批准人</td><td>%s</td></tr>
+</table>
+<table class="items">
+  <tr><th>序号</th><th>检验项目</th><th>计量单位</th><th>标准要求</th><th>实测值</th><th>单项结论</th></tr>
+  %s
+</table>
+<div class="conclusion"><b>检验结论：</b>%s</div>
+<table class="sign" width="100%%">
+  <tr><td>负责人（批准人）：%s</td><td style="text-align:right">签发日期：%s</td></tr>
+</table>
+</body></html>""" % (
+            _esc(company), _esc(_g("report_no")),
+            _esc(_g("product_name")), _esc(_g("spec_kg")),
+            _esc(_g("production_date")), _esc(_g("batch_no")),
+            _esc(_g("quality_grade")), _esc(_g("standard")),
+            _esc(_g("inspection_category", "出厂检验")), _esc(_g("sampling_method", "随机")),
+            _esc(_g("sampler")), _esc(_g("sampling_place")),
+            _esc(_g("sampling_date")), _esc(_g("sampling_qty")),
+            _esc(_g("sampling_base")), _esc(_g("inspector")),
+            _esc(_g("inspection_basis")), _esc(_g("approver")),
+            rows_html, _esc(_g("conclusion")),
+            _esc(_g("approver")), _esc(_g("issue_date")),
+        )
+
+    def export_report_to(self, report_id, path):
+        result = self.api.download(
+            "/api/inspection-reports/%d/export" % report_id, save_path=path)
+        return {"path": result.get("path"), "size": result.get("size", 0)}
+
+    def on_print_preview(self):
+        printing.preview_html(self, self.build_report_print_html(self._current_report), "出厂检验报告预览")
+
+    def on_export(self):
+        report = self._current_report
+        if not report or not report.get("report"):
+            dialogs.warn(self, "请先选择或保存一份出厂检验报告")
+            return
+        report_obj = report["report"]
+        path = dialogs.choose_save_path(
+            self, "出厂检验报告_%s.xlsm" % report_obj.get("report_no", ""),
+            "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_report_to(report_obj["id"], path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "已导出：%s（%d 字节）" % (result["path"], result["size"]))
+
+    def right_panel_widget(self):
+        # 页面内部的上游面板保留在右侧标签区；主窗口右侧栏单独新建一份，
+        # 避免同一个 QWidget 被两个布局争抢并在切页时随主窗口销毁。
+        panel = RightPanel()
+        panel.set_title("上游原粮批次与领用")
+        self._active_right_panel = panel
+        # 一并刷新内部面板与新外部面板，避免切回后内部面板残留旧内容
+        self._render_upstream()
+        return panel

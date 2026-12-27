@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div class="login-wrap">
+  <div class="login-card">
+    <div class="logo">
+      <b>志盈米业 ERP</b>
+      <span>进销存管理系统 · 局域网版</span>
+    </div>
+    <form id="loginForm">
+      <div class="field">
+        <label for="username">账号</label>
+        <input id="username" type="text" autocomplete="username" placeholder="请输入账号">
+      </div>
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" type="password" autocomplete="current-password" placeholder="请输入密码">
+      </div>
+      <button class="btn btn-primary" id="loginBtn" type="submit">登录</button>
+      <div class="error-msg" id="errMsg"></div>
+    </form>
+  </div>
+</div>
+<script src="/static/js/common.js"></script>
+<script>
+(function () {
+  var form = document.getElementById('loginForm');
+  var err = document.getElementById('errMsg');
+  var btn = document.getElementById('loginBtn');
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    err.textContent = '';
+    var username = document.getElementById('username').value.trim();
+    var password = document.getElementById('password').value;
+    if (!username || !password) { err.textContent = '请输入账号和密码'; return; }
+    btn.disabled = true;
+    btn.textContent = '登录中...';
+    try {
+      await ZY.api('/api/login', { method: 'POST', json: { username: username, password: password } });
+      location.href = '/dashboard';
+    } catch (ex) {
+      err.textContent = ex.message || '登录失败';
+      btn.disabled = false;
+      btn.textContent = '登录';
+    }
+  });
+})();
+</script>
+</body>
+</html>

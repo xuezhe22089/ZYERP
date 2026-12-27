@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>原粮入库 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="card">
+    <div class="card-head"><h2>原粮检斤入库</h2><span class="hint">同一品种同一天自动合并为一个日批次，多张检斤单累计数量与加权均价</span></div>
+    <form id="inboundForm">
+      <div class="form-grid">
+        <div class="field"><label>入库日期</label><input type="date" id="inbound_date" required></div>
+        <div class="field"><label>原粮品种</label><select id="variety_id" required></select></div>
+        <div class="field"><label>农户姓名</label><input type="text" id="farmer_name" placeholder="必填"></div>
+        <div class="field"><label>身份证号</label><input type="text" id="id_card" placeholder="选填"></div>
+        <div class="field"><label>联系电话</label><input type="text" id="phone" placeholder="选填"></div>
+        <div class="field span2"><label>地址</label><input type="text" id="address" placeholder="选填"></div>
+        <div class="field"><label>毛重（吨）</label><input type="number" id="gross_weight" step="0.001" min="0" required></div>
+        <div class="field"><label>皮重（吨）</label><input type="number" id="tare_weight" step="0.001" min="0" value="0" required></div>
+        <div class="field"><label>单价（元/吨）</label><input type="number" id="unit_price" step="0.01" min="0" required></div>
+        <div class="field"><label>管理人</label><input type="text" id="manager" placeholder="选填"></div>
+        <div class="field"><label>经手人</label><input type="text" id="handler" placeholder="默认取系统设置"></div>
+        <div class="field"><label>买受人</label><input type="text" id="buyer" placeholder="默认取系统设置"></div>
+        <div class="field span2"><label>备注</label><input type="text" id="remark" placeholder="选填"></div>
+      </div>
+      <div class="calc-box" id="calcBox">净重：0.000 吨　金额：¥0.00</div>
+      <div class="form-actions">
+        <button class="btn btn-primary" id="saveBtn" type="submit">保存检斤入库</button>
+        <span class="hint">保存后自动更新原粮批次库存与库存流水</span>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>检斤单计算器</h2><span class="hint">元/每吨 = 斤价 × 2000；未手填数量时数量 = 总价款 ÷ 元/每吨</span></div>
+    <div class="form-grid">
+      <div class="field"><label>总价款（元）</label><input type="text" id="calc_total" inputmode="decimal" placeholder="可编辑"></div>
+      <div class="field"><label>单价（元/斤）</label><input type="text" id="calc_jin_price" inputmode="decimal" placeholder="可编辑"></div>
+      <div class="field"><label>元/每吨</label><input type="text" id="calc_ton_price" readonly></div>
+      <div class="field"><label>数量（吨）</label><input type="text" id="calc_qty" inputmode="decimal" placeholder="可手填，不填自动算"></div>
+    </div>
+  </div>
+
+  <div class="card" id="listCard">
+    <div class="card-head"><h2>最近检斤入库记录</h2><span class="hint">显示最近 100 条</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>检斤单号</th><th>入库日期</th><th>品种</th><th>农户</th><th class="num">毛重</th><th class="num">皮重</th><th class="num">净重(吨)</th><th class="num">单价</th><th class="num">金额</th><th>原粮批次</th><th>经手人</th></tr></thead>
+      <tbody id="listBody"><tr><td colspan="11" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try {
+    await ZY.initShell('inbound');
+    if (!ZY.requireRole(['管理员'])) return;
+    var mobile = ZY.isMobile();
+    if (mobile) document.getElementById('listCard').style.display = 'none';
+    document.getElementById('inbound_date').value = ZY.today();
+    var settings = await ZY.api('/api/settings');
+    document.getElementById('handler').value = settings.default_handler || '';
+    document.getElementById('buyer').value = settings.default_buyer || '';
+
+    var varieties = await ZY.api('/api/raw-varieties');
+    var vSel = document.getElementById('variety_id');
+    vSel.innerHTML = '<option value="">请选择</option>' + varieties.map(function (v) {
+      return '<option value="' + v.id + '">' + ZY.esc(v.name) + '（出米率 ' + v.yield_rate + '）</option>';
+    }).join('');
+
+    function updateCalc() {
+      var gross = ZY.num(document.getElementById('gross_weight').value);
+      var tare = ZY.num(document.getElementById('tare_weight').value);
+      var price = ZY.num(document.getElementById('unit_price').value);
+      var net = Math.max(gross - tare, 0);
+      document.getElementById('calcBox').textContent = '净重：' + net.toFixed(3) + ' 吨　金额：¥' + ZY.money(net * price);
+    }
+    ['gross_weight', 'tare_weight', 'unit_price'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', updateCalc);
+    });
+
+    function calcTrim(v, d) {
+      return v.toFixed(d).replace(/0+$/, '').replace(/\.$/, '');
+    }
+    var calcQtyManual = false;
+    function calcUpdate() {
+      var totalEl = document.getElementById('calc_total');
+      var jinEl = document.getElementById('calc_jin_price');
+      var tonEl = document.getElementById('calc_ton_price');
+      var qtyEl = document.getElementById('calc_qty');
+      var totalRaw = totalEl.value.trim();
+      var jinRaw = jinEl.value.trim();
+      var total = Number(totalRaw);
+      var jin = Number(jinRaw);
+      if (jinRaw !== '' && !isNaN(jin)) {
+        tonEl.value = calcTrim(jin * 2000, 2);
+      } else {
+        tonEl.value = '';
+      }
+      var tonRaw = tonEl.value.trim();
+      var ton = Number(tonRaw);
+      if (!calcQtyManual) {
+        if (totalRaw !== '' && !isNaN(total) && tonRaw !== '' && !isNaN(ton) && ton !== 0) {
+          qtyEl.value = calcTrim(total / ton, 3);
+        } else {
+          qtyEl.value = '';
+        }
+      }
+    }
+    ['calc_total', 'calc_jin_price'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', calcUpdate);
+    });
+    var calcQtyEl = document.getElementById('calc_qty');
+    calcQtyEl.addEventListener('input', function () {
+      calcQtyManual = calcQtyEl.value.trim() !== '';
+      if (!calcQtyManual) calcUpdate();
+    });
+
+    async function loadList() {
+      var rows = await ZY.api('/api/raw/inbound');
+      var html = '';
+      rows.slice(0, 100).forEach(function (r) {
+        html += '<tr><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
+          '<td class="num">' + Number(r.gross_weight).toFixed(3) + '</td><td class="num">' + Number(r.tare_weight).toFixed(3) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(3) + '</b></td>' +
+          '<td class="num">' + ZY.money(r.unit_price) + '</td><td class="num">' + ZY.money(r.amount) + '</td><td>' + ZY.esc(r.batch_no || '') + '</td><td>' + ZY.esc(r.handler || '') + '</td></tr>';
+      });
+      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="11" class="empty">暂无入库记录</td></tr>';
+    }
+    if (!mobile) await loadList();
+
+    document.getElementById('inboundForm').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var btn = document.getElementById('saveBtn');
+      var payload = {
+        inbound_date: document.getElementById('inbound_date').value,
+        variety_id: parseInt(vSel.value, 10),
+        farmer_name: document.getElementById('farmer_name').value.trim(),
+        id_card: document.getElementById('id_card').value.trim(),
+        phone: document.getElementById('phone').value.trim(),
+        address: document.getElementById('address').value.trim(),
+        gross_weight: ZY.num(document.getElementById('gross_weight').value),
+        tare_weight: ZY.num(document.getElementById('tare_weight').value),
+        unit_price: ZY.num(document.getElementById('unit_price').value),
+        manager: document.getElementById('manager').value.trim(),
+        handler: document.getElementById('handler').value.trim(),
+        buyer: document.getElementById('buyer').value.trim(),
+        remark: document.getElementById('remark').value.trim()
+      };
+      if (!payload.variety_id) { ZY.toast('请选择原粮品种'); return; }
+      if (!payload.farmer_name) { ZY.toast('请填写农户姓名'); return; }
+      if (payload.gross_weight <= 0) { ZY.toast('毛重必须大于 0'); return; }
+      btn.disabled = true; btn.textContent = '保存中...';
+      try {
+        var res = null;
+        try {
+          res = await ZY.api('/api/raw/inbound', { method: 'POST', json: payload });
+        } catch (ex1) {
+          if (ex1 && ex1.status === 409) {
+            if (!window.confirm(ex1.message + '\n\n点“确定”继续按相同皮重录入，点“取消”返回修改。')) throw ex1;
+            payload.confirm_duplicate_tare = true;
+            res = await ZY.api('/api/raw/inbound', { method: 'POST', json: payload });
+          } else { throw ex1; }
+        }
+        ZY.toast('已入库：' + res.ticket_no);
+        ['gross_weight', 'tare_weight', 'unit_price', 'farmer_name', 'id_card', 'phone', 'address', 'remark'].forEach(function (id) {
+          var el = document.getElementById(id);
+          el.value = (id === 'tare_weight') ? '0' : '';
+        });
+        updateCalc();
+        if (!mobile) await loadList();
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false; btn.textContent = '保存检斤入库';
+    });
+  } catch (e) { ZY.toast(e.message); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "exclude": [
+    ".venv38/",
+    ".python38/",
+    ".spannercg/",
+    "dist/",
+    "build/",
+    "backups/",
+    "data/",
+    "tools/",
+    "ui_mockups/",
+    "docs/",
+    "__pycache__/",
+    "*.pyc"
+  ]
+}

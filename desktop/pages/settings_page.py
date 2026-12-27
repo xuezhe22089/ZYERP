@@ -1,0 +1,714 @@
+# -*- coding: utf-8 -*-
+"""系统管理页面（契约 5.3）：产品 / 品种 / 用户 / 配置 / 日志 / 备份恢复。
+
+类: SettingsPage(BasePage)
+构造: SettingsPage(api, main_window)
+信号: relogin_required
+"""
+
+import csv
+import os
+
+from PyQt5.QtCore import Qt, QDate, pyqtSignal
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
+    QPushButton, QComboBox, QCheckBox, QTabWidget, QDialog, QDialogButtonBox,
+    QGroupBox, QDateEdit,
+)
+
+from ..api_client import ApiError
+from ..widgets.base_page import BasePage
+from ..widgets.data_table import DataTable
+from ..widgets import dialogs
+from .. import theme as T
+
+
+class SettingsPage(BasePage):
+    """系统管理：六个子页。"""
+
+    module_key = "settings"
+    relogin_required = pyqtSignal()
+
+    def __init__(self, api, main_window):
+        super(SettingsPage, self).__init__(api, main_window)
+        self._products = []
+        self._varieties = []
+        self._users = []
+        self._logs = []
+        self._backups = []
+        self._db_info = {}
+        self._settings = {}
+        self._build_ui()
+        self.refresh()
+
+    # ---------------- 界面 ----------------
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
+        layout.setSpacing(T.SPACE_CARD_GAP)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+
+        self._build_products_tab()
+        self._build_varieties_tab()
+        self._build_users_tab()
+        self._build_settings_tab()
+        self._build_logs_tab()
+        self._build_backup_tab()
+
+    # 产品资料
+    def _build_products_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        self.btn_add_product = QPushButton("新增产品")
+        self.btn_add_product.clicked.connect(self._add_product_dialog)
+        self.btn_edit_product = QPushButton("编辑产品")
+        self.btn_edit_product.clicked.connect(self._edit_product_dialog)
+        self.btn_toggle_product = QPushButton("启用 / 停用")
+        self.btn_toggle_product.clicked.connect(self._toggle_product)
+        bar.addWidget(self.btn_add_product)
+        bar.addWidget(self.btn_edit_product)
+        bar.addWidget(self.btn_toggle_product)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        self.products_table = DataTable(page)
+        self.products_table.set_columns([
+            {"key": "id", "title": "ID", "width": 60, "align": "center"},
+            {"key": "name", "title": "产品名称", "width": 180},
+            {"key": "spec_kg", "title": "规格(kg)", "width": 90, "align": "center"},
+            {"key": "spec_jin", "title": "规格(斤)", "width": 90, "align": "center"},
+            {"key": "standard", "title": "执行标准", "width": 110},
+            {"key": "eagle_mark", "title": "鹰标", "width": 70, "align": "center", "kind": "bool"},
+            {"key": "quality_grade", "title": "质量等级", "width": 90},
+            {"key": "active", "title": "启用", "width": 70, "align": "center", "kind": "bool"},
+        ])
+        vbox.addWidget(self.products_table, 1)
+        self.tabs.addTab(page, "产品资料")
+
+    # 原粮品种
+    def _build_varieties_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        self.btn_add_variety = QPushButton("新增品种")
+        self.btn_add_variety.clicked.connect(self._add_variety_dialog)
+        self.btn_edit_variety = QPushButton("编辑品种")
+        self.btn_edit_variety.clicked.connect(self._edit_variety_dialog)
+        self.btn_toggle_variety = QPushButton("启用 / 停用")
+        self.btn_toggle_variety.clicked.connect(self._toggle_variety)
+        bar.addWidget(self.btn_add_variety)
+        bar.addWidget(self.btn_edit_variety)
+        bar.addWidget(self.btn_toggle_variety)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        self.varieties_table = DataTable(page)
+        self.varieties_table.set_columns([
+            {"key": "id", "title": "ID", "width": 60, "align": "center"},
+            {"key": "name", "title": "原粮品种", "width": 200},
+            {"key": "yield_rate", "title": "出米率", "width": 100, "align": "center"},
+            {"key": "active", "title": "启用", "width": 70, "align": "center", "kind": "bool"},
+        ])
+        vbox.addWidget(self.varieties_table, 1)
+        self.tabs.addTab(page, "原粮品种")
+
+    # 用户账号
+    def _build_users_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        self.btn_add_user = QPushButton("新增用户")
+        self.btn_add_user.clicked.connect(self._add_user_dialog)
+        self.btn_edit_user = QPushButton("编辑用户")
+        self.btn_edit_user.clicked.connect(self._edit_user_dialog)
+        self.btn_reset_pwd = QPushButton("重置密码")
+        self.btn_reset_pwd.clicked.connect(self._reset_password)
+        self.btn_toggle_user = QPushButton("启用 / 停用")
+        self.btn_toggle_user.clicked.connect(self._toggle_user)
+        bar.addWidget(self.btn_add_user)
+        bar.addWidget(self.btn_edit_user)
+        bar.addWidget(self.btn_reset_pwd)
+        bar.addWidget(self.btn_toggle_user)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        self.users_table = DataTable(page)
+        self.users_table.set_columns([
+            {"key": "id", "title": "ID", "width": 60, "align": "center"},
+            {"key": "username", "title": "账号", "width": 120},
+            {"key": "display_name", "title": "姓名", "width": 120},
+            {"key": "role", "title": "角色", "width": 90, "align": "center"},
+            {"key": "enabled", "title": "状态", "width": 80, "align": "center", "kind": "bool"},
+            {"key": "created_at", "title": "创建时间", "width": 160},
+        ])
+        vbox.addWidget(self.users_table, 1)
+        self.tabs.addTab(page, "用户账号")
+
+    # 系统配置
+    def _build_settings_tab(self):
+        page = QWidget()
+        grid = QGridLayout(page)
+        grid.setSpacing(8)
+        self.setting_edits = {}
+        fields = [
+            ("company_name", "公司名称"),
+            ("default_quality_manager", "默认质量负责人"),
+            ("default_buyer", "默认采购员"),
+            ("default_handler", "默认经手人"),
+            ("default_keeper", "默认保管员"),
+            ("inspection_verifier", "进货查验验证人员"),
+            ("inspection_inspector", "检验人员"),
+            ("inspection_approver", "出厂检验批准人"),
+            ("default_sampling_place", "默认抽样地点"),
+            ("stock_warn_raw_tons", "原粮预警阈值（吨，空为不启用）"),
+            ("stock_warn_finished_tons", "成品预警阈值（吨，空为不启用）"),
+        ]
+        for idx, (key, label) in enumerate(fields):
+            edit = QLineEdit()
+            self.setting_edits[key] = edit
+            grid.addWidget(QLabel(label), idx, 0)
+            grid.addWidget(edit, idx, 1)
+        self.btn_save_settings = QPushButton("保存设置")
+        self.btn_save_settings.clicked.connect(self._save_settings)
+        grid.addWidget(self.btn_save_settings, len(fields), 1)
+        self.tabs.addTab(page, "系统配置")
+
+    # 操作日志
+    def _build_logs_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        filter_bar = QHBoxLayout()
+        self.log_user_edit = QLineEdit()
+        self.log_user_edit.setPlaceholderText("账号")
+        self.log_action_edit = QLineEdit()
+        self.log_action_edit.setPlaceholderText("操作类型")
+        self.log_start = QDateEdit()
+        self.log_start.setCalendarPopup(True)
+        self.log_start.setDisplayFormat("yyyy-MM-dd")
+        self.log_start.setDate(QDate(1752, 1, 1))
+        self.log_end = QDateEdit()
+        self.log_end.setCalendarPopup(True)
+        self.log_end.setDisplayFormat("yyyy-MM-dd")
+        self.log_end.setDate(QDate(1752, 1, 1))
+        self.btn_log_search = QPushButton("筛选")
+        self.btn_log_search.clicked.connect(self._refresh_logs)
+        self.btn_log_export = QPushButton("导出日志 CSV")
+        self.btn_log_export.clicked.connect(self._export_logs)
+        filter_bar.addWidget(QLabel("账号"))
+        filter_bar.addWidget(self.log_user_edit)
+        filter_bar.addWidget(QLabel("操作"))
+        filter_bar.addWidget(self.log_action_edit)
+        filter_bar.addWidget(QLabel("开始"))
+        filter_bar.addWidget(self.log_start)
+        filter_bar.addWidget(QLabel("结束"))
+        filter_bar.addWidget(self.log_end)
+        filter_bar.addWidget(self.btn_log_search)
+        filter_bar.addWidget(self.btn_log_export)
+        filter_bar.addStretch(1)
+        vbox.addLayout(filter_bar)
+        self.logs_table = DataTable(page)
+        self.logs_table.set_columns([
+            {"key": "ts", "title": "时间", "width": 160},
+            {"key": "username", "title": "账号", "width": 110},
+            {"key": "role", "title": "角色", "width": 90, "align": "center"},
+            {"key": "action", "title": "操作", "width": 140},
+            {"key": "detail", "title": "详情", "width": 300},
+        ])
+        vbox.addWidget(self.logs_table, 1)
+        self.tabs.addTab(page, "操作日志")
+
+    # 备份恢复
+    def _build_backup_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        self.db_info_label = QLabel("")
+        self.db_info_label.setWordWrap(True)
+        vbox.addWidget(self.db_info_label)
+        bar = QHBoxLayout()
+        self.btn_backup_now = QPushButton("立即备份数据库")
+        self.btn_backup_now.clicked.connect(self.create_backup)
+        self.btn_restore = QPushButton("从选中备份恢复")
+        self.btn_restore.clicked.connect(self._restore_selected_dialog)
+        bar.addWidget(self.btn_backup_now)
+        bar.addWidget(self.btn_restore)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        self.backups_table = DataTable(page)
+        self.backups_table.set_columns([
+            {"key": "name", "title": "备份文件名", "width": 260},
+            {"key": "size", "title": "大小(字节)", "width": 110, "align": "right"},
+            {"key": "mtime", "title": "备份时间", "width": 160},
+        ])
+        vbox.addWidget(self.backups_table, 1)
+        self.tabs.addTab(page, "备份恢复")
+
+    # ---------------- 数据加载 ----------------
+
+    def refresh(self):
+        self._refresh_products()
+        self._refresh_varieties()
+        self._refresh_users()
+        self._refresh_settings()
+        self._refresh_logs()
+        self._refresh_backups()
+
+    def _refresh_products(self):
+        try:
+            rows = self.api.get("/api/products", params={"include_inactive": 1})
+        except ApiError:
+            rows = []
+        self._products = rows if isinstance(rows, list) else []
+        self.products_table.set_rows(self._products)
+
+    def _refresh_varieties(self):
+        try:
+            rows = self.api.get("/api/raw-varieties", params={"include_inactive": 1})
+        except ApiError:
+            rows = []
+        self._varieties = rows if isinstance(rows, list) else []
+        self.varieties_table.set_rows(self._varieties)
+
+    def _refresh_users(self):
+        try:
+            rows = self.api.get("/api/users")
+        except ApiError:
+            rows = []
+        self._users = rows if isinstance(rows, list) else []
+        self.users_table.set_rows(self._users)
+
+    def _refresh_settings(self):
+        try:
+            self._settings = self.api.get("/api/settings") or {}
+        except ApiError:
+            self._settings = {}
+        for key, edit in self.setting_edits.items():
+            edit.setText(self._settings.get(key) or "")
+
+    def _refresh_logs(self):
+        params = {"limit": 500}
+        username = self.log_user_edit.text().strip()
+        action = self.log_action_edit.text().strip()
+        start = self.log_start.date()
+        end = self.log_end.date()
+        if username:
+            params["username"] = username
+        if action:
+            params["action"] = action
+        if start > QDate(1900, 1, 1):
+            params["start_date"] = start.toString("yyyy-MM-dd")
+        if end > QDate(1900, 1, 1):
+            params["end_date"] = end.toString("yyyy-MM-dd")
+        try:
+            rows = self.api.get("/api/logs", params=params)
+        except ApiError:
+            rows = []
+        self._logs = rows if isinstance(rows, list) else []
+        self.logs_table.set_rows(self._logs)
+
+    def _refresh_backups(self):
+        try:
+            data = self.api.get("/api/admin/backups")
+        except ApiError:
+            data = {}
+        self._db_info = data.get("db") or {}
+        self._backups = data.get("backups") or []
+        self.backups_table.set_rows(self._backups)
+        db = self._db_info
+        self.db_info_label.setText(
+            "数据目录：%s　数据库大小：%s 字节　最近备份：%s" % (
+                db.get("data_dir") or "-", db.get("db_size") or "-",
+                db.get("last_backup") or "-")
+        )
+
+    # ---------------- 产品 ----------------
+
+    def add_product(self, values):
+        result = self.api.post("/api/products", values)
+        self._refresh_products()
+        self.data_changed.emit()
+        return result
+
+    def update_product(self, pid, values):
+        result = self.api.put("/api/products/%d" % pid, values)
+        self._refresh_products()
+        self.data_changed.emit()
+        return result
+
+    def _add_product_dialog(self):
+        values = self._product_dialog(None)
+        if values is None:
+            return
+        try:
+            self.add_product(values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "产品已新增")
+
+    def _edit_product_dialog(self):
+        row = self.products_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择要编辑的产品")
+            return
+        values = self._product_dialog(row)
+        if values is None:
+            return
+        try:
+            self.update_product(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "产品已更新")
+
+    def _product_dialog(self, row):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("产品资料")
+        form = QGridLayout(dlg)
+        name_edit = QLineEdit(row.get("name") if row else "")
+        spec_edit = QLineEdit(str(row.get("spec_kg") if row else ""))
+        standard_combo = QComboBox()
+        standard_combo.addItems(["GB/T19266", "GB/T1354"])
+        if row:
+            standard_combo.setCurrentText(row.get("standard") or "GB/T1354")
+        eagle_check = QCheckBox("使用鹰标")
+        eagle_check.setChecked(bool(row.get("eagle_mark")) if row else False)
+        grade_edit = QLineEdit(row.get("quality_grade") if row else "一等")
+        active_check = QCheckBox("启用")
+        active_check.setChecked(bool(row.get("active")) if row else True)
+        form.addWidget(QLabel("产品名称"), 0, 0)
+        form.addWidget(name_edit, 0, 1)
+        form.addWidget(QLabel("规格(kg)"), 1, 0)
+        form.addWidget(spec_edit, 1, 1)
+        form.addWidget(QLabel("执行标准"), 2, 0)
+        form.addWidget(standard_combo, 2, 1)
+        form.addWidget(QLabel("质量等级"), 3, 0)
+        form.addWidget(grade_edit, 3, 1)
+        form.addWidget(eagle_check, 4, 0)
+        form.addWidget(active_check, 4, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 5, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        try:
+            spec_kg = float(spec_edit.text().strip())
+        except ValueError:
+            dialogs.error(self, "规格必须是数字")
+            return None
+        values = {
+            "name": name_edit.text().strip(),
+            "spec_kg": spec_kg,
+            "standard": standard_combo.currentText(),
+            "eagle_mark": eagle_check.isChecked(),
+            "quality_grade": grade_edit.text().strip() or "一等",
+            "active": active_check.isChecked(),
+        }
+        if not values["name"]:
+            dialogs.error(self, "请填写产品名称")
+            return None
+        return values
+
+    def _toggle_product(self):
+        row = self.products_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择产品")
+            return
+        values = dict(row)
+        values["active"] = not bool(row.get("active"))
+        try:
+            self.update_product(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+
+    # ---------------- 原粮品种 ----------------
+
+    def update_variety(self, vid, values):
+        result = self.api.put("/api/raw-varieties/%d" % vid, values)
+        self._refresh_varieties()
+        self.data_changed.emit()
+        return result
+
+    def _add_variety_dialog(self):
+        values = self._variety_dialog(None)
+        if values is None:
+            return
+        try:
+            self.api.post("/api/raw-varieties", values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._refresh_varieties()
+        self.data_changed.emit()
+        dialogs.info(self, "品种已新增")
+
+    def _edit_variety_dialog(self):
+        row = self.varieties_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择品种")
+            return
+        values = self._variety_dialog(row)
+        if values is None:
+            return
+        try:
+            self.update_variety(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "品种已更新")
+
+    def _variety_dialog(self, row):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("原粮品种")
+        form = QGridLayout(dlg)
+        name_edit = QLineEdit(row.get("name") if row else "")
+        rate_edit = QLineEdit(str(row.get("yield_rate") if row else ""))
+        active_check = QCheckBox("启用")
+        active_check.setChecked(bool(row.get("active")) if row else True)
+        form.addWidget(QLabel("品种名称"), 0, 0)
+        form.addWidget(name_edit, 0, 1)
+        form.addWidget(QLabel("出米率（0~1）"), 1, 0)
+        form.addWidget(rate_edit, 1, 1)
+        form.addWidget(active_check, 2, 0)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 3, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        try:
+            yield_rate = float(rate_edit.text().strip())
+        except ValueError:
+            dialogs.error(self, "出米率必须是数字")
+            return None
+        if not (0 < yield_rate <= 1):
+            dialogs.error(self, "出米率需在 0 到 1 之间")
+            return None
+        values = {
+            "name": name_edit.text().strip(),
+            "yield_rate": yield_rate,
+            "active": active_check.isChecked(),
+        }
+        if not values["name"]:
+            dialogs.error(self, "请填写品种名称")
+            return None
+        return values
+
+    def _toggle_variety(self):
+        row = self.varieties_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择品种")
+            return
+        values = dict(row)
+        values["active"] = not bool(row.get("active"))
+        try:
+            self.update_variety(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+
+    # ---------------- 用户 ----------------
+
+    def update_user(self, uid, values):
+        result = self.api.put("/api/users/%d" % uid, values)
+        self._refresh_users()
+        return result
+
+    def _add_user_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("新增用户")
+        form = QGridLayout(dlg)
+        name_edit = QLineEdit()
+        display_edit = QLineEdit()
+        pwd_edit = QLineEdit()
+        pwd_edit.setEchoMode(QLineEdit.Password)
+        role_combo = QComboBox()
+        role_combo.addItems(["管理员", "生产员", "出库员"])
+        form.addWidget(QLabel("账号"), 0, 0)
+        form.addWidget(name_edit, 0, 1)
+        form.addWidget(QLabel("姓名"), 1, 0)
+        form.addWidget(display_edit, 1, 1)
+        form.addWidget(QLabel("初始密码"), 2, 0)
+        form.addWidget(pwd_edit, 2, 1)
+        form.addWidget(QLabel("角色"), 3, 0)
+        form.addWidget(role_combo, 3, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 4, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        username = name_edit.text().strip()
+        password = pwd_edit.text()
+        if not username:
+            dialogs.error(self, "请填写账号")
+            return
+        if len(password) < 6:
+            dialogs.error(self, "密码至少 6 位")
+            return
+        try:
+            self.api.post("/api/users", {
+                "username": username,
+                "display_name": display_edit.text().strip(),
+                "password": password,
+                "role": role_combo.currentText(),
+            })
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._refresh_users()
+        dialogs.info(self, "用户已新增")
+
+    def _edit_user_dialog(self):
+        row = self.users_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择用户")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("编辑用户")
+        form = QGridLayout(dlg)
+        display_edit = QLineEdit(row.get("display_name") or "")
+        role_combo = QComboBox()
+        role_combo.addItems(["管理员", "生产员", "出库员"])
+        role_combo.setCurrentText(row.get("role") or "出库员")
+        enabled_check = QCheckBox("启用")
+        enabled_check.setChecked(bool(row.get("enabled")))
+        form.addWidget(QLabel("账号"), 0, 0)
+        form.addWidget(QLabel(row.get("username") or ""), 0, 1)
+        form.addWidget(QLabel("姓名"), 1, 0)
+        form.addWidget(display_edit, 1, 1)
+        form.addWidget(QLabel("角色"), 2, 0)
+        form.addWidget(role_combo, 2, 1)
+        form.addWidget(enabled_check, 3, 0)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 4, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        values = {
+            "display_name": display_edit.text().strip(),
+            "role": role_combo.currentText(),
+            "enabled": enabled_check.isChecked(),
+        }
+        try:
+            self.update_user(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "用户已更新")
+
+    def _toggle_user(self):
+        row = self.users_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择用户")
+            return
+        values = {
+            "display_name": row.get("display_name") or "",
+            "role": row.get("role") or "出库员",
+            "enabled": not bool(row.get("enabled")),
+        }
+        try:
+            self.update_user(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+
+    def _reset_password(self):
+        row = self.users_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择用户")
+            return
+        password = dialogs.prompt_text(self, "新密码（至少 6 位）", "重置密码")
+        if password is None:
+            return
+        if len(password) < 6:
+            dialogs.error(self, "密码至少 6 位")
+            return
+        try:
+            self.api.post("/api/users/%d/reset-password" % row["id"], {"new_password": password})
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "密码已重置")
+
+    # ---------------- 系统配置 ----------------
+
+    def save_settings(self, values):
+        result = self.api.put("/api/settings", values)
+        self._refresh_settings()
+        return result
+
+    def _save_settings(self):
+        values = {}
+        for key, edit in self.setting_edits.items():
+            values[key] = edit.text().strip()
+        try:
+            self.save_settings(values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "系统设置已保存")
+
+    # ---------------- 日志导出 ----------------
+
+    def export_logs_to(self, path):
+        rows = self._logs
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["时间", "账号", "角色", "操作", "详情"])
+            for row in rows:
+                writer.writerow([
+                    row.get("ts") or "", row.get("username") or "",
+                    row.get("role") or "", row.get("action") or "",
+                    row.get("detail") or "",
+                ])
+        return {"path": path, "size": os.path.getsize(path)}
+
+    def _export_logs(self):
+        path = dialogs.choose_save_path(
+            self, "操作日志.csv", "CSV 文件 (*.csv);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            result = self.export_logs_to(path)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "日志已导出：%s（%d 字节）" % (result["path"], result["size"]))
+
+    # ---------------- 备份恢复 ----------------
+
+    def create_backup(self):
+        try:
+            result = self.api.post("/api/admin/backup", {})
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return None
+        self._refresh_backups()
+        dialogs.info(self, "备份完成：%s" % result.get("file", ""))
+        return result
+
+    def restore_selected(self, filename):
+        result = self.api.post("/api/admin/restore", {"file": filename})
+        self._refresh_backups()
+        if result and result.get("relogin_required"):
+            self.relogin_required.emit()
+        return result
+
+    def _restore_selected_dialog(self):
+        row = self.backups_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择要恢复的备份文件")
+            return
+        filename = row.get("name")
+        if not dialogs.confirm(
+            self,
+            "恢复备份将覆盖当前数据库，系统会先自动备份当前数据。\n确认恢复 %s？" % filename,
+            "恢复备份确认",
+        ):
+            return
+        try:
+            result = self.restore_selected(filename)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "备份已恢复：%s，请重新登录" % (result.get("restored") or filename))

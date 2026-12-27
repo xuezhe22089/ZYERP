@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>库存查询 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="tabs">
+    <button type="button" class="tab-btn active" data-tab="raw">原粮批次库存</button>
+    <button type="button" class="tab-btn" data-tab="finished">成品批次库存</button>
+    <button type="button" class="tab-btn" data-tab="ledger">库存流水</button>
+  </div>
+
+  <div class="card tab-panel active" id="panel-raw">
+    <div class="card-head"><h2>原粮批次库存</h2><span class="hint">同一品种同一天合并为一个日批次，单位：吨</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>批次日期</th><th>批次编号</th><th>原粮品种</th><th class="num">出米率</th><th class="num">累计入库</th><th class="num">已领用</th><th class="num">当前剩余</th><th class="num">加权均价</th></tr></thead>
+      <tbody id="rawBody"><tr><td colspan="8" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card tab-panel" id="panel-finished">
+    <div class="card-head"><h2>成品批次库存</h2><span class="hint">每条生产记录对应一个成品批次，出库时手动选择批次扣减</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>生产日期</th><th>批次号</th><th>产品名称</th><th class="num">规格</th><th>执行标准</th><th class="center">鹰标</th><th>质量等级</th><th class="num">入库(吨)</th><th class="num">剩余(吨)</th><th class="num">约可装袋数</th></tr></thead>
+      <tbody id="finishedBody"><tr><td colspan="10" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card tab-panel" id="panel-ledger">
+    <div class="card-head"><h2>库存流水</h2><span class="hint">最近 300 条，按时间倒序</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th>类别</th><th>名称</th><th>批次</th><th>变更类型</th><th class="center">方向</th><th class="num">数量(吨)</th><th>来源单号</th><th>操作人</th><th>备注</th></tr></thead>
+      <tbody id="ledgerBody"><tr><td colspan="10" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try {
+    await ZY.initShell('inventory');
+    var tabs = document.querySelectorAll('.tab-btn');
+    Array.prototype.forEach.call(tabs, function (btn) {
+      btn.addEventListener('click', function () {
+        Array.prototype.forEach.call(tabs, function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        Array.prototype.forEach.call(document.querySelectorAll('.tab-panel'), function (p) { p.classList.remove('active'); });
+        document.getElementById('panel-' + btn.getAttribute('data-tab')).classList.add('active');
+      });
+    });
+
+    var rawLots = await ZY.api('/api/raw/lots');
+    var rhtml = '';
+    rawLots.forEach(function (l) {
+      rhtml += '<tr><td>' + ZY.esc(l.batch_date) + '</td><td>' + ZY.esc(l.batch_no) + '</td><td>' + ZY.esc(l.variety_name) + '</td><td class="num">' + l.yield_rate + '</td>' +
+        '<td class="num">' + ZY.tons(l.qty_in) + '</td><td class="num">' + ZY.tons(l.qty_used) + '</td><td class="num"><b>' + ZY.tons(l.qty_remaining) + '</b></td><td class="num">' + ZY.money(l.avg_price) + '</td></tr>';
+    });
+    document.getElementById('rawBody').innerHTML = rhtml || '<tr><td colspan="8" class="empty">暂无原粮批次库存</td></tr>';
+
+    var finLots = await ZY.api('/api/finished-lots');
+    var fhtml = '';
+    finLots.forEach(function (l) {
+      var bags = Math.floor(ZY.num(l.qty_remaining) * 2000 / ZY.num(l.spec_jin) + 1e-6);
+      var remainClass = ZY.num(l.qty_remaining) <= 0.0005 ? 'badge badge-muted' : 'badge';
+      fhtml += '<tr><td>' + ZY.esc(l.production_date) + '</td><td><b>' + ZY.esc(l.batch_no) + '</b></td><td>' + ZY.esc(l.product_name) + '</td><td class="num">' + l.spec_kg + 'kg</td>' +
+        '<td>' + ZY.esc(l.standard) + '</td><td class="center">' + (l.eagle_mark ? '是' : '否') + '</td><td>' + ZY.esc(l.quality_grade) + '</td>' +
+        '<td class="num">' + ZY.tons(l.qty_in) + '</td><td class="num"><span class="' + remainClass + '">' + ZY.tons(l.qty_remaining) + '</span></td><td class="num">' + bags + '</td></tr>';
+    });
+    document.getElementById('finishedBody').innerHTML = fhtml || '<tr><td colspan="10" class="empty">暂无成品批次库存</td></tr>';
+
+    var ledger = await ZY.api('/api/stock-ledger?limit=300');
+    var lhtml = '';
+    ledger.forEach(function (r) {
+      var dirBadge = r.direction === 'in' ? 'badge' : 'badge badge-warn';
+      lhtml += '<tr><td class="hint">' + ZY.esc(r.ts) + '</td><td>' + (r.item_type === 'raw' ? '原粮' : '成品') + '</td><td>' + ZY.esc(r.item_name) + '</td><td>' + ZY.esc(r.batch_no) + '</td>' +
+        '<td>' + ZY.esc(r.change_type) + '</td><td class="center"><span class="' + dirBadge + '">' + (r.direction === 'in' ? '入库' : '出库') + '</span></td>' +
+        '<td class="num">' + ZY.tons(r.qty) + '</td><td>' + ZY.esc(r.source_no) + '</td><td>' + ZY.esc(r.operator) + '</td><td class="hint">' + ZY.esc(r.remark || '') + '</td></tr>';
+    });
+    document.getElementById('ledgerBody').innerHTML = lhtml || '<tr><td colspan="10" class="empty">暂无库存流水</td></tr>';
+  } catch (e) { ZY.toast(e.message); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1496 @@
+import io
+import zipfile
+from datetime import datetime
+from html import escape
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.pagebreak import Break
+
+THIN = Side(style="thin", color="000000")
+BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+CENTER_NW = Alignment(horizontal="center", vertical="center")
+LEFT_CENTER = Alignment(horizontal="left", vertical="center")
+FONT_SONG = "宋体"
+
+OUTBOUND_WIDTHS = {
+    "A": 15.109375,
+    "B": 9.77734375,
+    "C": 10.109375,
+    "D": 13.0,
+    "E": 13.109375,
+    "F": 13.0,
+    "G": 10.77734375,
+}
+OUTBOUND_BLOCK_ROWS = 15
+
+XLSX_MAIN_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+XLSM_MAIN_CT = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+XLSM_MEDIA_TYPE = "application/vnd.ms-excel.sheet.macroEnabled.12"
+
+
+def parse_excel_date(value):
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return value or ""
+
+
+def general_num(v):
+    if v is None or v == "":
+        return ""
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if abs(f - round(f)) < 1e-9:
+            return str(int(round(f)))
+        return ("%.3f" % f).rstrip("0").rstrip(".")
+    return str(v)
+
+
+def write_outbound_block(ws, order, start_row):
+    base = start_row - 1
+    f11 = Font(name=FONT_SONG, size=11)
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+
+    title_row = base + 1
+    ws.merge_cells(start_row=title_row, start_column=1, end_row=title_row, end_column=7)
+    ws.cell(row=title_row, column=1, value=order.get("company_name") or "五常市志盈米业有限公司（出库单）")
+    ws.cell(row=title_row, column=1).font = Font(name=FONT_SONG, size=16, bold=True)
+    ws.cell(row=title_row, column=1).alignment = CENTER_NW
+    ws.row_dimensions[title_row].height = 20.4
+
+    meta_row = base + 2
+    meta = [
+        (1, "销售地区", f11b, CENTER_NW),
+        (2, order["sales_region"], f11, Alignment(vertical="center")),
+        (3, "企业名称", f11b, Alignment(vertical="center")),
+        (4, order["customer_name"], f11, Alignment(vertical="center")),
+        (6, "日期", f11b, CENTER_NW),
+    ]
+    for col, value, font, align in meta:
+        cell = ws.cell(row=meta_row, column=col, value=value)
+        cell.font = font
+        cell.alignment = align
+    g2 = ws.cell(row=meta_row, column=7, value=parse_excel_date(order.get("order_date") or ""))
+    g2.font = f11
+    g2.alignment = CENTER_NW
+    g2.number_format = "mm-dd-yy"
+    ws.row_dimensions[meta_row].height = 18.0
+
+    head_row = base + 3
+    headers = ["产品名称", "单位（斤）", "数量（袋）", "重量（吨）", "单价（元/斤）", "金额（元）", "备注"]
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=head_row, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER_NW
+        cell.border = BORDER
+    ws.row_dimensions[head_row].height = 18.0
+
+    items = order["items"]
+    first_item_row = base + 4
+    last_item_row = base + 11
+    for i in range(8):
+        r = base + 4 + i
+        if i < len(items):
+            it = items[i]
+            ws.cell(row=r, column=1, value=it["product_name"])
+            ws.cell(row=r, column=2, value=it["spec_jin"])
+            ws.cell(row=r, column=3, value=it["bags"])
+            ws.cell(row=r, column=5, value=it["unit_price"])
+            ws.cell(row=r, column=7, value=it.get("remark") or None)
+        ws.cell(row=r, column=4, value='=IF(OR($B%d="",$C%d=""),"",$B%d*$C%d/2000)' % (r, r, r, r))
+        ws.cell(row=r, column=6, value='=IF(OR($B%d="",$C%d="",$E%d=""),"",$B%d*$C%d*$E%d)' % (r, r, r, r, r, r))
+        for c in range(1, 8):
+            cell = ws.cell(row=r, column=c)
+            cell.font = f11
+            cell.alignment = CENTER_NW
+            cell.border = BORDER
+            cell.number_format = "General"
+        ws.row_dimensions[r].height = 18.0
+
+    total_row = base + 12
+    ws.cell(row=total_row, column=1, value="共计：")
+    ws.cell(
+        row=total_row,
+        column=4,
+        value='=IF(COUNT($D$%d:$D$%d)=0,"",SUM($D$%d:$D$%d))'
+        % (first_item_row, last_item_row, first_item_row, last_item_row),
+    )
+    ws.cell(
+        row=total_row,
+        column=6,
+        value='=IF(COUNT($F$%d:$F$%d)=0,"",SUM($F$%d:$F$%d))'
+        % (first_item_row, last_item_row, first_item_row, last_item_row),
+    )
+    for c in range(1, 8):
+        cell = ws.cell(row=total_row, column=c)
+        cell.font = f11
+        cell.alignment = CENTER_NW
+        cell.border = BORDER
+    ws.row_dimensions[total_row].height = 18.0
+
+    sign_row = base + 13
+    ws.cell(row=sign_row, column=1, value="经手人：").alignment = LEFT_CENTER
+    ws.cell(row=sign_row, column=2, value=order.get("handler") or None).alignment = CENTER_NW
+    ws.cell(row=sign_row, column=5, value="保管员：").alignment = CENTER_NW
+    ws.cell(row=sign_row, column=6, value=order.get("keeper") or None).alignment = CENTER_NW
+    for c in (1, 2, 5, 6):
+        ws.cell(row=sign_row, column=c).font = f11
+    ws.row_dimensions[sign_row].height = 18.0
+
+
+def configure_outbound_sheet(ws, last_row, single=True):
+    for col, w in OUTBOUND_WIDTHS.items():
+        ws.column_dimensions[col].width = w
+    ws.print_area = "A1:G%d" % last_row
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = "portrait"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1 if single else 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def write_production_sheet(ws, rows):
+    ws.title = "生产明细"
+    widths = {
+        "A": 6.88671875, "B": 13.33203125, "C": 10.44140625, "D": 13.0,
+        "E": 12.88671875, "F": 13.0, "G": 13.0, "H": 13.0, "I": 13.0,
+        "J": 13.0, "K": 12.109375, "L": 13.0, "M": 13.0, "N": 13.0,
+        "O": 13.0, "P": 13.0,
+    }
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+
+    ws.merge_cells("A1:P1")
+    ws["A1"] = "大米生产加工企业产品生产明细"
+    ws["A1"].font = Font(name=FONT_SONG, size=20, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    headers = [
+        "序号", "产品名称", "生产日期/批号", "原粮品种（1）", "批次（购进日期）\n", "数量（吨）",
+        "原粮品种（2）", "批次（购进日期）\n", "数量（吨）", "是否印刷\n地标/鹰标", "执行标准",
+        "质量\n等级", "规格（kg）", "成品\n总量\n（吨）", "质量负责人", "备注",
+    ]
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 57.6
+
+    font_sizes = [11, 12, 12, 12, 12, 11, 12, 12, 11, 12, 11, 12, 11, 11, 12, 12]
+    r = 3
+    for rec in rows:
+        values = [
+            rec.get("seq"),
+            rec.get("product_name") or "",
+            rec.get("batch_no") or "",
+            rec.get("raw_variety1") or "",
+            rec.get("raw_batch1") or "",
+            rec.get("raw_used1"),
+            rec.get("raw_variety2") or "",
+            rec.get("raw_batch2") or "",
+            rec.get("raw_used2"),
+            rec.get("eagle_mark") or "否",
+            rec.get("standard") or "",
+            rec.get("quality_grade") or "",
+            rec.get("spec_kg"),
+            rec.get("finished_tons"),
+            rec.get("quality_manager") or "",
+            rec.get("remark") or "",
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.border = BORDER
+            cell.font = Font(name=FONT_SONG, size=font_sizes[c - 1])
+            cell.alignment = CENTER_NW
+            cell.number_format = "General"
+        ws.row_dimensions[r].height = 15.6
+        r += 1
+
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def write_sales_sheet(ws, rows):
+    ws.title = "销售记录"
+    widths = {
+        "A": 13.0, "B": 13.6640625, "C": 12.44140625, "D": 13.0,
+        "E": 11.77734375, "F": 13.0, "G": 13.0, "H": 11.77734375,
+        "I": 13.0, "J": 13.0, "K": 13.0, "L": 13.0, "M": 13.0,
+    }
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+
+    ws.merge_cells("A1:M1")
+    ws["A1"] = "大米生产加工企业产品销售记录"
+    ws["A1"].font = Font(name="方正小标宋简体", size=22, bold=False)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 28.2
+
+    ws.merge_cells("A2:A3")
+    ws.merge_cells("B2:B3")
+    ws.merge_cells("C2:C3")
+    ws.merge_cells("D2:D3")
+    ws.merge_cells("E2:E3")
+    ws.merge_cells("F2:F3")
+    ws.merge_cells("G2:G3")
+    ws.merge_cells("H2:L2")
+    ws.merge_cells("M2:M3")
+
+    ws["A2"] = "序号"
+    ws["B2"] = "产品名称"
+    ws["C2"] = "生产日期/生产批次"
+    ws["D2"] = "是否印刷\n地标/鹰标"
+    ws["E2"] = "执行标准"
+    ws["F2"] = "规格（斤）"
+    ws["G2"] = "销售数量(件）"
+    ws["H2"] = "销售去向"
+    ws["H3"] = "销售地区\n（省）"
+    ws["I3"] = "企业名称"
+    ws["J3"] = "地  址"
+    ws["K3"] = "联系人"
+    ws["L3"] = "联系电话"
+    ws["M2"] = "备注"
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for r in (2, 3):
+        for c in range(1, 14):
+            cell = ws.cell(row=r, column=c)
+            cell.font = f11b
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = BORDER
+    ws.row_dimensions[2].height = 28.8
+    ws.row_dimensions[3].height = 28.8
+
+    font_sizes = [11, 12, 12, 12, 11, 11, 11, 12, 11, 11, 11, 11, 11]
+    last_order_no = None
+    r = 4
+    for rec in rows:
+        seq_val = rec["seq"] if rec["order_no"] != last_order_no else None
+        last_order_no = rec["order_no"]
+        values = [
+            seq_val,
+            rec["product_name"],
+            rec.get("batch_no") or "",
+            rec["eagle_mark"],
+            rec["standard"],
+            rec["spec_jin"],
+            rec["bags"],
+            rec["sales_region"],
+            rec["customer_name"],
+            rec.get("address") or None,
+            rec.get("contact") or None,
+            rec.get("phone") or None,
+            rec.get("remark") or None,
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.border = BORDER
+            cell.font = Font(name=FONT_SONG, size=font_sizes[c - 1])
+            cell.alignment = CENTER_NW
+            cell.number_format = "General"
+        ws.row_dimensions[r].height = 15.6
+        r += 1
+
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def _iso_to_datetime(value):
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.strptime((value or "").strip(), "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return value or ""
+
+
+def _cn_date(value):
+    dt = _iso_to_datetime(value)
+    if isinstance(dt, datetime):
+        return "%d年%02d月%02d日" % (dt.year, dt.month, dt.day)
+    return value or ""
+
+
+def _compact_date(value):
+    dt = _iso_to_datetime(value)
+    if isinstance(dt, datetime):
+        return dt.strftime("%Y%m%d")
+    return "日期错误"
+
+
+def _box_borders(ws, top, bottom, left=1, right=6):
+    for r in range(top, bottom + 1):
+        for c in range(left, right + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.border = Border(
+                left=THIN if c == left else None,
+                right=THIN if c == right else None,
+                top=THIN if r == top else None,
+                bottom=THIN if r == bottom else None,
+            )
+
+
+def write_raw_ledger_sheet(ws, rows):
+    ws.title = "原粮记录"
+    widths = {"A": 4.0, "B": 10.8867, "C": 11.4414, "D": 22.7773, "E": 27.6641,
+              "F": 19.4414, "G": 12.7773, "H": 7.7773, "I": 7.2188, "J": 6.1094}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+
+    ws.merge_cells("A1:I1")
+    ws["A1"] = "大米生产加工企业原粮（原料）收购记录"
+    ws["A1"].font = Font(name=FONT_SONG, size=20, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    headers = [
+        "序号", "水稻（大米）品种", "收购日期\n（生产日期）\n", "农户姓名\n（厂址）\n",
+        "住址", "身份证号", "农户联系电话", "数量\n（吨）", "经办人", "备注",
+    ]
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.cell(row=2, column=6).number_format = "@"
+    ws.row_dimensions[2].height = 57.6
+
+    r = 3
+    for item in rows:
+        values = [
+            item.get("seq"),
+            item.get("variety_name") or "",
+            _iso_to_datetime(item.get("inbound_date")),
+            item.get("farmer_name") or "",
+            item.get("address") or "",
+            item.get("id_card") or "",
+            item.get("phone") or "",
+            item.get("net_weight"),
+            item.get("handler") or "",
+            item.get("remark") or "",
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = Alignment(vertical="center")
+            cell.border = BORDER
+            cell.number_format = "General"
+        ws.cell(row=r, column=1).number_format = "0"
+        ws.cell(row=r, column=3).number_format = "yyyy-mm-dd"
+        ws.cell(row=r, column=6).number_format = "@"
+        ws.cell(row=r, column=7).number_format = "@"
+        ws.cell(row=r, column=8).number_format = "0.00"
+        ws.row_dimensions[r].height = 13.5
+        r += 1
+
+    last_row = max(r - 1, 2)
+    ws.freeze_panes = "A3"
+    ws.print_area = "A1:J%d" % last_row
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def build_raw_ledger_xlsx(rows):
+    wb = Workbook()
+    ws = wb.active
+    write_raw_ledger_sheet(ws, rows)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def write_inspection_block(ws, start_row, rec, settings):
+    base = start_row - 1
+    merges = [
+        (base + 1, 1, base + 1, 6),
+        (base +2, 1, base + 2, 6),
+        (base + 6, 1, base + 6, 6),
+        (base + 13, 1, base + 13, 6),
+        (base + 25, 1, base + 25, 2),
+    ]
+    for r1, c1, r2, c2 in merges:
+        ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
+
+    f_base = Font(name=FONT_SONG, size=11)
+    f_small = Font(name=FONT_SONG, size=10)
+    f_label = Font(name=FONT_SONG, size=10)
+    f12 = Font(name=FONT_SONG, size=12)
+    f12b = Font(name=FONT_SONG, size=12, bold=True)
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    f10b = Font(name=FONT_SONG, size=10, bold=True)
+    LEFT_WRAP = Alignment(horizontal=None, vertical="center", wrap_text=True)
+    RIGHT_CENTER = Alignment(horizontal="right", vertical="center")
+
+    values = [
+        (1, 1, "进货查验记录", Font(name=FONT_SONG, size=20, bold=True), Alignment(horizontal="center", vertical="center")),
+        (2, 1, "（含原粮、食品相关产品）", Font(name=FONT_SONG, size=16), Alignment(horizontal="center", vertical="top")),
+        (3, 1, "产品名称", f_label, CENTER_NW),
+        (3, 2, rec.get("variety_name") or "", f_base, CENTER_NW),
+        (3, 4, "批次（生产日期）", f_label, CENTER_NW),
+        (3, 5, _compact_date(rec.get("inbound_date")), f_base, CENTER_NW),
+        (4, 1, "生产单位", f_label, CENTER_NW),
+        (4, 2, rec.get("farmer_name") or "", f_base, CENTER_NW),
+        (4, 4, "供货单位", f_label, CENTER_NW),
+        (4, 5, rec.get("address") or "", f_small, LEFT_WRAP),
+        (5, 1, "规格型号", f_label, CENTER_NW),
+        (5, 2, rec.get("variety_name") or "", f_base, CENTER_NW),
+        (5, 3, "到货数量（吨）", Font(name=FONT_SONG, size=11), CENTER_NW),
+        (5, 4, rec.get("net_weight"), f_base, CENTER_NW),
+        (5, 5, "采购员", f12, CENTER_NW),
+        (5, 6, rec.get("buyer") or settings.get("inspection_buyer") or settings.get("default_buyer") or "李明", f_base, CENTER_NW),
+        (6, 1, "1、产品合格证明文件验证情况（附合格证明）", f_label, Alignment(horizontal="left", vertical="center")),
+        (7, 2, "附农户信息", f12b, Alignment(horizontal="left", vertical="center")),
+        (10, 1, "验证人员：  ", f12, Alignment(horizontal="left", vertical="center")),
+        (10, 2, settings.get("inspection_verifier") or settings.get("default_quality_manager") or "许国庆", f12, CENTER_NW),
+        (11, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
+        (13, 1, "2、检验项目及检验结果（附检验报告单）", f_label, Alignment(horizontal="left", vertical="center")),
+        (15, 2, "合格", f11b, CENTER_NW),
+        (17, 1, "检验人员 ：  ", f12, Alignment(horizontal="left", vertical="center")),
+        (17, 2, settings.get("inspection_inspector") or settings.get("default_keeper") or "李顺志", f12, CENTER_NW),
+        (18, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
+        (20, 1, "判定：", f_base, CENTER_NW),
+        (20, 2, "经检验", f10b, Alignment(horizontal="left", vertical="center")),
+        (22, 1, "合格", f12b, CENTER_NW),
+        (22, 2, "同意入库✔", f12, CENTER_NW),
+        (22, 3, "不合格  □", f12, CENTER_NW),
+        (24, 1, "质量负责（食品安全员/总监）人批准：   ", f_small, Alignment(horizontal="left", vertical="center")),
+        (24, 4, settings.get("inspection_approver") or settings.get("default_quality_manager") or "许国庆", f_base, CENTER_NW),
+        (25, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
+    ]
+    for r_off, c, value, font, align in values:
+        cell = ws.cell(row=base + r_off, column=c, value=value)
+        cell.font = font
+        cell.alignment = align
+
+    # 数据区 A3:F5 全网格边框
+    for r in range(base + 3, base + 6):
+        for c in range(1, 7):
+            ws.cell(row=r, column=c).border = BORDER
+    # 三个大框只画外框，与原模板一致
+    _box_borders(ws, base + 6, base + 12)
+    _box_borders(ws, base + 13, base + 19)
+    _box_borders(ws, base + 20, base + 26)
+
+    for i in range(1, 27):
+        ws.row_dimensions[base + i].height = 27.9
+
+
+def write_inspection_sheet(ws, records, settings=None):
+    settings = settings or {}
+    ws.title = "进货查验记录"
+    widths = {"A": 13.78, "B": 9.0, "C": 15.0, "D": 17.78, "E": 14.78, "F": 10.22}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+
+    block_height = 26
+    gap = 2
+    start_row = 1
+    last_row = block_height
+    for idx, rec in enumerate(records):
+        write_inspection_block(ws, start_row, rec, settings)
+        end_row = start_row + block_height - 1
+        last_row = end_row
+        if idx < len(records) - 1:
+            ws.row_breaks.append(Break(id=end_row))
+        start_row = end_row + gap + 1
+
+    ws.print_area = "A1:F%d" % last_row
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    # 多条记录时手动分页符才能按“每张一页”生效：fitToHeight 必须为 0（高度自动）
+    ws.page_setup.fitToHeight = 1 if len(records) <= 1 else 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def build_inspection_xlsx(records, settings=None):
+    wb = Workbook()
+    ws = wb.active
+    write_inspection_sheet(ws, records, settings or {})
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_regulatory_xlsx(raw_rows, inspection_records, production_rows, sales_rows, settings=None,
+                          reports=None, trace_rows=None):
+    wb = Workbook()
+    ws_raw = wb.active
+    write_raw_ledger_sheet(ws_raw, raw_rows)
+    ws_insp = wb.create_sheet()
+    write_inspection_sheet(ws_insp, inspection_records, settings or {})
+    ws_prod = wb.create_sheet()
+    write_production_sheet(ws_prod, production_rows)
+    ws_sales = wb.create_sheet()
+    write_sales_sheet(ws_sales, sales_rows)
+    if reports:
+        ws_rep = wb.create_sheet()
+        write_regulatory_report_sheet(ws_rep, reports)
+    if trace_rows:
+        ws_trace = wb.create_sheet()
+        write_regulatory_trace_sheet(ws_trace, trace_rows)
+    wb.active = 0
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_outbound_xlsx(order):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "出库单"
+    write_outbound_block(ws, order, 1)
+    configure_outbound_sheet(ws, 13, single=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_production_xlsx(rows):
+    wb = Workbook()
+    ws = wb.active
+    write_production_sheet(ws, rows)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_sales_xlsx(rows):
+    wb = Workbook()
+    ws = wb.active
+    write_sales_sheet(ws, rows)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def build_combined_xlsx(orders, production_rows, sales_rows):
+    wb = Workbook()
+    ws_prod = wb.active
+    write_production_sheet(ws_prod, production_rows)
+    ws_sales = wb.create_sheet()
+    write_sales_sheet(ws_sales, sales_rows)
+    ws_out = wb.create_sheet()
+    ws_out.title = "出库单"
+
+    start_row = 1
+    for idx, order in enumerate(orders):
+        if idx > 0:
+            ws_out.row_breaks.append(Break(id=start_row - 1))
+        write_outbound_block(ws_out, order, start_row)
+        start_row += OUTBOUND_BLOCK_ROWS
+    last_row = start_row - 3
+    configure_outbound_sheet(ws_out, last_row, single=(len(orders) == 1))
+    wb.active = 1
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+# ----------------------------- 入库明细 14 列 -----------------------------
+
+
+def write_inbound_detail_sheet(ws, rows):
+    ws.title = "入库明细"
+    headers = [
+        "入库时间", "品种", "姓名", "身份证号", "联系电话", "毛重（吨）", "皮重（吨）",
+        "净重（吨）", "单价（元）", "金额（元）", "负责人", "经手人", "地址", "采购员",
+    ]
+    widths = [12.0, 12.0, 10.0, 18.0, 13.0, 10.0, 10.0, 10.0, 10.0, 11.0, 10.0, 10.0, 20.0, 10.0]
+    for idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + idx)].width = w
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=14)
+    ws["A1"] = "原粮（原料）入库明细"
+    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 28.8
+
+    r = 3
+    for item in rows:
+        values = [
+            item.get("inbound_date") or "",
+            item.get("variety_name") or "",
+            item.get("farmer_name") or "",
+            item.get("id_card") or "",
+            item.get("phone") or "",
+            item.get("gross_weight"),
+            item.get("tare_weight"),
+            item.get("net_weight"),
+            item.get("unit_price"),
+            item.get("amount"),
+            item.get("manager") or "",
+            item.get("handler") or "",
+            item.get("address") or "",
+            item.get("buyer") or "",
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = CENTER_NW
+            cell.border = BORDER
+            cell.number_format = "General"
+        ws.cell(row=r, column=1).number_format = "yyyy-mm-dd"
+        ws.cell(row=r, column=4).number_format = "@"
+        ws.cell(row=r, column=5).number_format = "@"
+        for c in (6, 7, 8):
+            ws.cell(row=r, column=c).number_format = "0.000"
+        ws.cell(row=r, column=9).number_format = "0.00"
+        ws.cell(row=r, column=10).number_format = "0.00"
+        ws.row_dimensions[r].height = 15.6
+        r += 1
+
+    ws.freeze_panes = "A3"
+    ws.print_area = "A1:N%d" % max(r - 1, 2)
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def build_inbound_detail_xlsx(rows):
+    wb = Workbook()
+    ws = wb.active
+    write_inbound_detail_sheet(ws, rows)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+# ----------------------------- 出厂检验报告 -----------------------------
+
+
+def build_inspection_report_xlsx(report, items, settings=None):
+    settings = settings or {}
+    company = settings.get("company_name") or "五常市志盈米业有限公司"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "出厂检验报告"
+
+    widths = [10.0, 16.0, 10.0, 16.0, 12.0, 16.0]
+    for idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + idx)].width = w
+
+    f_base = Font(name=FONT_SONG, size=11)
+    f_label = Font(name=FONT_SONG, size=10, bold=True)
+    f_title = Font(name=FONT_SONG, size=18, bold=True)
+    f_company = Font(name=FONT_SONG, size=14, bold=True)
+
+    ws.merge_cells("A1:F1")
+    ws["A1"] = company
+    ws["A1"].font = f_company
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 22.0
+
+    ws.merge_cells("A2:F2")
+    ws["A2"] = "出厂检验报告"
+    ws["A2"].font = f_title
+    ws["A2"].alignment = CENTER_NW
+    ws.row_dimensions[2].height = 28.0
+
+    meta = [
+        (3, 1, "报告编号", 2, report.get("report_no") or ""),
+        (3, 3, "检验类别", 4, report.get("inspection_category") or "出厂检验"),
+        (3, 5, "抽样方式", 6, report.get("sampling_method") or "随机"),
+        (4, 1, "产品名称", 2, report.get("product_name") or ""),
+        (4, 3, "规格型号", 4, report.get("spec_kg")),
+        (4, 5, "生产批次", 6, report.get("batch_no") or ""),
+        (5, 1, "生产日期", 2, report.get("production_date") or ""),
+        (5, 3, "产品等级", 4, report.get("quality_grade") or ""),
+        (5, 5, "执行标准", 6, report.get("standard") or ""),
+        (6, 1, "抽样人", 2, report.get("sampler") or ""),
+        (6, 3, "抽样地点", 4, report.get("sampling_place") or ""),
+        (6, 5, "抽样日期", 6, report.get("sampling_date") or ""),
+        (7, 1, "抽样数量", 2, report.get("sampling_qty") or ""),
+        (7, 3, "抽样基数", 4, report.get("sampling_base") or ""),
+        (7, 5, "检验员", 6, report.get("inspector") or ""),
+    ]
+    for row, c1, label, c2, value in meta:
+        lc = ws.cell(row=row, column=c1, value=label)
+        lc.font = f_label
+        lc.alignment = CENTER_NW
+        lc.border = BORDER
+        vc = ws.cell(row=row, column=c2, value=value)
+        vc.font = f_base
+        vc.alignment = CENTER_NW
+        vc.border = BORDER
+        ws.row_dimensions[row].height = 20.0
+
+    ws.cell(row=8, column=1, value="检验依据").font = f_label
+    ws.cell(row=8, column=1).alignment = CENTER_NW
+    ws.cell(row=8, column=1).border = BORDER
+    ws.merge_cells("B8:F8")
+    ws.cell(row=8, column=2, value=report.get("inspection_basis") or "").font = f_base
+    ws.cell(row=8, column=2).alignment = CENTER_NW
+    for c in range(2, 7):
+        ws.cell(row=8, column=c).border = BORDER
+    ws.row_dimensions[8].height = 20.0
+
+    ws.cell(row=9, column=1, value="批准人").font = f_label
+    ws.cell(row=9, column=1).alignment = CENTER_NW
+    ws.cell(row=9, column=1).border = BORDER
+    ws.cell(row=9, column=2, value=report.get("approver") or "").font = f_base
+    ws.cell(row=9, column=2).alignment = CENTER_NW
+    ws.cell(row=9, column=2).border = BORDER
+    ws.cell(row=9, column=3, value="签发日期").font = f_label
+    ws.cell(row=9, column=3).alignment = CENTER_NW
+    ws.cell(row=9, column=3).border = BORDER
+    ws.cell(row=9, column=4, value=report.get("issue_date") or "").font = f_base
+    ws.cell(row=9, column=4).alignment = CENTER_NW
+    ws.cell(row=9, column=4).border = BORDER
+    ws.row_dimensions[9].height = 20.0
+
+    headers = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
+    head_row = 10
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=head_row, column=idx, value=h)
+        cell.font = f_label
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.row_dimensions[head_row].height = 22.0
+
+    r = head_row + 1
+    for it in items:
+        values = [
+            it.get("line_no"),
+            it.get("item_name") or "",
+            it.get("unit") or "",
+            it.get("requirement") or "",
+            it.get("measured_value") or "",
+            it.get("conclusion") or "",
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = f_base
+            cell.alignment = CENTER_NW
+            cell.border = BORDER
+        ws.row_dimensions[r].height = 18.0
+        r += 1
+
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+    cc = ws.cell(row=r, column=1, value="检验结论：" + (report.get("conclusion") or ""))
+    cc.font = f_base
+    cc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    for c in range(1, 7):
+        ws.cell(row=r, column=c).border = BORDER
+    ws.row_dimensions[r].height = 40.0
+    r += 1
+
+    ws.cell(row=r, column=1, value="负责人：").font = f_base
+    ws.cell(row=r, column=2, value=report.get("approver") or "").font = f_base
+    ws.cell(row=r, column=4, value="签发日期：").font = f_base
+    ws.cell(row=r, column=5, value=report.get("issue_date") or "").font = f_base
+    ws.row_dimensions[r].height = 20.0
+
+    ws.print_area = "A1:F%d" % r
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+# ----------------------------- 批次追溯报告 -----------------------------
+
+
+def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths):
+    ws.title = sheet_name
+    for idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + idx)].width = w
+    last_col = len(headers)
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+    ws["A1"] = title
+    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 28.8
+
+    r = 3
+    for row in rows:
+        for c, v in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = CENTER_NW
+            cell.border = BORDER
+        ws.row_dimensions[r].height = 15.6
+        r += 1
+
+    ws.print_area = "A1:%s%d" % (chr(64 + last_col), max(r - 1, 2))
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def build_trace_xlsx(chains):
+    chains = chains or []
+    raw_rows, prod_rows, report_rows, order_rows = [], [], [], []
+    for chain in chains:
+        fl = chain.get("finished_lot") or {}
+        lot_no = fl.get("batch_no") or ""
+        for rl in chain.get("raw_lots") or []:
+            for t in rl.get("tickets") or []:
+                raw_rows.append([
+                    lot_no, rl.get("batch_no") or "", rl.get("variety_name") or "",
+                    rl.get("batch_date") or "", t.get("ticket_no") or "",
+                    t.get("inbound_date") or "", t.get("farmer_name") or "",
+                    t.get("net_weight"), rl.get("qty_remaining"),
+                ])
+        for prod in chain.get("productions") or []:
+            for u in prod.get("usages") or []:
+                prod_rows.append([
+                    lot_no, prod.get("seq"), prod.get("batch_no") or "",
+                    prod.get("production_date") or "", prod.get("product_name") or "",
+                    prod.get("spec_kg"), prod.get("finished_tons"), prod.get("quality_manager") or "",
+                    u.get("raw_variety_name") or "", u.get("raw_batch_no") or "",
+                    u.get("input_qty"), u.get("raw_used_tons"),
+                ])
+        for rep in chain.get("reports") or []:
+            report_rows.append([
+                lot_no, rep.get("report_no") or "", rep.get("report_status") or "",
+                rep.get("result") or "", "是" if rep.get("is_latest") else "否",
+                rep.get("inspector") or "", rep.get("approver") or "", rep.get("issue_date") or "",
+            ])
+        for o in chain.get("orders") or []:
+            for it in o.get("items") or []:
+                order_rows.append([
+                    lot_no, o.get("order_no") or "", o.get("order_date") or "",
+                    o.get("customer_name") or "", o.get("sales_region") or "",
+                    it.get("product_name") or "", it.get("batch_no") or "",
+                    it.get("bags"), it.get("weight_tons"), it.get("amount"),
+                    it.get("report_no") or "",
+                ])
+
+    wb = Workbook()
+    ws_raw = wb.active
+    _write_trace_sheet(
+        ws_raw, "原粮信息", "原粮信息",
+        ["成品批次号", "原粮批次号", "品种", "批次日期", "检斤单号", "入库日期", "农户姓名", "净重（吨）", "原粮剩余（吨）"],
+        raw_rows, [14.0, 14.0, 12.0, 12.0, 16.0, 12.0, 12.0, 11.0, 12.0],
+    )
+    ws_prod = wb.create_sheet()
+    _write_trace_sheet(
+        ws_prod, "生产信息", "生产信息",
+        ["成品批次号", "生产序号", "生产批次号", "生产日期", "产品名称", "规格（kg）", "成品数量（吨）",
+         "质检员", "原粮品种", "原粮批次", "投放数量", "扣减原粮（吨）"],
+        prod_rows, [14.0, 8.0, 14.0, 12.0, 14.0, 10.0, 12.0, 10.0, 12.0, 14.0, 10.0, 12.0],
+    )
+    ws_rep = wb.create_sheet()
+    _write_trace_sheet(
+        ws_rep, "检验信息", "检验信息",
+        ["成品批次号", "报告编号", "报告状态", "检验结果", "是否最新", "检验员", "批准人", "签发日期"],
+        report_rows, [14.0, 16.0, 10.0, 10.0, 10.0, 10.0, 10.0, 12.0],
+    )
+    ws_order = wb.create_sheet()
+    _write_trace_sheet(
+        ws_order, "出库信息", "出库信息",
+        ["成品批次号", "出库单号", "出库日期", "企业名称", "销售地区", "产品名称", "批次号",
+         "袋数", "重量（吨）", "金额（元）", "检验报告编号"],
+        order_rows, [14.0, 14.0, 12.0, 16.0, 10.0, 14.0, 14.0, 8.0, 11.0, 11.0, 16.0],
+    )
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+# ----------------------------- 监管台账附加表 -----------------------------
+
+
+def write_regulatory_report_sheet(ws, reports):
+    ws.title = "出厂检验报告"
+    headers = [
+        "报告编号", "产品名称", "规格（kg）", "成品批次号", "生产日期", "执行标准", "质量等级",
+        "检验类别", "抽样方式", "抽样人", "抽样地点", "抽样日期", "抽样数量", "抽样基数",
+        "检验员", "检验依据", "报告状态", "检验结果", "检验结论", "批准人", "签发日期", "检验项目明细",
+    ]
+    widths = [16.0, 14.0, 10.0, 14.0, 12.0, 14.0, 10.0, 10.0, 10.0, 10.0, 10.0, 12.0, 10.0, 10.0,
+              10.0, 16.0, 10.0, 10.0, 30.0, 10.0, 12.0, 40.0]
+    for idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + idx)].width = w
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws["A1"] = "出厂检验报告台账"
+    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 28.8
+
+    r = 3
+    for rep in reports:
+        values = [
+            rep.get("report_no") or "", rep.get("product_name") or "", rep.get("spec_kg"),
+            rep.get("batch_no") or "", rep.get("production_date") or "", rep.get("standard") or "",
+            rep.get("quality_grade") or "", rep.get("inspection_category") or "", rep.get("sampling_method") or "",
+            rep.get("sampler") or "", rep.get("sampling_place") or "", rep.get("sampling_date") or "",
+            rep.get("sampling_qty") or "", rep.get("sampling_base") or "", rep.get("inspector") or "",
+            rep.get("inspection_basis") or "", rep.get("report_status") or "", rep.get("result") or "",
+            rep.get("conclusion") or "", rep.get("approver") or "", rep.get("issue_date") or "",
+            rep.get("items_summary") or "",
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            cell.border = BORDER
+        ws.row_dimensions[r].height = 30.0
+        r += 1
+
+    ws.freeze_panes = "A3"
+    ws.print_area = "A1:V%d" % max(r - 1, 2)
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def write_regulatory_trace_sheet(ws, trace_rows):
+    ws.title = "批次追溯明细"
+    headers = [
+        "成品批次号", "产品名称", "生产序号", "生产日期", "成品数量（吨）", "原粮批次", "检斤单号",
+        "农户姓名", "检验状态", "报告编号", "检验结果", "签发日期", "检验员", "出库单号", "客户名称",
+        "出库数量（吨）", "出库金额（元）",
+    ]
+    widths = [14.0, 14.0, 8.0, 12.0, 12.0, 16.0, 18.0, 12.0, 10.0, 16.0, 10.0, 12.0, 10.0, 14.0, 16.0, 12.0, 12.0]
+    for idx, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + idx)].width = w
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws["A1"] = "批次追溯明细"
+    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
+    ws["A1"].alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=h)
+        cell.font = f11b
+        cell.alignment = CENTER
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 28.8
+
+    r = 3
+    for row in trace_rows:
+        values = [
+            row.get("finished_batch_no") or "", row.get("product_name") or "", row.get("production_seq"),
+            row.get("production_date") or "", row.get("finished_tons"), row.get("raw_batches") or "",
+            row.get("raw_tickets") or "", row.get("farmers") or "", row.get("inspection_status") or "",
+            row.get("latest_report_no") or "", row.get("result") or "", row.get("issue_date") or "",
+            row.get("inspector") or "", row.get("orders") or "", row.get("customers") or "",
+            row.get("sales_tons"), row.get("sales_amount"),
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            cell.border = BORDER
+        ws.row_dimensions[r].height = 24.0
+        r += 1
+
+    ws.freeze_panes = "A3"
+    ws.print_area = "A1:Q%d" % max(r - 1, 2)
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def _write_simple_table_sheet(ws, title, headers, widths, rows, formats=None):
+    """通用数据表 sheet：标题 + 表头 + 数据行，冻结表头，横向 A4 打印。"""
+    ws.title = title
+    for idx, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+    ncols = max(1, len(headers))
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+    head = ws.cell(row=1, column=1, value=title)
+    head.font = Font(name=FONT_SONG, size=16, bold=True)
+    head.alignment = CENTER_NW
+    ws.row_dimensions[1].height = 25.8
+
+    bold = Font(name=FONT_SONG, size=11, bold=True)
+    for idx, text in enumerate(headers, start=1):
+        cell = ws.cell(row=2, column=idx, value=text)
+        cell.font = bold
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = BORDER
+    ws.row_dimensions[2].height = 30.0
+
+    r = 3
+    for row in rows or []:
+        for c, value in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=value)
+            cell.font = Font(name=FONT_SONG, size=11)
+            cell.alignment = Alignment(vertical="center", wrap_text=True)
+            cell.border = BORDER
+            if formats and c in formats:
+                cell.number_format = formats[c]
+        ws.row_dimensions[r].height = 20.0
+        r += 1
+
+    ws.freeze_panes = "A3"
+    ws.print_area = "A1:%s%d" % (get_column_letter(ncols), max(r - 1, 2))
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.7
+    ws.page_margins.right = 0.7
+    ws.page_margins.top = 0.75
+    ws.page_margins.bottom = 0.75
+
+
+def write_full_summary_sheet(ws, data):
+    settings = data.get("settings") or {}
+    inbound = data.get("inbound_rows") or []
+    raw_ledger = data.get("raw_ledger_rows") or []
+    inspection_records = data.get("inspection_records") or []
+    production = data.get("production_rows") or []
+    reports = data.get("reports") or []
+    sales = data.get("sales_rows") or []
+    orders = data.get("orders") or []
+    raw_lots = data.get("raw_lots") or []
+    finished_lots = data.get("finished_lots") or []
+    ledger = data.get("ledger_rows") or []
+    trace_rows = data.get("trace_rows") or []
+    products = data.get("products") or []
+    varieties = data.get("varieties") or []
+
+    inbound_tons = round(sum(float(r.get("net_weight") or 0) for r in inbound), 3)
+    inbound_amount = round(sum(float(r.get("amount") or 0) for r in inbound), 2)
+    finished_tons = round(sum(float(r.get("finished_tons") or 0) for r in production), 3)
+    sales_weight = round(
+        sum(float(r.get("spec_jin") or 0) * float(r.get("bags") or 0) / 2000.0 for r in sales), 3
+    )
+    order_amount = round(sum(float(o.get("total_amount") or 0) for o in orders), 2)
+    order_item_count = sum(len(o.get("items") or []) for o in orders)
+    raw_remaining = round(sum(float(r.get("qty_remaining") or 0) for r in raw_lots), 3)
+    finished_remaining = round(sum(float(r.get("qty_remaining") or 0) for r in finished_lots), 3)
+    signed = sum(1 for r in reports if r.get("report_status") == "已签发")
+    draft = sum(1 for r in reports if r.get("report_status") == "草稿")
+    voided = sum(1 for r in reports if r.get("report_status") == "已作废")
+
+    rows = [
+        [1, "公司名称", settings.get("company_name") or "", "", "全量数据导出"],
+        [2, "生成时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "", ""],
+        [3, "原粮品种", len(varieties), "个", ""],
+        [4, "产品资料", len(products), "个", ""],
+        [5, "入库明细", len(inbound), "笔", "净重 %.3f 吨；金额 %.2f 元" % (inbound_tons, inbound_amount)],
+        [6, "原粮收购记录", len(raw_ledger), "条", ""],
+        [7, "进货查验记录", len(inspection_records), "条", ""],
+        [8, "生产记录", len(production), "条", "成品总量 %.3f 吨" % finished_tons],
+        [9, "出厂检验报告", len(reports), "份",
+         "已签发 %d；草稿 %d；已作废 %d" % (signed, draft, voided)],
+        [10, "销售记录", len(sales), "行",
+         "销售重量 %.3f 吨；销售金额 %.2f 元" % (sales_weight, order_amount)],
+        [11, "出库单", len(orders), "单", "出库明细 %d 行" % order_item_count],
+        [12, "原粮批次库存", len(raw_lots), "个", "当前剩余 %.3f 吨" % raw_remaining],
+        [13, "成品批次库存", len(finished_lots), "个", "当前剩余 %.3f 吨" % finished_remaining],
+        [14, "库存流水", len(ledger), "条", ""],
+        [15, "批次追溯明细", len(trace_rows), "行", ""],
+    ]
+    _write_simple_table_sheet(
+        ws, "数据汇总",
+        ["序号", "数据项", "数值", "单位", "说明"],
+        [6.0, 20.0, 16.0, 10.0, 46.0],
+        rows,
+    )
+
+
+def write_order_items_detail_sheet(ws, orders):
+    headers = [
+        "出库单号", "出库日期", "销售地区", "企业名称", "联系人", "联系电话",
+        "经手人", "保管员", "产品名称", "成品批次", "规格(斤)", "袋数",
+        "单价(元/斤)", "重量(吨)", "金额(元)", "执行标准", "鹰标", "检验报告号",
+        "行备注", "整单备注",
+    ]
+    widths = [14, 12, 14, 18, 10, 13, 10, 10, 16, 14, 10, 9, 12, 11, 12,
+              12, 7, 16, 16, 18]
+    rows = []
+    for order in orders or []:
+        for item in order.get("items") or []:
+            rows.append([
+                order.get("order_no") or "", order.get("order_date") or "",
+                order.get("sales_region") or "", order.get("customer_name") or "",
+                order.get("contact") or "", order.get("phone") or "",
+                order.get("handler") or "", order.get("keeper") or "",
+                item.get("product_name") or "", item.get("batch_no") or "",
+                item.get("spec_jin"), item.get("bags"), item.get("unit_price"),
+                item.get("weight_tons"), item.get("amount"), item.get("standard") or "",
+                "是" if item.get("eagle_mark") else "否",
+                item.get("report_no") or "", item.get("remark") or "",
+                order.get("remark") or "",
+            ])
+    _write_simple_table_sheet(
+        ws, "出库单明细", headers, widths, rows,
+        formats={11: "0.00", 12: "0.00", 13: "0.0000", 14: "0.000", 15: "0.00"},
+    )
+
+
+def write_raw_lot_inventory_sheet(ws, raw_lots):
+    headers = [
+        "原粮批次号", "品种", "批次日期", "入库数量(吨)", "已领用(吨)",
+        "剩余数量(吨)", "入库金额(元)", "加权均价(元/吨)", "创建时间",
+    ]
+    widths = [16, 14, 12, 12, 12, 12, 14, 14, 18]
+    rows = []
+    for lot in raw_lots or []:
+        rows.append([
+            lot.get("batch_no") or "", lot.get("variety_name") or "",
+            lot.get("batch_date") or "", lot.get("qty_in"), lot.get("qty_used"),
+            lot.get("qty_remaining"), lot.get("total_cost"), lot.get("avg_price"),
+            lot.get("created_at") or "",
+        ])
+    _write_simple_table_sheet(
+        ws, "原粮批次库存", headers, widths, rows,
+        formats={4: "0.000", 5: "0.000", 6: "0.000", 7: "0.00", 8: "0.00"},
+    )
+
+
+def write_finished_lot_inventory_sheet(ws, finished_lots):
+    headers = [
+        "成品批次号", "产品名称", "规格(kg)", "生产日期", "生产序号",
+        "入库数量(吨)", "剩余数量(吨)", "检验状态", "最新报告号",
+        "执行标准", "鹰标", "质量等级", "创建时间",
+    ]
+    widths = [16, 16, 10, 12, 10, 12, 12, 10, 16, 14, 7, 10, 18]
+    rows = []
+    for lot in finished_lots or []:
+        rows.append([
+            lot.get("batch_no") or "", lot.get("product_name") or "", lot.get("spec_kg"),
+            lot.get("production_date") or "", lot.get("production_seq"),
+            lot.get("qty_in"), lot.get("qty_remaining"), lot.get("inspection_status") or "",
+            lot.get("latest_report_no") or "", lot.get("standard") or "",
+            "是" if lot.get("eagle_mark") else "否", lot.get("quality_grade") or "",
+            lot.get("created_at") or "",
+        ])
+    _write_simple_table_sheet(
+        ws, "成品批次库存", headers, widths, rows,
+        formats={3: "0.00", 4: "0", 6: "0.000", 7: "0.000"},
+    )
+
+
+def write_stock_ledger_sheet(ws, ledger_rows):
+    headers = [
+        "时间", "物料类型", "物料名称", "批次号", "变动类型", "方向",
+        "数量", "来源单据类型", "来源单号", "操作人", "备注",
+    ]
+    widths = [18, 10, 16, 16, 12, 8, 12, 14, 16, 12, 24]
+    rows = []
+    for row in ledger_rows or []:
+        rows.append([
+            row.get("ts") or "", "原粮" if row.get("item_type") == "raw" else "成品",
+            row.get("item_name") or "", row.get("batch_no") or "",
+            row.get("change_type") or "", "入" if row.get("direction") == "in" else "出",
+            row.get("qty"), row.get("source_type") or "", row.get("source_no") or "",
+            row.get("operator") or "", row.get("remark") or "",
+        ])
+    _write_simple_table_sheet(
+        ws, "库存流水", headers, widths, rows, formats={7: "0.000"},
+    )
+
+
+def write_product_master_sheet(ws, products):
+    headers = ["ID", "产品名称", "规格(kg)", "规格(斤)", "执行标准", "鹰标", "质量等级", "状态", "创建时间"]
+    widths = [8, 18, 12, 12, 14, 8, 10, 10, 18]
+    rows = []
+    for product in products or []:
+        rows.append([
+            product.get("id"), product.get("name") or "", product.get("spec_kg"),
+            round(float(product.get("spec_kg") or 0) * 2, 2), product.get("standard") or "",
+            "是" if product.get("eagle_mark") else "否", product.get("quality_grade") or "",
+            "启用" if product.get("active") else "停用", product.get("created_at") or "",
+        ])
+    _write_simple_table_sheet(
+        ws, "产品资料", headers, widths, rows, formats={3: "0.00", 4: "0.00"},
+    )
+
+
+def write_variety_master_sheet(ws, varieties):
+    headers = ["ID", "品种名称", "出米率", "状态"]
+    widths = [8, 18, 12, 10]
+    rows = []
+    for variety in varieties or []:
+        rows.append([
+            variety.get("id"), variety.get("name") or "", variety.get("yield_rate"),
+            "启用" if variety.get("active") else "停用",
+        ])
+    _write_simple_table_sheet(
+        ws, "原粮品种", headers, widths, rows, formats={3: "0.00"},
+    )
+
+
+def build_full_data_xlsx(data):
+    """全量数据工作簿：数据汇总 + 全部业务/台账/库存/基础资料分表。"""
+    wb = Workbook()
+    ws_summary = wb.active
+    write_full_summary_sheet(ws_summary, data)
+
+    ws = wb.create_sheet()
+    write_inbound_detail_sheet(ws, data.get("inbound_rows") or [])
+    ws = wb.create_sheet()
+    write_raw_ledger_sheet(ws, data.get("raw_ledger_rows") or [])
+    ws.title = "原粮收购记录"
+    ws = wb.create_sheet()
+    write_inspection_sheet(ws, data.get("inspection_records") or [], data.get("settings") or {})
+    ws = wb.create_sheet()
+    write_production_sheet(ws, data.get("production_rows") or [])
+    ws = wb.create_sheet()
+    write_regulatory_report_sheet(ws, data.get("reports") or [])
+    ws = wb.create_sheet()
+    write_sales_sheet(ws, data.get("sales_rows") or [])
+    ws = wb.create_sheet()
+    write_order_items_detail_sheet(ws, data.get("orders") or [])
+    ws = wb.create_sheet()
+    write_raw_lot_inventory_sheet(ws, data.get("raw_lots") or [])
+    ws = wb.create_sheet()
+    write_finished_lot_inventory_sheet(ws, data.get("finished_lots") or [])
+    ws = wb.create_sheet()
+    write_stock_ledger_sheet(ws, data.get("ledger_rows") or [])
+    ws = wb.create_sheet()
+    write_regulatory_trace_sheet(ws, data.get("trace_rows") or [])
+    ws = wb.create_sheet()
+    write_product_master_sheet(ws, data.get("products") or [])
+    ws = wb.create_sheet()
+    write_variety_master_sheet(ws, data.get("varieties") or [])
+    wb.active = 0
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def to_xlsm(buf):
+    buf.seek(0)
+    out = io.BytesIO()
+    with zipfile.ZipFile(buf, "r") as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "[Content_Types].xml":
+                text = data.decode("utf-8")
+                if XLSX_MAIN_CT not in text:
+                    raise RuntimeError("未找到 workbook 主内容类型，无法生成 xlsm")
+                data = text.replace(XLSX_MAIN_CT, XLSM_MAIN_CT).encode("utf-8")
+            zout.writestr(item, data)
+    out.seek(0)
+    return out
+
+
+def render_print_order(order, company_name="五常市志盈米业有限公司"):
+    rows_html = ""
+    for i in range(8):
+        if i < len(order["items"]):
+            it = order["items"][i]
+            rows_html += (
+                '<tr class="item-row">'
+                "<td>" + escape(str(it["product_name"])) + "</td>"
+                "<td>" + escape(general_num(it["spec_jin"])) + "</td>"
+                "<td>" + escape(general_num(it["bags"])) + "</td>"
+                "<td>" + escape(general_num(it["weight_tons"])) + "</td>"
+                "<td>" + escape(general_num(it["unit_price"])) + "</td>"
+                "<td>" + escape(general_num(it["amount"])) + "</td>"
+                "<td>" + escape(str(it.get("remark") or "")) + "</td>"
+                "</tr>"
+            )
+        else:
+            rows_html += '<tr class="item-row"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>'
+
+    try:
+        date_text = datetime.strptime(order["order_date"], "%Y-%m-%d").strftime("%m-%d-%y")
+    except (ValueError, TypeError):
+        date_text = order.get("order_date") or ""
+
+    colgroup = (
+        '<colgroup><col style="width:17.8%"><col style="width:11.5%"><col style="width:11.9%">'
+        '<col style="width:15.3%"><col style="width:15.4%"><col style="width:15.3%">'
+        '<col style="width:12.8%"></colgroup>'
+    )
+    title = escape(company_name) + "（出库单）"
+
+    html = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出库单 %(order_no)s</title>
+<style>
+  @page { size: A4 portrait; margin: 19mm 18mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
+  .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
+  .toolbar button { padding: 8px 18px; font-size: 14px; border: 0; border-radius: 8px; background: #1f7a4d; color: #fff; cursor: pointer; }
+  .sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 19mm 18mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  h1 { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 6pt; line-height: 20.4pt; }
+  table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
+  table.form td, table.form th { padding: 0 2px; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+  table.form tr.meta-row td { height: 24px; border: 0; }
+  table.form tr.meta-row td.lbl { font-weight: 700; }
+  table.form tr.meta-row td.left { text-align: left; }
+  table.form tr.head-row th { height: 24px; border: 1px solid #000; font-weight: 700; }
+  table.form tr.item-row td { height: 24px; border: 1px solid #000; }
+  table.form tr.total-row td { height: 24px; border: 1px solid #000; }
+  table.sign { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
+  table.sign td { height: 24px; padding: 0 2px; vertical-align: middle; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    .toolbar { display: none; }
+    .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <span>出库单预览 · %(order_no)s</span>
+    <button onclick="window.print()">打印</button>
+  </div>
+  <div class="sheet">
+    <h1>%(title)s</h1>
+    <table class="form">
+      %(colgroup)s
+      <tr class="meta-row">
+        <td class="lbl">销售地区</td>
+        <td class="left">%(region)s</td>
+        <td class="lbl left">企业名称</td>
+        <td class="left">%(customer)s</td>
+        <td></td>
+        <td class="lbl">日期</td>
+        <td>%(date_text)s</td>
+      </tr>
+      <tr class="head-row">
+        <th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
+        <th>单价（元/斤）</th><th>金额（元）</th><th>备注</th>
+      </tr>
+      %(rows_html)s
+      <tr class="total-row">
+        <td>共计：</td><td></td><td></td>
+        <td>%(total_weight)s</td>
+        <td></td>
+        <td>%(total_amount)s</td>
+        <td></td>
+      </tr>
+    </table>
+    <table class="sign">
+      %(colgroup)s
+      <tr>
+        <td style="text-align:left">经手人：</td>
+        <td>%(handler)s</td>
+        <td></td><td></td>
+        <td>保管员：</td>
+        <td>%(keeper)s</td>
+        <td></td>
+      </tr>
+    </table>
+  </div>
+</body>
+</html>""" % {
+        "order_no": escape(order["order_no"]),
+        "title": title,
+        "colgroup": colgroup,
+        "region": escape(order["sales_region"]),
+        "customer": escape(order["customer_name"]),
+        "date_text": escape(date_text),
+        "rows_html": rows_html,
+        "total_weight": escape(general_num(order["total_weight"])),
+        "total_amount": escape(general_num(order["total_amount"])),
+        "handler": escape(order.get("handler") or ""),
+        "keeper": escape(order.get("keeper") or ""),
+    }
+    return html

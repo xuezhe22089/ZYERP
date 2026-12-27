@@ -1,0 +1,727 @@
+# -*- coding: utf-8 -*-
+"""ZYERP 端到端接口测试（仅依赖标准库，运行前先启动服务）。
+
+用法：
+    .venv38\\Scripts\\python.exe tests\\test_e2e.py http://127.0.0.1:8123
+"""
+import io
+import json
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from http.cookiejar import CookieJar
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8123"
+MOBILE_UA = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/109.0.0.0 Mobile Safari/537.36"
+)
+
+
+class Client(object):
+    def __init__(self, user_agent=None):
+        self.jar = CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.user_agent = user_agent or "ZYERP-Test-Desktop-Client"
+
+    def request(self, method, path, data=None, raw=False):
+        if "?" in path:
+            p, q = path.split("?", 1)
+            encoded = []
+            for kv in q.split("&"):
+                k, _, v = kv.partition("=")
+                encoded.append(k + "=" + urllib.parse.quote(v))
+            path = p + "?" + "&".join(encoded)
+        url = BASE + path
+        body = None
+        headers = {"User-Agent": self.user_agent}
+        if data is not None:
+            body = json.dumps(data).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            resp = self.opener.open(req, timeout=20)
+            content = resp.read()
+            status = resp.status
+            resp_headers = dict(resp.headers.items())
+        except urllib.error.HTTPError as e:
+            content = e.read()
+            status = e.code
+            resp_headers = dict(e.headers.items())
+        if raw:
+            return status, resp_headers, content
+        try:
+            parsed = json.loads(content.decode("utf-8"))
+        except Exception:
+            parsed = content.decode("utf-8", "replace")
+        return status, resp_headers, parsed
+
+    def get(self, path):
+        return self.request("GET", path)
+
+    def post(self, path, data=None):
+        return self.request("POST", path, data if data is not None else {})
+
+    def put(self, path, data=None):
+        return self.request("PUT", path, data if data is not None else {})
+
+
+def check(cond, label):
+    if not cond:
+        raise AssertionError("FAILED: " + label)
+    print("  [OK] " + label)
+
+
+def full_items(conclusion="合格"):
+    """12 项实测值齐全的合格/不合格单项结论。"""
+    return [
+        {"line_no": i, "measured_value": "0.01", "conclusion": conclusion}
+        for i in range(1, 13)
+    ]
+
+
+def read_xlsx_parts(content):
+    zf = zipfile.ZipFile(io.BytesIO(content))
+    wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+    sheet_names = re.findall(r'<sheet name="([^"]+)"', wb_xml)
+    sheet_files = sorted(
+        n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+    )
+    sheet_xml = dict((n, zf.read(n).decode("utf-8")) for n in sheet_files)
+    strings = []
+    for xml in sheet_xml.values():
+        strings.extend(m.group(1) for m in re.finditer(r"<t[^>]*>([^<]*)</t>", xml))
+    return sheet_names, strings, sheet_xml.get("xl/worksheets/sheet1.xml", "")
+
+
+def main():
+    today = "2026-12-27"  # 固定测试日期，避免跨天；与当前系统日期无关
+    other_day = "2026-12-28"
+    admin = Client()
+
+    status, _, data = admin.get("/api/me")
+    check(status == 401, "未登录访问 /api/me 返回 401")
+
+    status, _, body = admin.request("GET", "/login", raw=True)
+    check(status == 200 and "登录" in body.decode("utf-8"), "登录页可访问")
+
+    status, _, data = admin.post("/api/login", {"username": "admin", "password": "wrong"})
+    check(status == 400, "错误密码登录被拒绝")
+
+    status, _, data = admin.post("/api/login", {"username": "admin", "password": "admin123"})
+    check(status == 200 and data.get("user", {}).get("role") == "管理员", "默认管理员登录成功")
+
+    # ---------------- 基础资料：原粮品种 ----------------
+    status, _, data = admin.get("/api/raw-varieties")
+    check(status == 200 and len(data) == 4, "默认 4 个原粮品种")
+    check(all("active" in v for v in data), "品种列表含 active 字段")
+    variety_id = data[0]["id"]
+    variety_name = data[0]["name"]
+    yield_rate = float(data[0]["yield_rate"])
+
+    status, _, data = admin.put("/api/raw-varieties/%d" % variety_id, {"yield_rate": 0.60})
+    check(status == 200 and data["variety"]["yield_rate"] == 0.60, "PUT 修改品种出米率成功")
+    status, _, varieties = admin.get("/api/raw-varieties")
+    v0 = [v for v in varieties if v["id"] == variety_id][0]
+    check(v0["yield_rate"] == 0.60, "出米率修改后持久化（不被初始化重置）")
+    status, _, data = admin.put("/api/raw-varieties/%d" % variety_id, {"yield_rate": 1.5})
+    check(status == 400, "出米率大于 1 被拒绝")
+    status, _, data = admin.put("/api/raw-varieties/%d" % variety_id, {"yield_rate": 0})
+    check(status == 400, "出米率为 0 被拒绝")
+    status, _, data = admin.put("/api/raw-varieties/%d" % variety_id, {"yield_rate": 0.55})
+    check(status == 200, "恢复原出米率 0.55")
+
+    # ---------------- 基础资料：产品 ----------------
+    status, _, data = admin.post("/api/products", {
+        "name": "测试五常大米", "spec_kg": 10, "standard": "GB/T19266",
+        "eagle_mark": True, "quality_grade": "一等"
+    })
+    check(status == 200 and data.get("ok"), "新增产品成功")
+    status, _, products = admin.get("/api/products")
+    check(any(p["name"] == "测试五常大米" for p in products), "产品列表出现新产品")
+    product_id = [p["id"] for p in products if p["name"] == "测试五常大米"][0]
+    check(all("active" in p and "spec_jin" in p for p in products), "产品列表含 active/spec_jin 字段")
+
+    status, _, data = admin.put("/api/products/%d" % product_id, {"quality_grade": "二等", "eagle_mark": False})
+    check(status == 200 and data["product"]["quality_grade"] == "二等", "PUT 编辑产品等级与商标成功")
+    status, _, data = admin.put("/api/products/%d" % product_id, {"standard": "GB/XXX"})
+    check(status == 400, "非法执行标准被拒绝")
+
+    # ---------------- 原粮入库：同日同品种两单合并批次 ----------------
+    inbound_base = {
+        "inbound_date": today, "variety_id": variety_id, "farmer_name": "测试农户",
+        "gross_weight": 10.0, "tare_weight": 0.02, "unit_price": 5000.0,
+        "handler": "测试经手人", "buyer": "测试买受人",
+    }
+    status, _, data = admin.post("/api/raw/inbound", inbound_base)
+    check(status == 200 and data["ticket_no"].startswith("JJ" + today.replace("-", "")), "第一张检斤单入库成功")
+    inbound2 = dict(inbound_base)
+    inbound2["gross_weight"] = 2.0
+    inbound2["tare_weight"] = 0.0
+    status, _, data = admin.post("/api/raw/inbound", inbound2)
+    check(status == 200 and data["ticket_no"].endswith("002"), "第二张检斤单入库成功")
+    lot_id = data["raw_lot_id"]
+
+    status, _, lots = admin.get("/api/raw/lots")
+    lot = [l for l in lots if l["id"] == lot_id][0]
+    check(abs(lot["qty_in"] - 11.98) < 1e-6, "同日同品种入库合并为 11.98 吨")
+    check(abs(lot["qty_remaining"] - 11.98) < 1e-6, "原粮批次剩余 11.98 吨")
+    check(abs(lot["avg_price"] - round((9.98 * 5000 + 2.0 * 5000) / 11.98, 2)) < 0.02, "加权均价正确")
+
+    # 入库列表筛选：日期区间 / 品种 / 农户
+    status, _, rows = admin.get("/api/raw/inbound?start_date=%s&end_date=%s&variety_id=%d&farmer=测试农户"
+                               % (today, today, variety_id))
+    check(status == 200 and len(rows) == 2, "入库列表按日期/品种/农户筛选返回两单")
+    status, _, rows = admin.get("/api/raw/inbound?start_date=2026-12-01&end_date=2026-12-26")
+    check(status == 200 and len(rows) == 0, "日期区间之外无入库记录")
+    status, _, _ = admin.get("/api/raw/inbound?start_date=bad-date")
+    check(status == 400, "非法入库日期返回 400")
+
+    # 皮重重复 409：用次日新批次，避免影响上面的吨数断言
+    dup_base = {
+        "inbound_date": other_day, "variety_id": variety_id, "farmer_name": "重复皮重农户",
+        "gross_weight": 8.0, "tare_weight": 0.02, "unit_price": 5000.0,
+    }
+    status, _, data = admin.post("/api/raw/inbound", dup_base)
+    check(status == 200 and data.get("duplicate_tare") is False, "次日同皮重首张入库成功")
+    status, _, data = admin.post("/api/raw/inbound", dict(dup_base, gross_weight=7.0))
+    check(status == 409 and "皮重" in data.get("detail", ""), "同日同品种同皮重未确认返回 409")
+    status, _, data = admin.post("/api/raw/inbound", dict(dup_base, gross_weight=7.0, confirm_duplicate_tare=True))
+    check(status == 200 and data.get("duplicate_tare") is True, "确认后重复皮重入库成功")
+
+    # ---------------- 生产记录 ----------------
+    status, _, prod1 = admin.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 2.0,
+        "standard": "GB/T19266", "eagle_mark": True, "quality_grade": "一等",
+        "quality_manager": "测试质检员", "remark": "第一锅",
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 3.0}],
+    })
+    check(status == 200 and prod1["batch_no"] == today, "生产记录1自动生成批次（等于生产日期）")
+    expected_used = round(3.0 / yield_rate + 1e-9, 2)
+    check(expected_used == 5.45, "3 吨稻花香2号扣减原粮 5.45 吨")
+
+    status, _, prod2 = admin.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.5,
+        "standard": "GB/T19266", "eagle_mark": True, "quality_grade": "一等",
+        "quality_manager": "测试质检员",
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 1.1}],
+    })
+    check(status == 200 and prod2["batch_no"] == today + "-2", "同日第二条生产记录批次自动加 -2")
+    check(abs(round(1.1 / yield_rate + 1e-9, 2) - 2.0) < 1e-6, "1.1 吨稻花香2号扣减原粮 2.00 吨")
+
+    status, _, data = admin.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 5.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 10.0}],
+    })
+    check(status == 400 and "不够扣减" in data["detail"], "原粮库存不足时禁止生产并提示")
+
+    status, _, lots = admin.get("/api/raw/lots")
+    lot = [l for l in lots if l["id"] == lot_id][0]
+    check(abs(lot["qty_used"] - 7.45) < 1e-6 and abs(lot["qty_remaining"] - 4.53) < 1e-6, "原粮批次已正确扣减并剩 4.53 吨")
+
+    status, _, finished = admin.get("/api/finished-lots?only_available=1")
+    check(len(finished) == 2, "生产后生成 2 个成品批次")
+    fl1 = [f for f in finished if f["batch_no"] == today][0]
+    fl2 = [f for f in finished if f["batch_no"] == today + "-2"][0]
+    check(abs(fl1["qty_remaining"] - 2.0) < 1e-6 and abs(fl2["qty_remaining"] - 1.5) < 1e-6, "成品批次库存正确")
+    for f in finished:
+        for key in ("inspection_status", "latest_report_id", "latest_report_no", "production_seq",
+                    "shippable", "status_reason"):
+            check(key in f, "成品批次含字段 %s" % key)
+    check(fl1["inspection_status"] == "待检" and fl1["shippable"] is False, "待检批次 shippable=False")
+    check("待检" in fl1["status_reason"], "待检原因提示正确")
+
+    # ---------------- 出厂检验报告 ----------------
+    # 模板：默认 12 项与默认人员
+    status, _, tpl = admin.get("/api/inspection-reports/template?finished_lot_id=%d" % fl1["id"])
+    check(status == 200, "检验报告模板可获取")
+    check(len(tpl["items"]) == 12, "模板默认 12 个检验项目")
+    check(tpl["report"]["sampler"] == "许国庆", "模板默认抽样人为许国庆")
+    check(tpl["report"]["inspector"] == "李顺志", "模板默认检验员为李顺志")
+    check(tpl["report"]["approver"] == "许国庆", "模板默认批准人为许国庆")
+    tpl_report_no = tpl["report"]["report_no"]
+
+    # 待检批次直接出库被拦截（写库前）
+    order_payload = {
+        "sales_region": "黑龙江省哈尔滨市", "customer_name": "测试购货企业",
+        "contact": "张三", "phone": "13800000000", "order_date": today,
+        "handler": "测试经手人", "keeper": "测试保管员", "remark": "测试订单",
+        "items": [
+            {"finished_lot_id": fl1["id"], "bags": 10, "unit_price": 12.5, "remark": "第一行"},
+            {"finished_lot_id": fl2["id"], "bags": 5, "unit_price": 12.5, "remark": "第二行"},
+        ],
+    }
+    status, _, order = admin.post("/api/orders", order_payload)
+    check(status == 400 and "待检" in order.get("detail", ""), "待检批次禁止直接出库")
+
+    # R1：先存草稿，草稿不改批次状态；缺实测值签发 400；PUT 草稿改签合格
+    status, _, r1draft = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl1["id"], "action": "draft", "items": [],
+    })
+    check(status == 200 and r1draft["report_status"] == "草稿", "R1 草稿保存成功")
+    r1_id = r1draft["id"]
+    status, _, lots = admin.get("/api/finished-lots")
+    f1 = [f for f in lots if f["id"] == fl1["id"]][0]
+    check(f1["inspection_status"] == "待检" and f1["latest_report_id"] is None, "草稿不改变批次检验状态")
+
+    status, _, dup = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl1["id"], "report_no": tpl_report_no, "action": "draft",
+    })
+    check(status == 400, "重复报告编号被拒绝")
+
+    status, _, data = admin.put("/api/inspection-reports/%d" % r1_id, {"action": "sign", "items": []})
+    check(status == 400, "缺实测值签发报告被拒绝")
+    status, _, r1 = admin.put("/api/inspection-reports/%d" % r1_id, {"action": "sign", "items": full_items()})
+    check(status == 200 and r1["report_status"] == "已签发" and r1["result"] == "合格", "R1 草稿改签合格成功")
+    r1_no = r1["report_no"]
+
+    status, _, lots = admin.get("/api/finished-lots")
+    f1 = [f for f in lots if f["id"] == fl1["id"]][0]
+    check(f1["inspection_status"] == "合格" and f1["latest_report_id"] == r1_id and f1["shippable"] is True,
+          "R1 签发后批次联动为合格可出库")
+
+    # R2：fl2 不合格报告，批次禁止出库
+    bad_items = full_items()
+    bad_items[3]["conclusion"] = "不合格"
+    status, _, r2 = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl2["id"], "action": "sign", "items": bad_items,
+    })
+    check(status == 200 and r2["result"] == "不合格", "R2 不合格报告签发成功")
+    r2_id = r2["id"]
+    status, _, lots = admin.get("/api/finished-lots")
+    f2 = [f for f in lots if f["id"] == fl2["id"]][0]
+    check(f2["inspection_status"] == "不合格" and f2["shippable"] is False, "不合格批次禁止出库")
+    status, _, order = admin.post("/api/orders", dict(order_payload, items=[
+        {"finished_lot_id": fl2["id"], "bags": 1, "unit_price": 12.5}
+    ]))
+    check(status == 400 and "不合格" in order.get("detail", ""), "不合格批次出库被拦截")
+
+    # R3：fl2 复检合格，最新报告决定批次状态
+    status, _, r3 = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl2["id"], "action": "sign", "items": full_items(),
+    })
+    check(status == 200 and r3["result"] == "合格", "R3 复检合格签发成功")
+    r3_id = r3["id"]
+    status, _, lots = admin.get("/api/finished-lots")
+    f2 = [f for f in lots if f["id"] == fl2["id"]][0]
+    check(f2["inspection_status"] == "合格" and f2["latest_report_id"] == r3_id, "复检合格后批次恢复合格")
+
+    # 出库 O1：两行分别关联 R1、R3
+    status, _, order = admin.post("/api/orders", order_payload)
+    check(status == 200 and order["order_no"] == today.replace("-", "") + "001", "出库单保存成功并生成单号")
+    check(abs(order["total_weight"] - 0.15) < 1e-6, "出库单总重量 0.15 吨")
+    check(abs(order["total_amount"] - 3750.0) < 1e-6, "出库单总金额 3750 元")
+    order_id = order["id"]
+    item1 = [i for i in order["items"] if i["finished_lot_id"] == fl1["id"]][0]
+    item2 = [i for i in order["items"] if i["finished_lot_id"] == fl2["id"]][0]
+    check(item1["inspection_report_id"] == r1_id and item1["report_no"] == r1_no, "出库行关联 R1 报告")
+    check(item2["inspection_report_id"] == r3_id and item2["report_no"] == r3["report_no"], "出库行关联 R3 报告")
+    check(order["report_nos"] == [r1_no, r3["report_no"]], "出库单 report_nos 去重正确")
+
+    status, _, data = admin.post("/api/orders", dict(order_payload, items=[
+        {"finished_lot_id": fl1["id"], "bags": 1000, "unit_price": 12.5, "remark": ""}
+    ]))
+    check(status == 400 and "不够出库" in data["detail"], "成品库存不足时禁止出库")
+
+    status, _, finished = admin.get("/api/finished-lots?only_available=1")
+    fl1 = [f for f in finished if f["id"] == fl1["id"]][0]
+    fl2 = [f for f in finished if f["id"] == fl2["id"]][0]
+    check(abs(fl1["qty_remaining"] - 1.9) < 1e-6 and abs(fl2["qty_remaining"] - 1.45) < 1e-6, "出库后成品批次库存正确扣减")
+
+    status, _, orders = admin.get("/api/orders")
+    check(len(orders) == 1 and orders[0]["id"] == order_id and orders[0]["item_count"] == 2, "出库单列表返回订单")
+    status, _, sales = admin.get("/api/sales")
+    check(len(sales) == 2 and sales[0]["order_no"] == order["order_no"], "销售记录生成 2 行")
+    s1 = [s for s in sales if s["finished_lot_id"] == fl1["id"]][0]
+    s2 = [s for s in sales if s["finished_lot_id"] == fl2["id"]][0]
+    check(s1["inspection_report_id"] == r1_id and s1["report_no"] == r1_no, "销售行关联 R1 报告")
+    check(s2["inspection_report_id"] == r3_id and s2["report_no"] == r3["report_no"], "销售行关联 R3 报告")
+
+    # R4：fl1 复检后，历史出库单快照报告关联不改变
+    status, _, r4 = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl1["id"], "action": "sign", "items": full_items(),
+    })
+    check(status == 200 and r4["result"] == "合格", "R4 复检合格签发成功")
+    status, _, detail = admin.get("/api/orders/%d" % order_id)
+    item1 = [i for i in detail["items"] if i["finished_lot_id"] == fl1["id"]][0]
+    check(item1["inspection_report_id"] == r1_id and item1["report_no"] == r1_no, "复检后历史订单快照报告仍为 R1")
+
+    # 产品改名不影响历史订单快照品名
+    status, _, data = admin.put("/api/products/%d" % product_id, {"name": "测试五常大米（改名）"})
+    check(status == 200, "产品改名成功")
+    status, _, detail = admin.get("/api/orders/%d" % order_id)
+    check(all(i["product_name"] == "测试五常大米" for i in detail["items"]), "历史订单快照品名不随改名改变")
+
+    # 报告作废：已出库锁定；R2 未出库可由管理员作废
+    status, _, data = admin.post("/api/inspection-reports/%d/void" % r1_id, {"reason": "测试锁定"})
+    check(status == 400 and "锁定" in data.get("detail", ""), "已出库报告作废被锁定拒绝")
+    status, _, data = admin.post("/api/inspection-reports/%d/void" % r2_id, {"reason": "更正后作废"})
+    check(status == 200 and data["report_status"] == "已作废", "未出库不合格报告管理员作废成功")
+
+    status, _, ledger = admin.get("/api/stock-ledger?limit=100")
+    check(len(ledger) == 10, "库存流水共 10 条（4 原粮入 + 2 生产领料 + 2 成品入 + 2 销售出库）")
+
+    # ---------------- 批次追溯 ----------------
+    status, _, tr = admin.get("/api/trace?q=%s" % fl1["batch_no"])
+    check(status == 200 and len(tr["chains"]) >= 1, "按成品批次号检索追溯链")
+    status, _, tr = admin.get("/api/trace?q=%s" % order["order_no"])
+    check(status == 200 and len(tr["chains"]) >= 1, "按出库单号检索追溯链")
+    status, _, tr = admin.get("/api/trace?q=%s" % r1_no)
+    check(status == 200 and len(tr["chains"]) >= 1, "按报告编号检索追溯链")
+    status, _, tr = admin.get("/api/trace?q=测试购货企业")
+    check(status == 200 and len(tr["chains"]) >= 1, "按客户名称检索追溯链")
+
+    status, _, chain = admin.get("/api/trace/finished-lot/%d" % fl1["id"])
+    check(status == 200 and chain["finished_lot"]["id"] == fl1["id"], "成品批次追溯详情")
+    check(len(chain["raw_lots"]) >= 1 and len(chain["productions"]) >= 1 and len(chain["orders"]) >= 1,
+          "追溯链含原粮/生产/出库信息")
+    status, _, chain = admin.get("/api/trace/raw-lot/%d" % lot_id)
+    check(status == 200 and len(chain["chains"]) >= 1, "原粮批次追溯详情")
+    status, _, chain = admin.get("/api/trace/order/%d" % order_id)
+    check(status == 200 and len(chain["chains"]) >= 1, "出库单追溯详情")
+
+    # ---------------- 看板区间与分品种统计 ----------------
+    status, _, dash = admin.get("/api/dashboard?start_date=%s&end_date=%s" % (today, today))
+    check(status == 200, "看板区间查询成功")
+    for key in ("today", "start_date", "end_date", "total_inbound_tons", "total_inbound_count",
+                "today_inbound_count", "range_inbound_tons", "range_inbound_count", "range_days",
+                "range_avg_tons", "today_orders", "recent_tickets", "pending_inspection", "alerts",
+                "raw_by_variety"):
+        check(key in dash, "看板含字段 %s" % key)
+    check(dash["start_date"] == today and dash["end_date"] == today, "看板区间参数生效")
+    check(dash["range_inbound_count"] == 2, "区间内入库 2 单")
+    check(dash["range_days"] == 1, "区间天数为 1")
+    check(len(dash["recent_tickets"]) >= 1, "看板含最近检斤单")
+    vrow = [v for v in dash["raw_by_variety"] if v["variety_id"] == variety_id][0]
+    for key in ("today_tons", "range_tons", "total_tons", "total_count", "ratio", "remaining", "qty_in", "qty_used", "yield_rate"):
+        check(key in vrow, "分品种行含字段 %s" % key)
+    check(abs(vrow["range_tons"] - 11.98) < 1e-6, "区间内该品种入库吨数正确")
+    check(0 <= vrow["ratio"] <= 1, "分品种占比在 0 到 1 之间")
+    status, _, dash3 = admin.get("/api/dashboard?end_date=%s" % today)
+    check(status == 200 and dash3["start_date"] == today, "只给 end_date 时 start=end")
+    status, _, _ = admin.get("/api/dashboard?start_date=bad-date")
+    check(status == 400, "看板非法日期返回 400")
+
+    # ---------------- 系统配置 ----------------
+    status, _, data = admin.put("/api/settings", {
+        "default_sampling_place": "成品库一号门",
+        "stock_warn_raw_tons": "5",
+        "stock_warn_finished_tons": "2",
+        "unknown_key": "x",
+    })
+    check(status == 200 and len(data.get("updated", [])) == 3, "PUT 系统设置保存已知项并忽略未知键")
+    status, _, data = admin.put("/api/settings", {"unknown_key": "y"})
+    check(status == 400, "系统设置拒绝全部未知项")
+    status, _, data = admin.get("/api/settings")
+    check(data.get("default_sampling_place") == "成品库一号门", "抽样地点设置写回")
+    check("stock_warn_raw_tons" in data and "stock_warn_finished_tons" in data, "设置含库存预警阈值键")
+
+    # ---------------- 角色权限：用户管理 ----------------
+    status, _, data = admin.post("/api/users", {"username": "prod1", "display_name": "测试生产员", "password": "123456", "role": "生产员"})
+    check(status == 200, "新增生产员账号")
+    status, _, data = admin.post("/api/users", {"username": "out1", "display_name": "测试出库员", "password": "123456", "role": "出库员"})
+    check(status == 200, "新增出库员账号")
+    status, _, users = admin.get("/api/users")
+    prod_uid = [u["id"] for u in users if u["username"] == "prod1"][0]
+    out_uid = [u["id"] for u in users if u["username"] == "out1"][0]
+    check(len(users) >= 3, "用户列表返回全部账号")
+
+    status, _, me = admin.get("/api/me")
+    status, _, data = admin.put("/api/users/%d" % me["id"], {"enabled": False})
+    check(status == 400 and "不能停用当前登录" in data.get("detail", ""), "不能停用当前登录账号")
+    status, _, data = admin.put("/api/users/%d" % me["id"], {"role": "生产员"})
+    check(status == 400 and "至少保留一个启用的管理员" in data.get("detail", ""), "不能降级最后一个启用管理员")
+
+    status, _, data = admin.post("/api/users", {"username": "temp_u1", "display_name": "临时账号", "password": "123456", "role": "出库员"})
+    check(status == 200, "新增临时账号")
+    temp_uid = [u["id"] for u in admin.get("/api/users")[2] if u["username"] == "temp_u1"][0]
+    status, _, data = admin.put("/api/users/%d" % temp_uid, {"enabled": False})
+    check(status == 200, "停用临时账号成功")
+    temp = Client()
+    status, _, data = temp.post("/api/login", {"username": "temp_u1", "password": "123456"})
+    check(status == 400, "停用后账号登录失败")
+    status, _, data = temp.get("/api/me")
+    check(status == 401, "停用后旧会话访问 /api/me 返回 401")
+    status, _, data = admin.put("/api/users/%d" % temp_uid, {"enabled": True})
+    check(status == 200, "重新启用临时账号")
+    status, _, data = temp.post("/api/login", {"username": "temp_u1", "password": "123456"})
+    check(status == 200, "重新启用后可登录")
+
+    # ---------------- 角色权限：生产员 / 出库员 ----------------
+    prod = Client()
+    status, _, data = prod.post("/api/login", {"username": "prod1", "password": "123456"})
+    check(status == 200 and data["user"]["role"] == "生产员", "生产员登录成功")
+    status, _, data = prod.get("/api/production")
+    check(status == 200 and len(data) == 2, "生产员可查看生产记录")
+    status, _, data = prod.get("/api/orders")
+    check(status == 200, "生产员可查看出库单列表（只读）")
+    status, _, data = prod.post("/api/orders", order_payload)
+    check(status == 403, "生产员不能保存出库单")
+    status, _, data = prod.post("/api/raw/inbound", inbound_base)
+    check(status == 403, "生产员不能录原粮入库")
+    status, _, data = prod.post("/api/products", {"name": "越权产品", "spec_kg": 5})
+    check(status == 403, "生产员不能新增产品")
+    status, _, data = prod.get("/api/users")
+    check(status == 403, "生产员不能查看用户列表")
+    status, _, data = prod.get("/api/export/raw-ledger")
+    check(status == 403, "生产员不能导出原粮收购记录")
+    status, _, data = prod.get("/api/export/inspection")
+    check(status == 403, "生产员不能导出进货查验记录")
+    status, _, data = prod.get("/api/export/regulatory")
+    check(status == 403, "生产员不能导出监管台账")
+    status, _, data = prod.post("/api/admin/settings", {"inspection_verifier": "越权"})
+    check(status == 403, "生产员不能修改系统设置")
+
+    # 生产员可建可签检验报告；出库员只读
+    status, _, reports = prod.get("/api/inspection-reports")
+    check(status == 200 and isinstance(reports, list), "生产员可查看检验报告列表")
+    status, _, r5draft = prod.post("/api/inspection-reports", {
+        "finished_lot_id": fl2["id"], "action": "draft", "items": [],
+    })
+    check(status == 200, "生产员可新建检验报告草稿")
+    r5_id = r5draft["id"]
+    status, _, r5 = prod.put("/api/inspection-reports/%d" % r5_id, {"action": "sign", "items": full_items()})
+    check(status == 200 and r5["result"] == "合格", "生产员可签发检验报告")
+    status, _, data = prod.post("/api/inspection-reports/%d/void" % r1_id, {})
+    check(status == 403, "生产员不能作废报告")
+
+    out = Client()
+    status, _, data = out.post("/api/login", {"username": "out1", "password": "123456"})
+    check(status == 200 and data["user"]["role"] == "出库员", "出库员登录成功")
+    status, _, reports = out.get("/api/inspection-reports")
+    check(status == 200 and isinstance(reports, list), "出库员可只读查看检验报告")
+    status, _, data = out.post("/api/inspection-reports", {"finished_lot_id": fl2["id"], "action": "draft"})
+    check(status == 403, "出库员不能新建检验报告")
+    status, _, data = out.put("/api/inspection-reports/%d" % r5_id, {"action": "sign", "items": full_items()})
+    check(status == 403, "出库员不能编辑检验报告")
+    status, _, data = out.post("/api/inspection-reports/%d/void" % r1_id, {})
+    check(status == 403, "出库员不能作废报告")
+
+    status, _, data = out.get("/api/orders")
+    check(status == 200 and len(data) == 1, "出库员可查看出库单")
+    status, _, data = out.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
+    })
+    check(status == 403, "出库员不能保存生产记录")
+    status, _, data = out.get("/api/users")
+    check(status == 403, "出库员不能查看用户列表")
+    status, _, data = out.post("/api/admin/clear-data", {"confirm": True})
+    check(status == 403, "出库员不能清空业务数据")
+    status, _, data = out.get("/api/export/inspection")
+    check(status == 403, "出库员不能导出进货查验记录")
+    status, _, data = out.post("/api/admin/settings", {"inspection_verifier": "越权"})
+    check(status == 403, "出库员不能修改系统设置")
+    # 出库员可保存出库单
+    status, _, finished = out.get("/api/finished-lots?only_available=1")
+    status, _, o2 = out.post("/api/orders", {
+        "sales_region": "吉林省长春市", "customer_name": "出库员测试企业", "order_date": today,
+        "items": [{"finished_lot_id": finished[0]["id"], "bags": 1, "unit_price": 10, "remark": ""}],
+    })
+    check(status == 200 and o2["order_no"].endswith("002"), "出库员可以保存出库单并生成单号 002")
+
+    status, _, data = prod.post("/api/change-password", {"old_password": "123456", "new_password": "654321"})
+    check(status == 200, "生产员修改本人密码成功")
+    prod2 = Client()
+    status, _, data = prod2.post("/api/login", {"username": "prod1", "password": "654321"})
+    check(status == 200, "新密码可登录")
+    status, _, data = prod2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
+    })
+    check(status == 200 and data["batch_no"] == today + "-3", "生产员可保存生产记录并自动生成 -3 批次")
+
+    # ---------------- 导出 ----------------
+    for path, label in [
+        ("/api/orders/%d/export" % order_id, "单张出库单导出"),
+        ("/api/export/production", "生产明细导出"),
+        ("/api/export/sales", "销售记录导出"),
+        ("/api/export/workbook", "合并导出全部"),
+    ]:
+        status, headers, content = admin.request("GET", path, raw=True)
+        check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""), label + " 返回 xlsm")
+        zf = zipfile.ZipFile(io.BytesIO(content))
+        ct = zf.read("[Content_Types].xml").decode("utf-8")
+        check("macroEnabled.main+xml" in ct, label + " 内容类型为无宏 xlsm")
+    status, _, content = admin.request("POST", "/api/export/combined", {"order_ids": [order_id]}, raw=True)
+    check(status == 200 and content[:2] == b"PK", "勾选合并导出成功")
+
+    status, _, html = admin.request("GET", "/print/%d" % order_id, raw=True)
+    check(status == 200 and order["order_no"] in html.decode("utf-8") and "测试购货企业" in html.decode("utf-8"), "出库单网页打印页正常")
+
+    status, headers, content = admin.request("GET", "/api/export/raw-ledger", raw=True)
+    check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""), "原粮收购记录导出返回 xlsm")
+    names, strings, _ = read_xlsx_parts(content)
+    check(names == ["原粮记录"], "原粮收购记录工作簿包含工作表「原粮记录」")
+    check(
+        "大米生产加工企业原粮（原料）收购记录" in strings and "测试农户" in strings
+        and "测试经手人" in strings and "稻花香2号" in strings,
+        "原粮收购记录包含标题、品种、农户、经办人",
+    )
+
+    status, headers, content = admin.request("GET", "/api/export/inspection", raw=True)
+    check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""), "进货查验记录导出返回 xlsm")
+    names, strings, sheet1 = read_xlsx_parts(content)
+    check(names == ["进货查验记录"], "进货查验记录工作簿包含工作表「进货查验记录」")
+    check(
+        "进货查验记录" in strings and "测试农户" in strings and "测试买受人" in strings
+        and "许国庆" in strings and "李顺志" in strings and "同意入库✔" in strings,
+        "进货查验记录包含标题、生产单位、采购员与固定签名",
+    )
+
+    # 入库明细导出：14 列表头
+    status, headers, content = admin.request("GET", "/api/export/inbound", raw=True)
+    check(status == 200 and content[:2] == b"PK", "入库明细导出返回 xlsm")
+    names, strings, _ = read_xlsx_parts(content)
+    check("入库明细" in names, "入库明细工作簿含「入库明细」表")
+    inbound_headers = ["入库时间", "品种", "姓名", "身份证号", "联系电话", "毛重（吨）", "皮重（吨）",
+                       "净重（吨）", "单价（元）", "金额（元）", "负责人", "经手人", "地址", "采购员"]
+    check(all(h in strings for h in inbound_headers), "入库明细 14 列表头齐全")
+
+    # 单份出厂检验报告导出
+    status, headers, content = admin.request("GET", "/api/inspection-reports/%d/export" % r1_id, raw=True)
+    check(status == 200 and content[:2] == b"PK", "出厂检验报告导出返回 xlsm")
+
+    # 追溯导出：四表
+    status, headers, content = admin.request("GET", "/api/trace/export?q=%s" % fl1["batch_no"], raw=True)
+    check(status == 200 and content[:2] == b"PK", "批次追溯导出返回 xlsm")
+    names, _, _ = read_xlsx_parts(content)
+    check(names == ["原粮信息", "生产信息", "检验信息", "出库信息"], "追溯导出含四个工作表")
+
+    # 监管台账：六表
+    status, headers, content = admin.request("GET", "/api/export/regulatory", raw=True)
+    check(status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", ""), "合并监管台账导出返回 xlsm")
+    names, strings, _ = read_xlsx_parts(content)
+    check(names == ["原粮记录", "进货查验记录", "生产明细", "销售记录", "出厂检验报告", "批次追溯明细"],
+          "合并监管台账包含六个工作表")
+
+    # ---------------- 日志筛选与权限 ----------------
+    status, _, logs = admin.get("/api/logs?action=出库单保存")
+    check(status == 200 and all("出库单保存" in l["action"] for l in logs), "日志按操作类型筛选")
+    status, _, logs = admin.get("/api/logs?username=admin")
+    check(status == 200 and all(l["username"] == "admin" for l in logs), "日志按账号筛选")
+    status, _, logs = admin.get("/api/logs?start_date=%s&end_date=%s" % (today, today))
+    check(status == 200, "日志按日期区间筛选")
+    status, _, data = prod.get("/api/logs")
+    check(status == 403, "生产员不能查看操作日志")
+
+    # ---------------- 备份与恢复 ----------------
+    status, _, data = admin.post("/api/admin/backup")
+    check(status == 200 and data["file"].startswith("zyerp_"), "管理员手动备份成功")
+    status, _, data = admin.get("/api/admin/backups")
+    check(status == 200 and "db" in data and isinstance(data["backups"], list), "备份列表返回 db 与 backups")
+    backup_file = data["backups"][0]["name"]
+    status, _, data = admin.post("/api/admin/restore", {"file": "不存在的备份.db"})
+    check(status in (400, 404), "恢复不存在备份被拒绝")
+    status, _, data = admin.post("/api/admin/restore", {"file": "../evil.db"})
+    check(status == 400, "非法备份文件名被拒绝")
+    status, _, data = admin.post("/api/admin/restore", {"file": backup_file})
+    check(status == 200 and data["relogin_required"] is True, "真实备份恢复成功并要求重新登录")
+
+    # 恢复后会话失效，用新客户端重新登录
+    admin2 = Client()
+    status, _, data = admin2.post("/api/login", {"username": "admin", "password": "admin123"})
+    check(status == 200, "恢复备份后重新登录成功")
+
+    status, _, data = admin2.post("/api/users/%d/reset-password" % prod_uid, {"new_password": "abc12345"})
+    check(status == 200, "管理员重置生产员密码成功")
+    prod3 = Client()
+    status, _, data = prod3.post("/api/login", {"username": "prod1", "password": "abc12345"})
+    check(status == 200, "重置后的密码可登录")
+
+    # ---------------- 手机端仅录入 ----------------
+    mob = Client(user_agent=MOBILE_UA)
+    status, _, data = mob.post("/api/login", {"username": "admin", "password": "admin123"})
+    check(status == 200 and data["user"]["role"] == "管理员", "手机 UA 管理员登录成功")
+    status, _, body = mob.request("GET", "/dashboard", raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问看板被重定向到原粮入库录入页")
+    status, _, body = mob.request("GET", "/records", raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问报表导出被重定向到录入页")
+    status, _, body = mob.request("GET", "/admin", raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问系统管理被重定向到录入页")
+    status, _, body = mob.request("GET", "/print/%d" % order_id, raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问出库单打印页被重定向到录入页")
+    status, _, body = mob.request("GET", "/inspection", raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检验页被重定向到录入页")
+    for path, label in [
+        ("/api/dashboard", "看板接口"),
+        ("/api/orders", "出库单列表接口"),
+        ("/api/production", "生产记录列表接口"),
+        ("/api/raw/inbound", "检斤入库列表接口"),
+        ("/api/sales", "销售记录接口"),
+        ("/api/export/sales", "销售记录导出接口"),
+        ("/api/export/raw-ledger", "原粮收购记录导出接口"),
+        ("/api/users", "用户列表接口"),
+        ("/api/inspection-reports", "检验报告列表接口"),
+        ("/api/inspection-reports/template", "检验报告模板接口"),
+        ("/api/trace", "追溯检索接口"),
+    ]:
+        status, _, data = mob.get(path)
+        check(status == 403 and "手机端仅支持录入" in str(data.get("detail", "")), "手机端禁止访问" + label)
+    status, _, data = mob.get("/api/products")
+    check(status == 200, "手机端录入所需的产品列表可读取")
+    status, _, data = mob.get("/api/raw/lots?only_available=1")
+    check(status == 200, "手机端录入所需的原粮批次可读取")
+    status, _, finished = mob.get("/api/finished-lots?only_available=1")
+    check(status == 200, "手机端出库录入所需的成品批次可读取")
+    check(all(f["shippable"] in (True, False) for f in finished), "手机端批次含 shippable 标志")
+    status, _, data = mob.post("/api/raw/inbound", dict(inbound_base, farmer_name="手机录入农户", gross_weight=3.0, tare_weight=0.05))
+    check(status == 200 and data.get("ok"), "手机端管理员可保存原粮检斤入库")
+
+    out_mob = Client(user_agent=MOBILE_UA)
+    status, _, data = out_mob.post("/api/login", {"username": "out1", "password": "123456"})
+    check(status == 200 and data["user"]["role"] == "出库员", "手机 UA 出库员登录成功")
+    status, _, body = out_mob.request("GET", "/dashboard", raw=True)
+    check(status == 200 and "新建出库单" in body.decode("utf-8"), "手机出库员访问看板被重定向到出库单录入页")
+    status, _, body = out_mob.request("GET", "/production", raw=True)
+    check(status == 200 and "新建出库单" in body.decode("utf-8"), "手机出库员访问生产记录被重定向到出库单录入页")
+    status, _, data = out_mob.get("/api/orders")
+    check(status == 403, "手机端禁止查看出库单列表")
+    status, _, data = out_mob.get("/api/finished-lots?only_available=1")
+    check(status == 200, "手机端出库录入所需的成品批次可读取")
+    status, _, data = out_mob.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
+    })
+    check(status == 403, "手机端出库员仍不能保存生产记录")
+
+    # ---------------- 清空业务数据 ----------------
+    status, _, data = admin2.post("/api/admin/clear-data", {"confirm": False})
+    check(status == 400, "未确认时拒绝清空业务数据")
+    status, _, data = admin2.post("/api/admin/clear-data", {"confirm": True})
+    check(status == 200 and data["deleted"]["orders"] == 2, "管理员清空业务数据成功")
+    check("inspection_reports" in data["deleted"] and "inspection_report_items" in data["deleted"], "清空计数含检验报告两张表")
+    for path, label in [
+        ("/api/orders", "出库单"), ("/api/production", "生产记录"), ("/api/sales", "销售记录"),
+        ("/api/raw/lots", "原粮批次"), ("/api/finished-lots", "成品批次"), ("/api/stock-ledger", "库存流水"),
+        ("/api/raw/inbound", "检斤入库"),
+    ]:
+        status, _, rows = admin2.get(path)
+        check(status == 200 and len(rows) == 0, "清空后 %s 为空" % label)
+    status, _, reports = admin2.get("/api/inspection-reports")
+    check(status == 200 and len(reports) == 0, "清空后检验报告为空")
+    status, _, tr = admin2.get("/api/trace?q=")
+    check(status == 200 and len(tr["chains"]) == 0, "清空后追溯结果为空")
+    status, _, products = admin2.get("/api/products")
+    check(any(p["name"] == "测试五常大米（改名）" for p in products), "清空业务数据后产品资料保留")
+
+    # 页面路由
+    for page in ["dashboard", "inbound", "production", "outbound", "inspection", "inventory", "records", "admin", "account"]:
+        status, _, html = admin2.request("GET", "/" + page, raw=True)
+        check(status == 200 and "app-header" in html.decode("utf-8"), "页面 /%s 可访问" % page)
+    status, _, data = admin2.get("/api/dashboard")
+    check(status == 200 and data["counts"]["orders"] == 0, "看板清空后数据归零")
+
+    status, _, data = admin2.post("/api/logout")
+    check(status == 200, "退出登录成功")
+    status, _, data = admin2.get("/api/me")
+    check(status == 401, "退出后 /api/me 返回 401")
+
+    print("\nALL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

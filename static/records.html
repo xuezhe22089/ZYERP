@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>报表导出 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="card">
+    <div class="card-head"><h2>导出中心</h2><span class="hint">导出文件为无宏 .xlsm，兼容 Office 2016 及以上版本</span></div>
+    <div class="form-actions">
+      <a class="btn btn-primary" href="/api/export/production">导出生产明细 .xlsm</a>
+      <a class="btn btn-primary" href="/api/export/sales">导出销售记录 .xlsm</a>
+      <a class="btn" id="exportAllBtn" href="/api/export/workbook">合并导出全部（生产明细 + 销售记录 + 全部出库单）</a>
+    </div>
+    <div class="hint" style="margin-top:8px;">合并导出会生成一个多工作表工作簿：生产明细、销售记录、出库单（每张出库单单独一页）。</div>
+  </div>
+
+  <div class="card" id="regCard" style="display:none;">
+    <div class="card-head"><h2>监管台账导出</h2><span class="hint">按原粮检斤入库记录自动生成，版式对齐原工作簿</span></div>
+    <div class="form-actions">
+      <a class="btn btn-primary" href="/api/export/raw-ledger">导出原粮收购记录 .xlsm</a>
+      <a class="btn btn-primary" href="/api/export/inspection">导出进货查验记录 .xlsm</a>
+      <a class="btn" href="/api/export/regulatory">合并导出监管台账（原粮记录 + 进货查验 + 生产明细 + 销售记录）</a>
+    </div>
+    <div class="hint" style="margin-top:8px;">原粮收购记录每条检斤入库一行；进货查验记录每条检斤入库一张（A4 一页）。采购员取检斤单上的买受人，验证人员、检验人员、质量负责人批准人可在“系统管理 → 系统信息与台账签名”修改。</div>
+  </div>
+
+  <div class="tabs">
+    <button type="button" class="tab-btn active" data-tab="sales">销售记录</button>
+    <button type="button" class="tab-btn" data-tab="production">生产明细</button>
+    <button type="button" class="tab-btn" data-tab="rawledger" id="rawLedgerTab" style="display:none;">原粮收购记录</button>
+    <button type="button" class="tab-btn" data-tab="orders">出库单（选中合并导出）</button>
+  </div>
+
+  <div class="card tab-panel active" id="panel-sales">
+    <div class="card-head"><h2>销售记录</h2><span class="hint" id="salesCount"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>序号</th><th>出库单号</th><th>产品名称</th><th>批次</th><th class="center">鹰标</th><th>执行标准</th><th class="num">规格(斤)</th><th class="num">销售数量(袋)</th><th>销售地区</th><th>企业名称</th><th>联系人</th><th>联系电话</th><th>备注</th></tr></thead>
+      <tbody id="salesBody"><tr><td colspan="13" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card tab-panel" id="panel-production">
+    <div class="card-head"><h2>生产明细</h2><span class="hint" id="prodCount"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>序号</th><th>批次号</th><th>生产日期</th><th>产品</th><th class="num">规格(kg)</th><th>标准</th><th class="center">鹰标</th><th>质量等级</th><th class="num">成品(吨)</th><th>原粮领用1</th><th>原粮领用2</th><th>质检员</th><th>备注</th></tr></thead>
+      <tbody id="prodBody"><tr><td colspan="13" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card tab-panel" id="panel-rawledger">
+    <div class="card-head"><h2>原粮收购记录预览</h2><span class="hint" id="rawLedgerCount"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>序号</th><th>水稻（大米）品种</th><th>收购日期</th><th>农户姓名</th><th>住址</th><th>身份证号</th><th>农户联系电话</th><th class="num">数量(吨)</th><th>经办人</th><th>备注</th></tr></thead>
+      <tbody id="rawLedgerBody"><tr><td colspan="10" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card tab-panel" id="panel-orders">
+    <div class="card-head">
+      <h2>出库单列表</h2>
+      <div class="form-actions" style="margin-top:0;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;"><input type="checkbox" id="checkAll" style="width:16px;height:16px;"> 全选</label>
+        <button type="button" class="btn btn-primary" id="exportSelectedBtn">合并导出选中出库单</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th style="width:36px;"></th><th>出库单号</th><th>日期</th><th>销售地区</th><th>企业名称</th><th class="center">行数</th><th class="num">重量(吨)</th><th class="num">金额(元)</th><th>操作</th></tr></thead>
+      <tbody id="ordersBody"><tr><td colspan="9" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try {
+    var me = await ZY.initShell('records');
+    var isAdmin = me.role === '管理员';
+    if (isAdmin) {
+      document.getElementById('regCard').style.display = '';
+      document.getElementById('rawLedgerTab').style.display = '';
+    }
+    if (me.role === '生产员') {
+      document.getElementById('exportAllBtn').style.display = 'none';
+      var ordersTab = document.querySelector('.tab-btn[data-tab="orders"]');
+      if (ordersTab) ordersTab.style.display = 'none';
+    }
+
+    var tabs = document.querySelectorAll('.tab-btn');
+    Array.prototype.forEach.call(tabs, function (btn) {
+      btn.addEventListener('click', function () {
+        Array.prototype.forEach.call(tabs, function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        Array.prototype.forEach.call(document.querySelectorAll('.tab-panel'), function (p) { p.classList.remove('active'); });
+        document.getElementById('panel-' + btn.getAttribute('data-tab')).classList.add('active');
+      });
+    });
+
+    var sales = await ZY.api('/api/sales');
+    document.getElementById('salesCount').textContent = '共 ' + sales.length + ' 条';
+    var shtml = '';
+    sales.forEach(function (r) {
+      shtml += '<tr><td>' + r.seq + '</td><td>' + ZY.esc(r.order_no) + '</td><td>' + ZY.esc(r.product_name) + '</td><td>' + ZY.esc(r.batch_no) + '</td>' +
+        '<td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.standard) + '</td><td class="num">' + r.spec_jin + '</td><td class="num">' + r.bags + '</td>' +
+        '<td>' + ZY.esc(r.sales_region) + '</td><td>' + ZY.esc(r.customer_name) + '</td><td>' + ZY.esc(r.contact || '') + '</td><td>' + ZY.esc(r.phone || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
+    });
+    document.getElementById('salesBody').innerHTML = shtml || '<tr><td colspan="13" class="empty">还没有销售记录</td></tr>';
+
+    var prods = await ZY.api('/api/production');
+    document.getElementById('prodCount').textContent = '共 ' + prods.length + ' 条';
+    var phtml = '';
+    prods.forEach(function (r) {
+      var u1 = r.raw_variety1 ? ZY.esc(r.raw_variety1) + ' / ' + ZY.esc(r.raw_batch1) + ' / ' + Number(r.raw_used1 || 0).toFixed(2) + '吨' : '-';
+      var u2 = r.raw_variety2 ? ZY.esc(r.raw_variety2) + ' / ' + ZY.esc(r.raw_batch2) + ' / ' + Number(r.raw_used2 || 0).toFixed(2) + '吨' : '-';
+      phtml += '<tr><td>' + r.seq + '</td><td>' + ZY.esc(r.batch_no) + '</td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
+        '<td class="num">' + r.spec_kg + '</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
+        '<td class="num">' + ZY.tons(r.finished_tons) + '</td><td>' + u1 + '</td><td>' + u2 + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
+    });
+    document.getElementById('prodBody').innerHTML = phtml || '<tr><td colspan="13" class="empty">还没有生产记录</td></tr>';
+
+    var orders = await ZY.api('/api/orders');
+    var ohtml = '';
+    orders.forEach(function (o) {
+      ohtml += '<tr><td class="center"><input type="checkbox" class="order-check" value="' + o.id + '" style="width:16px;height:16px;"></td>' +
+        '<td><b>' + ZY.esc(o.order_no) + '</b></td><td>' + ZY.esc(o.order_date) + '</td><td>' + ZY.esc(o.sales_region) + '</td><td>' + ZY.esc(o.customer_name) + '</td>' +
+        '<td class="center">' + o.item_count + '</td><td class="num">' + ZY.tons(o.total_weight) + '</td><td class="num">' + ZY.money(o.total_amount) + '</td>' +
+        '<td class="actions"><a class="btn btn-sm" href="/print/' + o.id + '" target="_blank">打印</a> <a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a></td></tr>';
+    });
+    document.getElementById('ordersBody').innerHTML = ohtml || '<tr><td colspan="9" class="empty">还没有出库单</td></tr>';
+
+    if (isAdmin) {
+      var tickets = await ZY.api('/api/raw/inbound');
+      var rawRows = tickets.slice().reverse();
+      document.getElementById('rawLedgerCount').textContent = '共 ' + tickets.length + ' 条' + (tickets.length >= 300 ? '（预览为最近 300 条，导出文件包含全部记录）' : '');
+      var rhtml = '';
+      rawRows.forEach(function (r, i) {
+        rhtml += '<tr><td>' + (i + 1) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
+          '<td>' + ZY.esc(r.address || '') + '</td><td>' + ZY.esc(r.id_card || '') + '</td><td>' + ZY.esc(r.phone || '') + '</td>' +
+          '<td class="num">' + Number(r.net_weight).toFixed(2) + '</td><td>' + ZY.esc(r.handler || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
+      });
+      document.getElementById('rawLedgerBody').innerHTML = rhtml || '<tr><td colspan="10" class="empty">还没有原粮入库记录</td></tr>';
+    }
+
+    var checkAll = document.getElementById('checkAll');
+    checkAll.addEventListener('change', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.order-check'), function (c) { c.checked = checkAll.checked; });
+    });
+    document.getElementById('exportSelectedBtn').addEventListener('click', async function () {
+      var ids = [];
+      Array.prototype.forEach.call(document.querySelectorAll('.order-check:checked'), function (c) { ids.push(parseInt(c.value, 10)); });
+      if (!ids.length) { ZY.toast('请先勾选要导出的出库单'); return; }
+      var btn = this;
+      btn.disabled = true; btn.textContent = '导出中...';
+      try {
+        var res = await fetch('/api/export/combined', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_ids: ids })
+        });
+        if (!res.ok) {
+          var err = null;
+          try { err = await res.json(); } catch (e) {}
+          throw new Error(err && err.detail ? err.detail : '导出失败');
+        }
+        var blob = await res.blob();
+        ZY.downloadBlob(blob, '合并导出_选中_' + ZY.today().replace(/-/g, '') + '.xlsm');
+        ZY.toast('已导出 ' + ids.length + ' 张出库单，并附带生产明细和销售记录');
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false; btn.textContent = '合并导出选中出库单';
+    });
+  } catch (e) { ZY.toast(e.message); }
+})();
+</script>
+</body>
+</html>

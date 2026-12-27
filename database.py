@@ -1,0 +1,603 @@
+import os
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import HTTPException
+
+import security
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+BACKUP_DIR = BASE_DIR / "backups"
+DB_PATH = DATA_DIR / "zyerp.db"
+
+DATA_DIR.mkdir(exist_ok=True)
+BACKUP_DIR.mkdir(exist_ok=True)
+
+DEFAULT_VARIETIES = [
+    ("稻花香2号", 0.55),
+    ("中科发五水稻", 0.58),
+    ("香7", 0.56),
+    ("绥粳18", 0.62),
+]
+
+DEFAULT_SETTINGS = {
+    "company_name": "五常市志盈米业有限公司",
+    "default_quality_manager": "许国庆",
+    "default_buyer": "李明",
+    "default_handler": "许国庆",
+    "default_keeper": "李顺志",
+    "inspection_verifier": "许国庆",
+    "inspection_inspector": "李顺志",
+    "inspection_approver": "许国庆",
+    "default_sampling_place": "成品库",
+    "stock_warn_raw_tons": "",
+    "stock_warn_finished_tons": "",
+}
+
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def today_str():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def connect():
+    conn = sqlite3.connect(str(DB_PATH), timeout=20)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+@contextmanager
+def tx():
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT '',
+    salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operation_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    user_id INTEGER,
+    username TEXT,
+    role TEXT,
+    action TEXT NOT NULL,
+    detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS raw_varieties (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    yield_rate REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    spec_kg REAL NOT NULL,
+    standard TEXT NOT NULL DEFAULT 'GB/T1354',
+    eagle_mark INTEGER NOT NULL DEFAULT 0,
+    quality_grade TEXT NOT NULL DEFAULT '一等',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    UNIQUE(name, spec_kg)
+);
+
+CREATE TABLE IF NOT EXISTS raw_lots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variety_id INTEGER NOT NULL REFERENCES raw_varieties(id),
+    batch_date TEXT NOT NULL,
+    batch_no TEXT NOT NULL UNIQUE,
+    qty_in REAL NOT NULL DEFAULT 0,
+    qty_used REAL NOT NULL DEFAULT 0,
+    qty_remaining REAL NOT NULL DEFAULT 0,
+    total_cost REAL NOT NULL DEFAULT 0,
+    avg_price REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(variety_id, batch_date)
+);
+
+CREATE TABLE IF NOT EXISTS weigh_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_no TEXT NOT NULL UNIQUE,
+    inbound_date TEXT NOT NULL,
+    variety_id INTEGER NOT NULL,
+    farmer_name TEXT NOT NULL,
+    id_card TEXT,
+    phone TEXT,
+    address TEXT,
+    gross_weight REAL NOT NULL,
+    tare_weight REAL NOT NULL,
+    net_weight REAL NOT NULL,
+    unit_price REAL NOT NULL,
+    amount REAL NOT NULL,
+    manager TEXT,
+    handler TEXT,
+    buyer TEXT,
+    remark TEXT,
+    raw_lot_id INTEGER,
+    split_group TEXT,
+    split_car_no INTEGER,
+    split_car_total INTEGER,
+    created_by INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS production_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER NOT NULL,
+    batch_no TEXT NOT NULL UNIQUE,
+    production_date TEXT NOT NULL,
+    product_id INTEGER NOT NULL,
+    product_name TEXT NOT NULL,
+    spec_kg REAL NOT NULL,
+    standard TEXT NOT NULL,
+    eagle_mark INTEGER NOT NULL DEFAULT 0,
+    quality_grade TEXT NOT NULL,
+    finished_tons REAL NOT NULL,
+    quality_manager TEXT,
+    remark TEXT,
+    created_by INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS production_raw_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    production_id INTEGER NOT NULL REFERENCES production_records(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL,
+    raw_variety_id INTEGER NOT NULL,
+    raw_variety_name TEXT NOT NULL,
+    yield_rate REAL NOT NULL,
+    raw_lot_id INTEGER NOT NULL,
+    raw_batch_date TEXT,
+    raw_batch_no TEXT,
+    input_qty REAL NOT NULL,
+    raw_used_tons REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS finished_lots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    production_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    product_name TEXT NOT NULL,
+    spec_kg REAL NOT NULL,
+    batch_no TEXT NOT NULL UNIQUE,
+    production_date TEXT NOT NULL,
+    standard TEXT NOT NULL,
+    eagle_mark INTEGER NOT NULL DEFAULT 0,
+    quality_grade TEXT NOT NULL,
+    qty_in REAL NOT NULL,
+    qty_remaining REAL NOT NULL,
+    inspection_status TEXT NOT NULL DEFAULT '待检',
+    latest_report_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no TEXT NOT NULL UNIQUE,
+    sales_region TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    contact TEXT,
+    phone TEXT,
+    order_date TEXT NOT NULL,
+    handler TEXT,
+    keeper TEXT,
+    remark TEXT,
+    total_weight REAL NOT NULL DEFAULT 0,
+    total_amount REAL NOT NULL DEFAULT 0,
+    created_by INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    product_id INTEGER,
+    product_name TEXT NOT NULL,
+    finished_lot_id INTEGER NOT NULL,
+    batch_no TEXT NOT NULL,
+    spec_jin REAL NOT NULL,
+    bags REAL NOT NULL,
+    unit_price REAL NOT NULL,
+    weight_tons REAL NOT NULL,
+    amount REAL NOT NULL,
+    standard TEXT NOT NULL,
+    eagle_mark INTEGER NOT NULL DEFAULT 0,
+    inspection_report_id INTEGER,
+    remark TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sales_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seq INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    order_no TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    batch_no TEXT,
+    eagle_mark TEXT NOT NULL,
+    standard TEXT NOT NULL,
+    spec_jin REAL NOT NULL,
+    bags REAL NOT NULL,
+    sales_region TEXT NOT NULL,
+    customer_name TEXT NOT NULL,
+    address TEXT,
+    contact TEXT,
+    phone TEXT,
+    finished_lot_id INTEGER,
+    inspection_report_id INTEGER,
+    remark TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stock_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    item_id INTEGER,
+    item_name TEXT NOT NULL,
+    batch_no TEXT,
+    change_type TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    qty REAL NOT NULL,
+    source_type TEXT,
+    source_id INTEGER,
+    source_no TEXT,
+    operator TEXT,
+    remark TEXT
+);
+
+CREATE TABLE IF NOT EXISTS inspection_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_no TEXT NOT NULL UNIQUE,
+    finished_lot_id INTEGER NOT NULL,
+    production_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    product_name TEXT NOT NULL,
+    spec_kg REAL NOT NULL,
+    batch_no TEXT NOT NULL,
+    production_date TEXT NOT NULL,
+    standard TEXT NOT NULL DEFAULT '',
+    quality_grade TEXT NOT NULL DEFAULT '',
+    inspection_category TEXT NOT NULL DEFAULT '出厂检验',
+    sampling_method TEXT NOT NULL DEFAULT '随机',
+    sampler TEXT NOT NULL DEFAULT '',
+    sampling_place TEXT NOT NULL DEFAULT '成品库',
+    sampling_date TEXT NOT NULL DEFAULT '',
+    sampling_qty TEXT NOT NULL DEFAULT '',
+    sampling_base TEXT NOT NULL DEFAULT '',
+    inspector TEXT NOT NULL DEFAULT '',
+    inspection_basis TEXT NOT NULL DEFAULT '',
+    conclusion TEXT NOT NULL DEFAULT '',
+    report_status TEXT NOT NULL DEFAULT '草稿',
+    result TEXT NOT NULL DEFAULT '待定',
+    approver TEXT NOT NULL DEFAULT '',
+    issue_date TEXT NOT NULL DEFAULT '',
+    void_reason TEXT NOT NULL DEFAULT '',
+    created_by INTEGER,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inspection_report_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES inspection_reports(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    unit TEXT NOT NULL DEFAULT '',
+    requirement TEXT NOT NULL DEFAULT '',
+    measured_value TEXT NOT NULL DEFAULT '',
+    conclusion TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def _table_columns(conn, table):
+    return {r["name"] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
+
+
+def _migrate(conn):
+    """老库平滑迁移：缺列则 ALTER，建索引，回填历史数据，幂等可重复执行。"""
+    cols = _table_columns(conn, "finished_lots")
+    if "inspection_status" not in cols:
+        conn.execute("ALTER TABLE finished_lots ADD COLUMN inspection_status TEXT NOT NULL DEFAULT '待检'")
+    if "latest_report_id" not in cols:
+        conn.execute("ALTER TABLE finished_lots ADD COLUMN latest_report_id INTEGER")
+
+    cols = _table_columns(conn, "weigh_tickets")
+    if "split_group" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN split_group TEXT")
+    if "split_car_no" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN split_car_no INTEGER")
+    if "split_car_total" not in cols:
+        conn.execute("ALTER TABLE weigh_tickets ADD COLUMN split_car_total INTEGER")
+
+    cols = _table_columns(conn, "order_items")
+    if "inspection_report_id" not in cols:
+        conn.execute("ALTER TABLE order_items ADD COLUMN inspection_report_id INTEGER")
+
+    cols = _table_columns(conn, "sales_records")
+    if "finished_lot_id" not in cols:
+        conn.execute("ALTER TABLE sales_records ADD COLUMN finished_lot_id INTEGER")
+    if "inspection_report_id" not in cols:
+        conn.execute("ALTER TABLE sales_records ADD COLUMN inspection_report_id INTEGER")
+
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_finished_lots_production ON finished_lots(production_id)",
+        "CREATE INDEX IF NOT EXISTS idx_order_items_lot ON order_items(finished_lot_id)",
+        "CREATE INDEX IF NOT EXISTS idx_order_items_report ON order_items(inspection_report_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_lot ON sales_records(finished_lot_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sales_report ON sales_records(inspection_report_id)",
+        "CREATE INDEX IF NOT EXISTS idx_inspection_reports_lot ON inspection_reports(finished_lot_id)",
+        "CREATE INDEX IF NOT EXISTS idx_inspection_report_items_report ON inspection_report_items(report_id)",
+    ]
+    for sql in indexes:
+        conn.execute(sql)
+
+    conn.execute(
+        "UPDATE finished_lots SET inspection_status='待检' WHERE inspection_status IS NULL OR inspection_status=''"
+    )
+    rows = conn.execute(
+        """SELECT fl.id AS lot_id,
+                  (SELECT ir.id FROM inspection_reports ir
+                   WHERE ir.finished_lot_id=fl.id AND ir.report_status='已签发'
+                   ORDER BY ir.id DESC LIMIT 1) AS report_id,
+                  (SELECT ir.result FROM inspection_reports ir
+                   WHERE ir.finished_lot_id=fl.id AND ir.report_status='已签发'
+                   ORDER BY ir.id DESC LIMIT 1) AS report_result
+           FROM finished_lots fl WHERE fl.latest_report_id IS NULL"""
+    ).fetchall()
+    for row in rows:
+        if row["report_id"]:
+            conn.execute(
+                "UPDATE finished_lots SET latest_report_id=?, inspection_status=? WHERE id=?",
+                (row["report_id"], row["report_result"] or "待检", row["lot_id"]),
+            )
+    conn.execute(
+        """UPDATE sales_records SET finished_lot_id=(
+               SELECT oi.finished_lot_id FROM order_items oi
+               WHERE oi.order_id=sales_records.order_id AND oi.batch_no=sales_records.batch_no
+               LIMIT 1)
+           WHERE finished_lot_id IS NULL"""
+    )
+    conn.execute(
+        """UPDATE sales_records SET inspection_report_id=(
+               SELECT fl.latest_report_id FROM finished_lots fl
+               WHERE fl.id=sales_records.finished_lot_id)
+           WHERE inspection_report_id IS NULL AND finished_lot_id IS NOT NULL"""
+    )
+    conn.execute(
+        """UPDATE stock_ledger SET batch_no=(
+               SELECT u.raw_batch_no FROM production_raw_usage u
+               WHERE u.production_id=stock_ledger.source_id
+                 AND u.raw_lot_id=stock_ledger.item_id LIMIT 1)
+           WHERE source_type='production' AND change_type='生产领用'
+             AND EXISTS (
+                 SELECT 1 FROM production_raw_usage u
+                 WHERE u.production_id=stock_ledger.source_id
+                   AND u.raw_lot_id=stock_ledger.item_id
+                   AND stock_ledger.batch_no=u.raw_batch_date)"""
+    )
+
+
+def init_db():
+    conn = connect()
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA_SQL)
+        _migrate(conn)
+
+        for name, rate in DEFAULT_VARIETIES:
+            row = conn.execute("SELECT id FROM raw_varieties WHERE name=?", (name,)).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO raw_varieties(name, yield_rate, active) VALUES (?, ?, 1)",
+                    (name, rate),
+                )
+            # 品种已存在时不改 yield_rate，避免覆盖用户调整过的出米率
+
+        for key, value in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
+                (key, value),
+            )
+
+        user_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        if user_count == 0:
+            salt, password_hash = security.hash_password("admin123")
+            conn.execute(
+                """INSERT INTO users(username, display_name, salt, password_hash, role, enabled, created_at)
+                   VALUES (?, ?, ?, ?, ?, 1, ?)""",
+                ("admin", "管理员", salt, password_hash, "管理员", now_str()),
+            )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# 定时自动备份命名：zyerp_YYYYMMDD_HHMMSS[.idx].db；pre_v2 等手动备份不在清理范围
+BACKUP_NAME_RE = re.compile(r"^zyerp_\d{8}_\d{6}(?:_\d+)?\.db$")
+
+
+def backup_database(keep=30, kind="auto"):
+    """在线备份 SQLite 数据库到 backups 目录。
+
+    kind=auto 使用定时备份命名并只保留最近 keep 份；
+    manual/safety 使用独立前缀，不占用定时备份名额，也不触发自动清理。
+    """
+    BACKUP_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    prefix = {"auto": "zyerp", "manual": "zyerp_manual", "safety": "zyerp_safety"}.get(kind, "zyerp")
+    dest = BACKUP_DIR / ("%s_%s.db" % (prefix, stamp))
+    # 同一秒多次备份时避免覆盖
+    idx = 1
+    while dest.exists():
+        dest = BACKUP_DIR / ("%s_%s_%d.db" % (prefix, stamp, idx))
+        idx += 1
+    src = connect()
+    dst = sqlite3.connect(str(dest))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    if kind == "auto":
+        files = sorted(
+            (p for p in BACKUP_DIR.glob("zyerp_*.db") if BACKUP_NAME_RE.match(p.name)),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    return dest
+
+
+def list_backups():
+    """列出 backups 目录下所有 zyerp_*.db（含 pre_v2 手动备份），按时间倒序。"""
+    BACKUP_DIR.mkdir(exist_ok=True)
+    out = []
+    for p in BACKUP_DIR.glob("zyerp_*.db"):
+        st = p.stat()
+        out.append(
+            {
+                "name": p.name,
+                "size": st.st_size,
+                "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "ts": st.st_mtime,
+            }
+        )
+    out.sort(key=lambda x: x["ts"], reverse=True)
+    return out
+
+
+def db_info():
+    """当前数据库路径、大小、数据/备份目录与最近备份时间。"""
+    backups = list_backups()
+    return {
+        "db_path": str(DB_PATH),
+        "db_size": DB_PATH.stat().st_size if DB_PATH.exists() else 0,
+        "data_dir": str(DATA_DIR),
+        "backup_dir": str(BACKUP_DIR),
+        "last_backup": backups[0]["mtime"] if backups else "",
+    }
+
+
+def restore_backup(filename):
+    """先校验并做安全备份，再用 sqlite3 backup API 把指定备份覆盖写回当前库。
+
+    恢复成功后清空会话表并执行迁移，保证旧会话失效、旧版本备份也能补齐新列。
+    """
+    if (
+        not filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or filename != os.path.basename(filename)
+        or not filename.lower().endswith(".db")
+    ):
+        raise HTTPException(status_code=400, detail="备份文件名不合法")
+    src = BACKUP_DIR / filename
+    if not src.exists():
+        raise HTTPException(status_code=404, detail="备份文件不存在")
+    check = None
+    try:
+        check = sqlite3.connect(str(src))
+        integrity = check.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise HTTPException(status_code=400, detail="备份文件完整性校验失败")
+        tables = {r[0] for r in check.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "users" not in tables or "settings" not in tables:
+            raise HTTPException(status_code=400, detail="不是有效的 ZYERP 备份文件")
+    except sqlite3.DatabaseError:
+        raise HTTPException(status_code=400, detail="备份文件不是有效的 SQLite 数据库")
+    finally:
+        if check is not None:
+            check.close()
+    safety = backup_database(kind="safety")
+    if not src.exists():
+        raise HTTPException(status_code=400, detail="备份文件在恢复前已不存在")
+    sconn = sqlite3.connect(str(src))
+    dconn = sqlite3.connect(str(DB_PATH))
+    try:
+        try:
+            sconn.backup(dconn)
+            try:
+                dconn.execute("DELETE FROM sessions")
+                dconn.commit()
+            except sqlite3.OperationalError:
+                pass
+        except Exception:
+            # 覆盖过程中失败时用安全备份回滚当前库，避免半恢复状态
+            try:
+                dconn.rollback()
+            except sqlite3.Error:
+                pass
+            rconn = sqlite3.connect(str(safety))
+            try:
+                rconn.backup(dconn)
+            finally:
+                rconn.close()
+            raise
+    finally:
+        dconn.close()
+        sconn.close()
+    init_db()
+    return {"restored": filename, "safety_backup": safety.name}
+
+
+def log_action(conn, user, action, detail="", ts=None):
+    conn.execute(
+        "INSERT INTO operation_logs(ts, user_id, username, role, action, detail) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            ts or now_str(),
+            user["id"] if user else None,
+            user["username"] if user else "system",
+            user["role"] if user else "-",
+            action,
+            detail or "",
+        ),
+    )

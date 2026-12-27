@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>检验台账 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="card">
+    <div class="card-head"><h2>检验台账</h2><span class="hint">出厂检验报告与批次追溯请在电脑桌面端办理</span></div>
+    <div class="hint" style="line-height:1.9;">
+      出厂检验报告（12 项检验项目、草稿/签发/作废、打印预览与 Excel 导出）和批次全链路追溯已放到 ZYERP 电脑桌面程序中：双击便携包根目录的 <b>ZYERP.exe</b>，登录后在左侧导航选择「检验台账」或「库存查询 → 批次追溯」。<br>
+      手机端仅支持原粮检斤入库、生产记录、出库单三类录入，不提供检验报告与追溯查看。
+    </div>
+    <div class="form-actions" style="margin-top:12px;">
+      <a class="btn btn-primary" href="/entry">返回录入入口</a>
+    </div>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try { await ZY.initShell('inspection'); } catch (e) { }
+})();
+</script>
+</body>
+</html>

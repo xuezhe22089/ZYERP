@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>系统管理 · 志盈米业 ERP</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="app-header"></div>
+<main class="container">
+  <div class="card">
+    <div class="card-head"><h2>产品资料</h2><span class="hint">生产记录和出库单都从这里选择产品</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th>产品名称</th><th class="num">规格(kg)</th><th class="num">规格(斤)</th><th>执行标准</th><th class="center">鹰标</th><th>质量等级</th></tr></thead>
+      <tbody id="prodBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+    <div class="section-title" style="margin-top:16px;">新增产品</div>
+    <div class="form-grid">
+      <div class="field"><label>产品名称</label><input type="text" id="pName" placeholder="如：五常大米 稻花香2号"></div>
+      <div class="field"><label>规格（kg）</label><input type="number" id="pSpec" step="0.01" min="0" placeholder="如：10"></div>
+      <div class="field"><label>执行标准</label><select id="pStandard"><option value="GB/T19266">GB/T19266</option><option value="GB/T1354">GB/T1354</option></select></div>
+      <div class="field"><label>质量等级</label><input type="text" id="pGrade" value="一等"></div>
+      <div class="field checkbox-line"><label><input type="checkbox" id="pEagle"> 使用鹰标</label></div>
+      <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="addProductBtn">新增产品</button></div>
+    </div>
+    <div class="section-title" style="margin-top:18px;">原粮品种与出米率</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th>原粮品种</th><th class="num">出米率</th></tr></thead>
+      <tbody id="varietyBody"></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>系统信息与台账签名</h2><span class="hint">用于出库单标题、入库与生产默认人员、监管台账签名</span></div>
+    <div class="form-grid">
+      <div class="field span2"><label>公司名称</label><input type="text" id="setCompany"></div>
+      <div class="field"><label>质量负责人（默认质检员）</label><input type="text" id="setQualityManager"></div>
+      <div class="field"><label>采购员（默认买受人）</label><input type="text" id="setBuyer"></div>
+      <div class="field"><label>经手人（默认）</label><input type="text" id="setHandler"></div>
+      <div class="field"><label>保管员（默认）</label><input type="text" id="setKeeper"></div>
+      <div class="field"><label>进货查验验证人员</label><input type="text" id="setVerifier"></div>
+      <div class="field"><label>进货查验检验人员</label><input type="text" id="setInspector"></div>
+      <div class="field"><label>台账质量负责人批准人</label><input type="text" id="setApprover"></div>
+      <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="saveSettingsBtn">保存设置</button></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>用户与角色</h2><span class="hint">角色：管理员（全部）、生产员（生产记录）、出库员（出库单）</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th>账号</th><th>姓名</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+      <tbody id="userBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+    <div class="section-title" style="margin-top:16px;">新增用户</div>
+    <div class="form-grid">
+      <div class="field"><label>账号</label><input type="text" id="uName" placeholder="登录账号"></div>
+      <div class="field"><label>姓名</label><input type="text" id="uDisplay" placeholder="显示名称"></div>
+      <div class="field"><label>初始密码</label><input type="password" id="uPwd" placeholder="至少 6 位"></div>
+      <div class="field"><label>角色</label><select id="uRole"><option value="出库员">出库员</option><option value="生产员">生产员</option><option value="管理员">管理员</option></select></div>
+      <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="addUserBtn">新增用户</button></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>数据管理</h2><span class="hint">数据库文件：data\zyerp.db；备份目录：backups\</span></div>
+    <div class="form-actions">
+      <button type="button" class="btn" id="backupBtn">立即备份数据库</button>
+      <button type="button" class="btn btn-danger" id="clearBtn">清空业务数据</button>
+    </div>
+    <div class="hint" style="margin-top:8px;">清空业务数据会删除原粮入库、原粮批次、生产记录、成品批次、出库单、销售记录和库存流水，但保留账号、产品、原粮品种和系统设置。操作不可恢复，建议先备份。</div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>操作日志</h2><button type="button" class="btn btn-sm" id="reloadLogsBtn">刷新</button></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th>账号</th><th>角色</th><th>操作</th><th>详情</th></tr></thead>
+      <tbody id="logBody"><tr><td colspan="5" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+</main>
+<script src="/static/js/common.js"></script>
+<script>
+(async function () {
+  try {
+    await ZY.initShell('admin');
+    if (!ZY.requireRole(['管理员'])) return;
+
+    async function loadProducts() {
+      var rows = await ZY.api('/api/products');
+      var html = '';
+      rows.forEach(function (p) {
+        html += '<tr><td>' + p.id + '</td><td>' + ZY.esc(p.name) + '</td><td class="num">' + p.spec_kg + '</td><td class="num">' + p.spec_jin + '</td><td>' + ZY.esc(p.standard) + '</td><td class="center">' + (p.eagle_mark ? '是' : '否') + '</td><td>' + ZY.esc(p.quality_grade) + '</td></tr>';
+      });
+      document.getElementById('prodBody').innerHTML = html || '<tr><td colspan="7" class="empty">暂无产品，请先在下方新增</td></tr>';
+    }
+    async function loadVarieties() {
+      var rows = await ZY.api('/api/raw-varieties');
+      var html = '';
+      rows.forEach(function (v) {
+        html += '<tr><td>' + v.id + '</td><td>' + ZY.esc(v.name) + '</td><td class="num">' + v.yield_rate + '</td></tr>';
+      });
+      document.getElementById('varietyBody').innerHTML = html;
+    }
+    async function loadUsers() {
+      var rows = await ZY.api('/api/users');
+      var html = '';
+      rows.forEach(function (u) {
+        html += '<tr><td>' + u.id + '</td><td><b>' + ZY.esc(u.username) + '</b></td><td>' + ZY.esc(u.display_name) + '</td><td>' + ZY.esc(u.role) + '</td>' +
+          '<td>' + (u.enabled ? '启用' : '停用') + '</td><td class="hint">' + ZY.esc(u.created_at) + '</td>' +
+          '<td><button type="button" class="btn btn-sm reset-pwd" data-id="' + u.id + '" data-name="' + ZY.esc(u.username) + '">重置密码</button></td></tr>';
+      });
+      document.getElementById('userBody').innerHTML = html;
+    }
+    async function loadLogs() {
+      var rows = await ZY.api('/api/logs?limit=200');
+      var html = '';
+      rows.forEach(function (r) {
+        html += '<tr><td class="hint">' + ZY.esc(r.ts) + '</td><td>' + ZY.esc(r.username) + '</td><td>' + ZY.esc(r.role) + '</td><td>' + ZY.esc(r.action) + '</td><td>' + ZY.esc(r.detail) + '</td></tr>';
+      });
+      document.getElementById('logBody').innerHTML = html || '<tr><td colspan="5" class="empty">暂无操作日志</td></tr>';
+    }
+
+    var SETTING_FIELDS = {
+      company_name: 'setCompany',
+      default_quality_manager: 'setQualityManager',
+      default_buyer: 'setBuyer',
+      default_handler: 'setHandler',
+      default_keeper: 'setKeeper',
+      inspection_verifier: 'setVerifier',
+      inspection_inspector: 'setInspector',
+      inspection_approver: 'setApprover'
+    };
+    async function loadSettings() {
+      var s = await ZY.api('/api/settings');
+      Object.keys(SETTING_FIELDS).forEach(function (k) {
+        var el = document.getElementById(SETTING_FIELDS[k]);
+        if (el) el.value = s[k] || '';
+      });
+    }
+
+    await loadProducts();
+    await loadVarieties();
+    await loadSettings();
+    await loadUsers();
+    await loadLogs();
+
+    document.getElementById('saveSettingsBtn').addEventListener('click', async function () {
+      var btn = this;
+      var payload = {};
+      Object.keys(SETTING_FIELDS).forEach(function (k) {
+        payload[k] = document.getElementById(SETTING_FIELDS[k]).value.trim();
+      });
+      if (!payload.company_name) { ZY.toast('请填写公司名称'); return; }
+      btn.disabled = true;
+      try {
+        await ZY.api('/api/admin/settings', { method: 'POST', json: payload });
+        ZY.toast('系统设置已保存');
+        await loadSettings();
+        await loadLogs();
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false;
+    });
+
+    document.getElementById('addProductBtn').addEventListener('click', async function () {
+      var btn = this;
+      var payload = {
+        name: document.getElementById('pName').value.trim(),
+        spec_kg: ZY.num(document.getElementById('pSpec').value),
+        standard: document.getElementById('pStandard').value,
+        eagle_mark: document.getElementById('pEagle').checked,
+        quality_grade: document.getElementById('pGrade').value.trim()
+      };
+      if (!payload.name) { ZY.toast('请填写产品名称'); return; }
+      if (payload.spec_kg <= 0) { ZY.toast('规格必须大于 0'); return; }
+      btn.disabled = true;
+      try {
+        await ZY.api('/api/products', { method: 'POST', json: payload });
+        ZY.toast('产品已新增');
+        document.getElementById('pName').value = '';
+        document.getElementById('pSpec').value = '';
+        await loadProducts();
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false;
+    });
+
+    document.getElementById('addUserBtn').addEventListener('click', async function () {
+      var btn = this;
+      var payload = {
+        username: document.getElementById('uName').value.trim(),
+        display_name: document.getElementById('uDisplay').value.trim(),
+        password: document.getElementById('uPwd').value,
+        role: document.getElementById('uRole').value
+      };
+      if (!payload.username) { ZY.toast('请填写账号'); return; }
+      if (payload.password.length < 6) { ZY.toast('密码至少 6 位'); return; }
+      btn.disabled = true;
+      try {
+        await ZY.api('/api/users', { method: 'POST', json: payload });
+        ZY.toast('用户已新增');
+        document.getElementById('uName').value = '';
+        document.getElementById('uDisplay').value = '';
+        document.getElementById('uPwd').value = '';
+        await loadUsers();
+        await loadLogs();
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false;
+    });
+
+    document.getElementById('userBody').addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t.classList.contains('reset-pwd')) return;
+      var uid = t.getAttribute('data-id');
+      var uname = t.getAttribute('data-name');
+      ZY.showModal('<div class="modal-head"><h3>重置密码：' + ZY.esc(uname) + '</h3><button type="button" class="modal-close" id="rpCloseX">&times;</button></div>' +
+        '<div class="field"><label>新密码（至少 6 位）</label><input type="password" id="rpNewPwd" placeholder="输入新密码"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" id="rpCancel">取消</button><button type="button" class="btn btn-primary" id="rpConfirm">确认重置</button></div>');
+      var close = function () { ZY.closeModal(); };
+      document.getElementById('rpCloseX').addEventListener('click', close);
+      document.getElementById('rpCancel').addEventListener('click', close);
+      document.getElementById('rpConfirm').addEventListener('click', async function () {
+        var pwd = document.getElementById('rpNewPwd').value;
+        if (pwd.length < 6) { ZY.toast('密码至少 6 位'); return; }
+        try {
+          await ZY.api('/api/users/' + uid + '/reset-password', { method: 'POST', json: { new_password: pwd } });
+          ZY.toast('密码已重置');
+          ZY.closeModal();
+          await loadLogs();
+        } catch (ex) { ZY.toast(ex.message); }
+      });
+    });
+
+    document.getElementById('backupBtn').addEventListener('click', async function () {
+      var btn = this;
+      btn.disabled = true;
+      try {
+        var res = await ZY.api('/api/admin/backup', { method: 'POST', json: {} });
+        ZY.toast('备份完成：' + res.file);
+        await loadLogs();
+      } catch (ex) { ZY.toast(ex.message); }
+      btn.disabled = false;
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', function () {
+      ZY.showModal('<div class="modal-head"><h3 style="color:#c0392b;">清空业务数据</h3><button type="button" class="modal-close" id="clCloseX">&times;</button></div>' +
+        '<p style="font-size:14px;line-height:1.7;">将删除以下全部数据，且无法恢复：<br>原粮检斤入库记录、原粮批次库存、生产记录、成品批次库存、出库单、销售记录、库存流水。</p>' +
+        '<p style="font-size:13px;color:#65766d;">账号、产品资料、原粮品种、系统设置和操作日志会保留。建议先点“立即备份数据库”。</p>' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:14px;margin:12px 0;"><input type="checkbox" id="clAgree" style="width:18px;height:18px;"> 我确认清空全部业务数据</label>' +
+        '<div class="modal-foot"><button type="button" class="btn" id="clCancel">取消</button><button type="button" class="btn btn-danger" id="clConfirm" disabled>确认清空</button></div>');
+      var close = function () { ZY.closeModal(); };
+      document.getElementById('clCloseX').addEventListener('click', close);
+      document.getElementById('clCancel').addEventListener('click', close);
+      document.getElementById('clAgree').addEventListener('change', function () {
+        document.getElementById('clConfirm').disabled = !this.checked;
+      });
+      document.getElementById('clConfirm').addEventListener('click', async function () {
+        var btn = this;
+        btn.disabled = true;
+        try {
+          var res = await ZY.api('/api/admin/clear-data', { method: 'POST', json: { confirm: true } });
+          ZY.toast('已清空业务数据');
+          ZY.closeModal();
+          await loadLogs();
+        } catch (ex) { ZY.toast(ex.message); btn.disabled = false; }
+      });
+    });
+
+    document.getElementById('reloadLogsBtn').addEventListener('click', loadLogs);
+  } catch (e) { ZY.toast(e.message); }
+})();
+</script>
+</body>
+</html>
