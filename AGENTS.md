@@ -10,7 +10,12 @@
 - Git 只管理源码目录，`dist` 不进入源码版本管理；测试通过后再同步源码到便携版并重启，且不要覆盖 `data\zyerp.db`。
 - 便携版同步统一运行 `python tools\sync_portable.py`；只检查不写入运行 `python tools\sync_portable.py --check`，不要手工复制源码到便携版。
 ## 常见改动位置
-- 后端接口、库存、生产、出库、报废申请审批：`main.py`
+- 应用入口、路由注册、静态挂载与备份线程：`main.py`
+- 后端接口路由：`api\auth_routes.py`（登录/账号/日志）、`api\masterdata_routes.py`（品种/产品/标准）、`api\raw_routes.py`（原料入库/报废）、`api\production_routes.py`（生产）、`api\order_routes.py`（出库销售）、`api\scrap_request_routes.py`（报废申请审批）、`api\report_routes.py`（报表/导出/打印）、`api\pages_routes.py`（网页）
+- 登录鉴权、角色权限、手机端中间件：`auth.py`
+- 通用常量与工具函数：`common.py`
+- Pydantic 请求模型：`schemas.py`
+- 查询与出入库事务：`services\queries.py`、`services\stock_tx.py`
 - 数据库表结构、迁移、备份、清空：`database.py`
 - 出厂检验报告、报告作废、批次校验：`inspection_api.py`
 - Excel 导出与打印 HTML：`excel_export.py`
