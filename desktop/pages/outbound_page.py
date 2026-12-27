@@ -7,7 +7,7 @@
 
 from datetime import datetime
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QDate
 from PyQt5 import sip
 from PyQt5.QtGui import QBrush, QColor
 from PyQt5.QtWidgets import (
@@ -98,6 +98,7 @@ class OutboundPage(BasePage):
         self.order_date = QDateEdit()
         self.order_date.setCalendarPopup(True)
         self.order_date.setDisplayFormat("yyyy-MM-dd")
+        self.order_date.setMaximumDate(QDate.currentDate())
         self.order_date.setDate(datetime.now().date())
 
         self.sales_region_edit = QLineEdit()
@@ -195,7 +196,7 @@ class OutboundPage(BasePage):
         lot_combo.currentIndexChanged.connect(lambda idx, r=row: self._on_lot_changed(r))
 
         bags_spin = QDoubleSpinBox()
-        bags_spin.setDecimals(2)
+        bags_spin.setDecimals(0)
         bags_spin.setMinimum(0)
         bags_spin.setMaximum(999999)
         bags_spin.valueChanged.connect(lambda *_: self._recalc_row(row))
@@ -503,10 +504,10 @@ class OutboundPage(BasePage):
             lot = values["lot"]
             if lot is None:
                 continue
-            if values["bags"] <= 0:
-                raise ApiError("第 %d 行袋数必须大于 0" % (row + 1))
-            if values["price"] < 0:
-                raise ApiError("第 %d 行请填写单价" % (row + 1))
+            if values["bags"] <= 0 or not float(values["bags"]).is_integer():
+                raise ApiError("第 %d 行袋数必须为正整数，不能填小数" % (row + 1))
+            if values["price"] <= 0:
+                raise ApiError("第 %d 行单价必须大于 0" % (row + 1))
             items.append({
                 "finished_lot_id": lot.get("id"),
                 "bags": values["bags"],

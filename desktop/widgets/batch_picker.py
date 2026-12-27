@@ -88,8 +88,13 @@ class FinishedLotPickerDialog(QDialog):
         self.accept()
 
 
-def pick_finished_lot(parent, api, product_id=None, require_qualified=True):
-    """拉取成品批次并弹窗选择，返回 dict 或 None。"""
+def pick_finished_lot(parent, api, product_id=None, require_qualified=True,
+                      only_uninspected=False):
+    """拉取成品批次并弹窗选择，返回 dict 或 None。
+
+    only_uninspected=True 时只列待检/不合格批次（检验台账默认用，
+    已检验合格的批次不再出现，避免重复检验）。
+    """
     try:
         lots = api.get("/api/finished-lots")
     except ApiError:
@@ -97,6 +102,9 @@ def pick_finished_lot(parent, api, product_id=None, require_qualified=True):
     if product_id is not None:
         lots = [x for x in lots if x.get("product_id") == product_id]
     lots = [x for x in lots if float(x.get("qty_remaining") or 0) > 0]
+    if only_uninspected:
+        lots = [x for x in lots
+                if (x.get("inspection_status") or "待检") != "合格"]
     dialog = FinishedLotPickerDialog(parent, lots, require_qualified=require_qualified)
     if dialog.exec_() == QDialog.Accepted:
         return dialog.selected_lot
