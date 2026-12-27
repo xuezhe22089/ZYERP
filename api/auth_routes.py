@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import secrets
 from datetime import datetime, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
