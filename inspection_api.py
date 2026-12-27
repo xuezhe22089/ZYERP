@@ -73,6 +73,18 @@ def _settings(conn):
     return {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
 
 
+def _business_date_or_400(value, field_name, fallback=""):
+    """检验业务日期（抽样/签发）：空值用 fallback，格式合法且不允许未来日期。"""
+    text = (value or "").strip() or (fallback or "").strip() or database.today_str()
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="%s 格式应为 YYYY-MM-DD" % field_name)
+    if text > database.today_str():
+        raise HTTPException(status_code=400, detail="%s不能为未来日期" % field_name)
+    return text
+
+
 # ----------------------------- 共享函数（契约 3.1） -----------------------------
 
 
@@ -472,7 +484,8 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
 
         result = "待定"
         conclusion = payload.conclusion.strip()
-        issue_date = payload.issue_date.strip() or database.today_str()
+        sampling_date = _business_date_or_400(payload.sampling_date, "抽样日期")
+        issue_date = _business_date_or_400(payload.issue_date, "签发日期")
         approver = payload.approver.strip() or settings.get("inspection_approver", "")
         status = "草稿"
 
@@ -497,7 +510,7 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
                 payload.sampling_method.strip() or "随机",
                 payload.sampler.strip(),
                 payload.sampling_place.strip() or settings.get("default_sampling_place", "成品库"),
-                payload.sampling_date.strip() or database.today_str(),
+                sampling_date,
                 payload.sampling_qty.strip(),
                 payload.sampling_base.strip(),
                 payload.inspector.strip() or settings.get("inspection_inspector", ""),
@@ -571,7 +584,8 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
         provided_conclusion = payload.conclusion.strip()
         conclusion = provided_conclusion or rep["conclusion"]
         status = "草稿"
-        issue_date = payload.issue_date.strip() or rep["issue_date"]
+        sampling_date = _business_date_or_400(payload.sampling_date, "抽样日期", rep["sampling_date"])
+        issue_date = _business_date_or_400(payload.issue_date, "签发日期", rep["issue_date"])
         approver = payload.approver.strip() or rep["approver"] or settings.get("inspection_approver", "")
 
         if action == "sign":
@@ -592,7 +606,7 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
                 payload.sampling_method.strip() or rep["sampling_method"],
                 payload.sampler.strip() or rep["sampler"],
                 payload.sampling_place.strip() or rep["sampling_place"],
-                payload.sampling_date.strip() or rep["sampling_date"],
+                sampling_date,
                 payload.sampling_qty.strip() or rep["sampling_qty"],
                 payload.sampling_base.strip() or rep["sampling_base"],
                 payload.inspector.strip() or rep["inspector"],
@@ -627,7 +641,8 @@ def sign_report(report_id: int, user: dict = Depends(_get_user)):
         conclusion = _signing_conclusion(result, rep["conclusion"])
         settings = _settings(conn)
         approver = rep["approver"] or settings.get("inspection_approver", "")
-        issue_date = rep["issue_date"] or database.today_str()
+        _business_date_or_400(rep["sampling_date"], "抽样日期")
+        issue_date = _business_date_or_400(rep["issue_date"], "签发日期")
         conn.execute(
             """UPDATE inspection_reports SET report_status='已签发', result=?, conclusion=?, approver=?,
                    issue_date=?, updated_at=? WHERE id=?""",
