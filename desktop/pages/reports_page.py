@@ -11,7 +11,7 @@ from datetime import datetime
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QLineEdit, QGroupBox, QFrame, QScrollArea, QDialog,
+    QLineEdit, QGroupBox, QFrame, QScrollArea, QDialog, QDoubleSpinBox,
 )
 
 from ..api_client import ApiError
@@ -19,6 +19,97 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
 from .. import theme as T
+
+
+class ReportMarginsDialog(QDialog):
+    """报表导出页边距设置：按每种报表分别设置上、下、左、右，单位毫米。"""
+
+    def __init__(self, page):
+        super(ReportMarginsDialog, self).__init__(page)
+        self.page = page
+        self.spins = {}
+        self.items = []
+        self.setWindowTitle("报表导出页边距设置")
+        self.resize(760, 620)
+        layout = QVBoxLayout(self)
+        tip = QLabel("单位：毫米（mm）。按每种报表分别设置上、下、左、右页边距，保存后再次导出时生效。")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        grid = QGridLayout(content)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        headers = ["报表 / 记录", "上", "下", "左", "右"]
+        for col, text in enumerate(headers):
+            label = QLabel(text)
+            label.setAlignment(Qt.AlignCenter)
+            grid.addWidget(label, 0, col)
+        items = self._load_items()
+        self.items = list(items or [])
+        for row, item in enumerate(self.items, start=1):
+            name_label = QLabel(str(item.get("label") or item.get("key") or ""))
+            grid.addWidget(name_label, row, 0)
+            for col, side in enumerate(("top", "bottom", "left", "right"), start=1):
+                spin = QDoubleSpinBox()
+                spin.setRange(0.0, 50.0)
+                spin.setDecimals(2)
+                spin.setSingleStep(0.5)
+                spin.setSuffix(" mm")
+                spin.setValue(float(item.get(side, 0.0)))
+                grid.addWidget(spin, row, col)
+                self.spins[(item["key"], side)] = spin
+        grid.setColumnStretch(0, 1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+
+        actions = QHBoxLayout()
+        self.btn_reset = QPushButton("恢复默认值")
+        self.btn_reset.clicked.connect(self._reset_defaults)
+        self.btn_save = QPushButton("保存")
+        self.btn_save.clicked.connect(self._save)
+        self.btn_cancel = QPushButton("取消")
+        self.btn_cancel.clicked.connect(self.reject)
+        actions.addWidget(self.btn_reset)
+        actions.addStretch(1)
+        actions.addWidget(self.btn_save)
+        actions.addWidget(self.btn_cancel)
+        layout.addLayout(actions)
+
+    def _load_items(self):
+        try:
+            data = self.page.api.get("/api/report-margins")
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return []
+        items = data.get("items") if isinstance(data, dict) else []
+        return list(items or [])
+
+    def _reset_defaults(self):
+        for item in self.items:
+            key = item.get("key")
+            defaults = item.get("defaults") or {}
+            for side in ("top", "bottom", "left", "right"):
+                spin = self.spins.get((key, side))
+                if spin is not None and side in defaults:
+                    spin.setValue(float(defaults[side]))
+
+    def _save(self):
+        items = {}
+        for (key, side), spin in self.spins.items():
+            items.setdefault(key, {})[side] = round(float(spin.value()), 2)
+        if not items:
+            dialogs.warn(self, "没有可保存的页边距设置")
+            return
+        try:
+            self.page.api.put("/api/report-margins", {"items": items})
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "页边距设置已保存，重新导出对应报表后生效")
+        self.accept()
 
 
 class RawInspectionExportDialog(QDialog):
@@ -152,6 +243,18 @@ class ReportsPage(BasePage):
 
         self.btn_map = {}
 
+        # 页面设置
+        group_layout = QGroupBox("页面设置")
+        margins_bar = QHBoxLayout(group_layout)
+        margins_hint = QLabel("按每种报表分别设置导出页面的上、下、左、右页边距（单位：毫米）。")
+        margins_hint.setWordWrap(True)
+        self.btn_report_margins = QPushButton("页边距设置")
+        self.btn_report_margins.setObjectName("reportMarginsBtn")
+        self.btn_report_margins.clicked.connect(self._edit_report_margins)
+        margins_bar.addWidget(margins_hint, 1)
+        margins_bar.addWidget(self.btn_report_margins)
+        scroll_layout.addWidget(group_layout)
+
         # 全量数据
         group_full = QGroupBox("全量数据")
         full_grid = QGridLayout(group_full)
@@ -255,6 +358,7 @@ class ReportsPage(BasePage):
         }
         for key, btn in self.btn_map.items():
             btn.setEnabled(role in visible.get(key, ["管理员"]))
+        self.btn_report_margins.setEnabled(role == "管理员")
         self.btn_trace_export.setEnabled(role in visible["trace"])
         self.trace_keyword_edit.setEnabled(role in visible["trace"])
 
@@ -352,6 +456,9 @@ class ReportsPage(BasePage):
 
     def _export_inspection(self):
         self._run_export("进货查验记录.xlsm", self.export_inspection_to)
+
+    def _edit_report_margins(self):
+        ReportMarginsDialog(self).exec_()
 
     def _export_regulatory(self):
         self._run_export("监管台账.xlsm", self.export_regulatory_to)

@@ -837,7 +837,9 @@ def export_report(report_id: int, user: dict = Depends(_get_user)):
         settings = _settings(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_inspection_report_xlsx(report, items, settings))
+    buf = excel_export.to_xlsm(excel_export.build_inspection_report_xlsx(
+        report, items, settings,
+        margins=excel_export.get_report_margins(settings, "inspection_report")))
     fname = "出厂检验报告_%s.xlsm" % rep["report_no"]
     headers = {
         "Content-Disposition": 'attachment; filename="export.xlsm"; filename*=UTF-8\'\'%s' % quote(fname),
@@ -934,7 +936,10 @@ def export_inspection_reports(
         conn.close()
 
     buf = excel_export.to_xlsm(
-        excel_export.build_inspection_reports_xlsx(pairs, settings))
+        excel_export.build_inspection_reports_xlsx(
+            pairs, settings,
+            margins=excel_export.get_report_margins(settings, "inspection_report"),
+        ))
     fname = "出厂检验报告汇总_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
     headers = {
         "Content-Disposition": 'attachment; filename="export.xlsm"; filename*=UTF-8\'\'%s' % quote(fname),
@@ -1317,9 +1322,11 @@ def trace_export(
                     chains.append(chain)
         if not chains:
             raise HTTPException(status_code=400, detail="没有匹配的追溯记录")
+        settings = _settings(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_trace_xlsx(chains))
+    buf = excel_export.to_xlsm(excel_export.build_trace_xlsx(
+        chains, margins=excel_export.get_report_margins(settings, "trace")))
     fname = "批次追溯报告_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
     headers = {
         "Content-Disposition": 'attachment; filename="export.xlsm"; filename*=UTF-8\'\'%s' % quote(fname),

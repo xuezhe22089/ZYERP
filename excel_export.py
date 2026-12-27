@@ -20,6 +20,88 @@ RAW_INSPECTION_CONCLUSION = (
     "符合商品稻谷收购、储存、运输、加工和销售的质量要求。"
 )
 
+# 报表导出页边距统一配置，单位毫米，按“上、下、左、右”对应 four 个边距。
+REPORT_MARGIN_SPECS = (
+    {"key": "full_data", "label": "全量数据完整导出", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "raw_ledger", "label": "原粮收购记录", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "inspection", "label": "进货查验记录", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "regulatory", "label": "监管台账合并", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "inbound", "label": "入库明细 14 列", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "raw_grain_inspection", "label": "稻谷检验报告", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "production", "label": "生产明细", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "sales", "label": "销售记录", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "workbook", "label": "出库单（单张 / 合并导出）", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "trace", "label": "批次追溯报告", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "inspection_report", "label": "出厂检验报告（检验台账导出）", "top": 12.7, "bottom": 12.7, "left": 11.43, "right": 11.43},
+)
+REPORT_MARGIN_SIDES = ("top", "bottom", "left", "right")
+
+
+def report_margin_setting_key(key, side):
+    return "report_margin_%s_%s" % (key, side)
+
+
+def report_margin_setting_keys():
+    return [report_margin_setting_key(spec["key"], side)
+            for spec in REPORT_MARGIN_SPECS for side in REPORT_MARGIN_SIDES]
+
+
+def _report_margin_spec(key):
+    for spec in REPORT_MARGIN_SPECS:
+        if spec["key"] == key:
+            return spec
+    raise KeyError("未知报表页边距类型：%s" % key)
+
+
+def _valid_margin_mm(value, default=0.0):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if number < 0 or number > 50:
+        return float(default)
+    return round(number, 2)
+
+
+def report_margin_items(settings=None):
+    """返回报表导出页边距清单（毫米），供报表导出界面展示与修改。"""
+    settings = settings or {}
+    items = []
+    for spec in REPORT_MARGIN_SPECS:
+        item = {
+            "key": spec["key"],
+            "label": spec["label"],
+            "defaults": dict((side, float(spec[side])) for side in REPORT_MARGIN_SIDES),
+        }
+        for side in REPORT_MARGIN_SIDES:
+            default = spec[side]
+            raw = settings.get(report_margin_setting_key(spec["key"], side), default)
+            item[side] = _valid_margin_mm(raw, default)
+        items.append(item)
+    return items
+
+
+def get_report_margins(settings, key):
+    """读取指定报表的页边距并转换为 openpyxl 使用的英寸值。"""
+    spec = _report_margin_spec(key)
+    settings = settings or {}
+    margins = {}
+    for side in REPORT_MARGIN_SIDES:
+        default = spec[side]
+        raw = settings.get(report_margin_setting_key(key, side), default)
+        margins[side] = _valid_margin_mm(raw, default) / 25.4
+    return margins
+
+
+def apply_workbook_margins(wb, margins):
+    """按报表页边距设置统一覆盖工作簿内所有工作表的页边距（英寸）。"""
+    if not margins:
+        return
+    for ws in wb.worksheets:
+        for side in REPORT_MARGIN_SIDES:
+            if side in margins and margins[side] is not None:
+                setattr(ws.page_margins, side, float(margins[side]))
+
 THIN = Side(style="thin", color="000000")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -444,10 +526,11 @@ def write_raw_ledger_sheet(ws, rows):
     ws.page_margins.bottom = 0.75
 
 
-def build_raw_ledger_xlsx(rows):
+def build_raw_ledger_xlsx(rows, margins=None):
     wb = Workbook()
     ws = wb.active
     write_raw_ledger_sheet(ws, rows)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -563,10 +646,11 @@ def write_inspection_sheet(ws, records, settings=None):
     ws.page_margins.bottom = 0.75
 
 
-def build_inspection_xlsx(records, settings=None):
+def build_inspection_xlsx(records, settings=None, margins=None):
     wb = Workbook()
     ws = wb.active
     write_inspection_sheet(ws, records, settings or {})
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -574,7 +658,7 @@ def build_inspection_xlsx(records, settings=None):
 
 
 def build_regulatory_xlsx(raw_rows, inspection_records, production_rows, sales_rows, settings=None,
-                          reports=None, trace_rows=None):
+                          reports=None, trace_rows=None, margins=None):
     wb = Workbook()
     ws_raw = wb.active
     write_raw_ledger_sheet(ws_raw, raw_rows)
@@ -590,6 +674,7 @@ def build_regulatory_xlsx(raw_rows, inspection_records, production_rows, sales_r
     if trace_rows:
         ws_trace = wb.create_sheet()
         write_regulatory_trace_sheet(ws_trace, trace_rows)
+    apply_workbook_margins(wb, margins)
     wb.active = 0
     buf = io.BytesIO()
     wb.save(buf)
@@ -597,39 +682,42 @@ def build_regulatory_xlsx(raw_rows, inspection_records, production_rows, sales_r
     return buf
 
 
-def build_outbound_xlsx(order):
+def build_outbound_xlsx(order, margins=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "出库单"
     write_outbound_block(ws, order, 1)
     configure_outbound_sheet(ws, 13, single=True)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf
 
 
-def build_production_xlsx(rows):
+def build_production_xlsx(rows, margins=None):
     wb = Workbook()
     ws = wb.active
     write_production_sheet(ws, rows)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf
 
 
-def build_sales_xlsx(rows):
+def build_sales_xlsx(rows, margins=None):
     wb = Workbook()
     ws = wb.active
     write_sales_sheet(ws, rows)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf
 
 
-def build_combined_xlsx(orders, production_rows, sales_rows):
+def build_combined_xlsx(orders, production_rows, sales_rows, margins=None):
     wb = Workbook()
     ws_prod = wb.active
     write_production_sheet(ws_prod, production_rows)
@@ -646,6 +734,7 @@ def build_combined_xlsx(orders, production_rows, sales_rows):
         start_row += OUTBOUND_BLOCK_ROWS
     last_row = start_row - 3
     configure_outbound_sheet(ws_out, last_row, single=(len(orders) == 1))
+    apply_workbook_margins(wb, margins)
     wb.active = 1
 
     buf = io.BytesIO()
@@ -728,10 +817,11 @@ def write_inbound_detail_sheet(ws, rows):
     ws.page_margins.bottom = 0.75
 
 
-def build_inbound_detail_xlsx(rows):
+def build_inbound_detail_xlsx(rows, margins=None):
     wb = Workbook()
     ws = wb.active
     write_inbound_detail_sheet(ws, rows)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -880,11 +970,12 @@ def _write_inspection_report_sheet(ws, report, items, settings=None):
     return r
 
 
-def build_inspection_report_xlsx(report, items, settings=None):
+def build_inspection_report_xlsx(report, items, settings=None, margins=None):
     wb = Workbook()
     ws = wb.active
     ws.title = "出厂检验报告"
     _write_inspection_report_sheet(ws, report, items, settings)
+    apply_workbook_margins(wb, margins)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -906,7 +997,7 @@ def _safe_sheet_title(raw, used):
     return title
 
 
-def build_inspection_reports_xlsx(report_items, settings=None):
+def build_inspection_reports_xlsx(report_items, settings=None, margins=None):
     """多份出厂检验报告合并为一个工作簿，每份报告一个工作表。"""
     wb = Workbook()
     default_ws = wb.active
@@ -921,6 +1012,7 @@ def build_inspection_reports_xlsx(report_items, settings=None):
         ws = default_ws if idx == 0 else wb.create_sheet()
         ws.title = _safe_sheet_title((report or {}).get("report_no") or ("报告%d" % (idx + 1)), used_titles)
         _write_inspection_report_sheet(ws, report, items, settings)
+    apply_workbook_margins(wb, margins)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -975,7 +1067,7 @@ def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths, formats=Non
     ws.page_margins.bottom = 0.75
 
 
-def build_trace_xlsx(chains):
+def build_trace_xlsx(chains, margins=None):
     chains = chains or []
     raw_rows, prod_rows, report_rows, order_rows = [], [], [], []
     for chain in chains:
@@ -1044,6 +1136,7 @@ def build_trace_xlsx(chains):
         order_rows, [14.0, 14.0, 12.0, 16.0, 10.0, 14.0, 14.0, 8.0, 11.0, 11.0, 16.0],
         formats={9: "0.00", 10: "0.00"},
     )
+    apply_workbook_margins(wb, margins)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1395,7 +1488,7 @@ def write_variety_master_sheet(ws, varieties):
     )
 
 
-def build_full_data_xlsx(data):
+def build_full_data_xlsx(data, margins=None):
     """全量数据工作簿：数据汇总 + 全部业务/台账/库存/基础资料分表。"""
     wb = Workbook()
     ws_summary = wb.active
@@ -1428,6 +1521,7 @@ def build_full_data_xlsx(data):
     write_product_master_sheet(ws, data.get("products") or [])
     ws = wb.create_sheet()
     write_variety_master_sheet(ws, data.get("varieties") or [])
+    apply_workbook_margins(wb, margins)
     wb.active = 0
 
     buf = io.BytesIO()
@@ -1498,7 +1592,7 @@ def _fill_raw_grain_inspection_sheet(ws, report):
     ws.sheet_properties.pageSetUpPr.fitToPage = True
 
 
-def build_raw_grain_inspections_xlsx(reports):
+def build_raw_grain_inspections_xlsx(reports, margins=None):
     """按模板生成稻谷检验报告，一条入库明细一个工作表。"""
     items = list(reports or [])
     if not items:
@@ -1514,15 +1608,16 @@ def build_raw_grain_inspections_xlsx(reports):
         title = "检验报告" if len(items) == 1 else "检验报告_%03d" % idx
         ws.title = _safe_sheet_title(title, used_titles)
         _fill_raw_grain_inspection_sheet(ws, report)
+    apply_workbook_margins(wb, margins)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf
 
 
-def build_raw_grain_inspection_xlsx(report):
+def build_raw_grain_inspection_xlsx(report, margins=None):
     """单份稻谷检验报告。"""
-    return build_raw_grain_inspections_xlsx([report])
+    return build_raw_grain_inspections_xlsx([report], margins=margins)
 
 
 def to_xlsm(buf):

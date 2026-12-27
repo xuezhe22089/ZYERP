@@ -711,6 +711,12 @@ def main():
         check("raw_grain_inspection" in getattr(rp, "btn_map", {})
               and rp.btn_map["raw_grain_inspection"].text() == "稻谷检验报告 .xlsx",
               "报表页包含稻谷检验报告导出按钮")
+        check(
+            getattr(rp, "btn_report_margins", None) is not None
+            and rp.btn_report_margins.text() == "页边距设置"
+            and rp.btn_report_margins.isEnabled(),
+            "报表导出页包含页边距设置按钮",
+        )
         p = os.path.join(out_dir, "order_single.xlsm")
         out.export_order_to(order["id"], p)
         check(os.path.getsize(p) > 5000, "单张出库单导出成功")

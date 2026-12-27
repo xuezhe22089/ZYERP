@@ -681,6 +681,34 @@ def main():
         "进货查验记录包含标题、生产单位、采购员与固定签名",
     )
 
+    # 报表导出页边距契约：清单可读，修改后导出生效，随后恢复默认值
+    status, _, margin_data = admin.get("/api/report-margins")
+    margin_items = margin_data.get("items") if isinstance(margin_data, dict) else []
+    check(
+        status == 200 and len(margin_items) >= 10
+        and any(it.get("key") == "inspection" and abs(float(it.get("top", 0)) - 19.05) < 0.01
+                and abs(float(it.get("left", 0)) - 17.78) < 0.01 for it in margin_items),
+        "报表导出页边距接口返回每个记录对应的默认页边距清单",
+    )
+    custom_margins = {"items": {"inspection": {"top": 12.7, "bottom": 12.7, "left": 25.4, "right": 25.4}}}
+    status, _, saved_margins = admin.put("/api/report-margins", custom_margins)
+    check(status == 200 and saved_margins.get("ok"), "管理员可保存报表导出页边距")
+    status, _, custom_content = admin.request("GET", "/api/export/inspection", raw=True)
+    _, _, custom_sheet_xml = read_xlsx_parts(custom_content)
+    margin_tag = re.search(r"<pageMargins[^>]*/>", custom_sheet_xml)
+    margin_attrs = dict(re.findall(r'(\w+)="([^"]+)"', margin_tag.group(0))) if margin_tag else {}
+    check(
+        status == 200
+        and abs(float(margin_attrs.get("top", 0)) - 0.5) < 0.001
+        and abs(float(margin_attrs.get("bottom", 0)) - 0.5) < 0.001
+        and abs(float(margin_attrs.get("left", 0)) - 1.0) < 0.001
+        and abs(float(margin_attrs.get("right", 0)) - 1.0) < 0.001,
+        "进货查验记录导出使用报表导出页设置的页边距",
+    )
+    default_payload = {"items": {"inspection": {"top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78}}}
+    status, _, _ = admin.put("/api/report-margins", default_payload)
+    check(status == 200, "测试后恢复进货查验记录默认页边距")
+
     # 入库明细导出：14 列表头
     status, headers, content = admin.request("GET", "/api/export/inbound", raw=True)
     check(status == 200 and content[:2] == b"PK", "入库明细导出返回 xlsm")

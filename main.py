@@ -2602,9 +2602,11 @@ def export_order(order_id: int, user: Dict[str, Any] = Depends(get_current_user)
     conn = database.connect()
     try:
         order = get_order_for_output(conn, order_id)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_outbound_xlsx(order))
+    buf = excel_export.to_xlsm(excel_export.build_outbound_xlsx(
+        order, margins=excel_export.get_report_margins(settings, "workbook")))
     return xlsm_response(buf, "出库单_%s.xlsm" % order["order_no"])
 
 
@@ -2614,9 +2616,11 @@ def export_production(user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
         rows = fetch_production_rows(conn, active_only=True)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_production_xlsx(rows))
+    buf = excel_export.to_xlsm(excel_export.build_production_xlsx(
+        rows, margins=excel_export.get_report_margins(settings, "production")))
     fname = "生产明细_%s.xlsm" % datetime.now().strftime("%Y%m%d")
     return xlsm_response(buf, fname)
 
@@ -2627,9 +2631,11 @@ def export_sales(user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
         rows = [dict(r) for r in conn.execute("SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq, id").fetchall()]
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_sales_xlsx(rows))
+    buf = excel_export.to_xlsm(excel_export.build_sales_xlsx(
+        rows, margins=excel_export.get_report_margins(settings, "sales")))
     fname = "销售记录_%s.xlsm" % datetime.now().strftime("%Y%m%d")
     return xlsm_response(buf, fname)
 
@@ -2649,9 +2655,12 @@ def export_workbook(user: Dict[str, Any] = Depends(get_current_user)):
                 "SELECT * FROM sales_records WHERE COALESCE(voided, 0)=0 ORDER BY seq, id"
             ).fetchall()
         ]
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
-    buf = excel_export.to_xlsm(excel_export.build_combined_xlsx(orders, prod_rows, sales_rows))
+    buf = excel_export.to_xlsm(excel_export.build_combined_xlsx(
+        orders, prod_rows, sales_rows,
+        margins=excel_export.get_report_margins(settings, "workbook")))
     fname = "合并导出_全部_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
     return xlsm_response(buf, fname)
 
@@ -2684,6 +2693,7 @@ def export_combined(payload: CombinedExportIn, user: Dict[str, Any] = Depends(ge
             % ",".join("?" for _ in real_ids),
             real_ids,
         ).fetchall()
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
     seq_map = dict((oid, idx) for idx, oid in enumerate(real_ids, start=1))
@@ -2692,7 +2702,9 @@ def export_combined(payload: CombinedExportIn, user: Dict[str, Any] = Depends(ge
         d = dict(r)
         d["seq"] = seq_map.get(r["order_id"], 1)
         sales_rows.append(d)
-    buf = excel_export.to_xlsm(excel_export.build_combined_xlsx(orders, prod_rows, sales_rows))
+    buf = excel_export.to_xlsm(excel_export.build_combined_xlsx(
+        orders, prod_rows, sales_rows,
+        margins=excel_export.get_report_margins(settings, "workbook")))
     fname = "合并导出_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
     return xlsm_response(buf, fname)
 
@@ -2855,7 +2867,8 @@ def export_raw_grain_inspection(
         conn.commit()
     finally:
         conn.close()
-    buf = excel_export.build_raw_grain_inspections_xlsx(reports)
+    buf = excel_export.build_raw_grain_inspections_xlsx(
+        reports, margins=excel_export.get_report_margins(settings, "raw_grain_inspection"))
     if len(reports) == 1:
         fname = "稻谷检验报告_%s.xlsx" % reports[0].get("ticket_no", reports[0].get("id"))
     else:
@@ -2903,11 +2916,13 @@ def export_raw_ledger(user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
         rows = fetch_raw_ledger_rows(conn)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
     if not rows:
         raise HTTPException(status_code=400, detail="还没有原粮入库记录，无法生成原粮收购记录")
-    buf = excel_export.to_xlsm(excel_export.build_raw_ledger_xlsx(rows))
+    buf = excel_export.to_xlsm(excel_export.build_raw_ledger_xlsx(
+        rows, margins=excel_export.get_report_margins(settings, "raw_ledger")))
     fname = "原粮收购记录_%s.xlsm" % datetime.now().strftime("%Y%m%d")
     return xlsm_response(buf, fname)
 
@@ -2943,11 +2958,13 @@ def export_inbound(
             params.append("%" + farmer.strip() + "%")
         sql += " ORDER BY w.inbound_date ASC, w.id ASC"
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
     if not rows:
         raise HTTPException(status_code=400, detail="还没有原粮入库明细")
-    buf = excel_export.to_xlsm(excel_export.build_inbound_detail_xlsx(rows))
+    buf = excel_export.to_xlsm(excel_export.build_inbound_detail_xlsx(
+        rows, margins=excel_export.get_report_margins(settings, "inbound")))
     fname = "入库明细_%s.xlsm" % datetime.now().strftime("%Y%m%d")
     return xlsm_response(buf, fname)
 
@@ -2963,7 +2980,8 @@ def export_inspection(user: Dict[str, Any] = Depends(get_current_user)):
         conn.close()
     if not records:
         raise HTTPException(status_code=400, detail="还没有原粮入库记录，无法生成进货查验记录")
-    buf = excel_export.to_xlsm(excel_export.build_inspection_xlsx(records, settings))
+    buf = excel_export.to_xlsm(excel_export.build_inspection_xlsx(
+        records, settings, margins=excel_export.get_report_margins(settings, "inspection")))
     fname = "进货查验记录_%s.xlsm" % datetime.now().strftime("%Y%m%d")
     return xlsm_response(buf, fname)
 
@@ -2990,6 +3008,7 @@ def export_regulatory(user: Dict[str, Any] = Depends(get_current_user)):
         excel_export.build_regulatory_xlsx(
             raw_rows, inspection_records, prod_rows, sales_rows, settings,
             reports=reports, trace_rows=trace_rows,
+            margins=excel_export.get_report_margins(settings, "regulatory"),
         )
     )
     fname = "监管台账_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -3068,7 +3087,8 @@ def export_full_data(user: Dict[str, Any] = Depends(get_current_user)):
         "products": products,
         "varieties": varieties,
     }
-    buf = excel_export.to_xlsm(excel_export.build_full_data_xlsx(data))
+    buf = excel_export.to_xlsm(excel_export.build_full_data_xlsx(
+        data, margins=excel_export.get_report_margins(settings, "full_data")))
     fname = "全量数据_%s.xlsm" % datetime.now().strftime("%Y%m%d_%H%M%S")
     return xlsm_response(buf, fname)
 
@@ -3252,7 +3272,7 @@ EDITABLE_SETTINGS = (
     "default_sampling_place",
     "stock_warn_raw_tons",
     "stock_warn_finished_tons",
-)
+) + tuple(excel_export.report_margin_setting_keys())
 
 
 def _save_settings(payload: Dict[str, Any], user: Dict[str, Any]):
@@ -3284,6 +3304,56 @@ def update_settings_put(payload: Dict[str, str], user: Dict[str, Any] = Depends(
 def update_settings(payload: Dict[str, str], user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员"])
     return _save_settings(payload, user)
+
+
+@app.get("/api/report-margins")
+def get_report_margins_api(user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    conn = database.connect()
+    try:
+        settings = get_settings_dict(conn)
+    finally:
+        conn.close()
+    return {"items": excel_export.report_margin_items(settings)}
+
+
+@app.put("/api/report-margins")
+def update_report_margins_api(payload: Dict[str, Any], user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, dict) or not items:
+        raise HTTPException(status_code=400, detail="请提交报表页边距设置")
+    specs = dict((spec["key"], spec) for spec in excel_export.REPORT_MARGIN_SPECS)
+    updates = {}
+    changed_labels = []
+    for key, values in items.items():
+        if key not in specs:
+            raise HTTPException(status_code=400, detail="未知报表类型：%s" % key)
+        if not isinstance(values, dict):
+            raise HTTPException(status_code=400, detail="页边距格式不正确：%s" % specs[key]["label"])
+        for side in excel_export.REPORT_MARGIN_SIDES:
+            if side not in values:
+                raise HTTPException(status_code=400, detail="缺少页边距项：%s" % specs[key]["label"])
+            try:
+                mm = float(values[side])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="页边距必须是数字：%s" % specs[key]["label"])
+            if mm < 0 or mm > 50:
+                raise HTTPException(status_code=400, detail="页边距需在 0 至 50 毫米之间：%s" % specs[key]["label"])
+            text = ("%.2f" % mm).rstrip("0").rstrip(".")
+            updates[excel_export.report_margin_setting_key(key, side)] = text or "0"
+        changed_labels.append(specs[key]["label"])
+    if not updates:
+        raise HTTPException(status_code=400, detail="没有可保存的页边距设置")
+    with database.tx() as conn:
+        for key, value in updates.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                (key, value),
+            )
+        database.log_action(conn, user, "修改报表页边距", "、".join(changed_labels))
+        settings = get_settings_dict(conn)
+    return {"ok": True, "items": excel_export.report_margin_items(settings)}
 
 
 @app.post("/api/admin/clear-data")
