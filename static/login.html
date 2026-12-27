@@ -43,8 +43,9 @@
     btn.disabled = true;
     btn.textContent = '登录中...';
     try {
-      await ZY.api('/api/login', { method: 'POST', json: { username: username, password: password } });
-      location.href = '/dashboard';
+      var res = await ZY.api('/api/login', { method: 'POST', json: { username: username, password: password } });
+      var role = res && res.user ? res.user.role : '';
+      location.href = ZY.isMobile() ? '/entry' : ZY.homeForRole(role);
     } catch (ex) {
       err.textContent = ex.message || '登录失败';
       btn.disabled = false;

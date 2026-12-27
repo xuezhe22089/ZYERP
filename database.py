@@ -531,6 +531,27 @@ CREATE TABLE IF NOT EXISTS sales_records (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS scrap_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_type TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT 'scrap',
+    target_id INTEGER NOT NULL,
+    frozen_qty REAL NOT NULL DEFAULT 0,
+    target_no TEXT NOT NULL DEFAULT '',
+    target_summary TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    applicant_id INTEGER NOT NULL,
+    applicant_name TEXT NOT NULL DEFAULT '',
+    applicant_username TEXT NOT NULL DEFAULT '',
+    applicant_role TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '待审批',
+    reviewer_id INTEGER,
+    reviewer_name TEXT NOT NULL DEFAULT '',
+    review_reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS stock_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
@@ -696,6 +717,12 @@ def _migrate(conn):
     if "voided_by_name" not in cols:
         conn.execute("ALTER TABLE inspection_reports ADD COLUMN voided_by_name TEXT NOT NULL DEFAULT ''")
 
+    cols = _table_columns(conn, "scrap_requests")
+    if "action" not in cols:
+        conn.execute("ALTER TABLE scrap_requests ADD COLUMN action TEXT NOT NULL DEFAULT 'scrap'")
+    if "frozen_qty" not in cols:
+        conn.execute("ALTER TABLE scrap_requests ADD COLUMN frozen_qty REAL NOT NULL DEFAULT 0")
+
     indexes = [
         "CREATE INDEX IF NOT EXISTS idx_finished_lots_production ON finished_lots(production_id)",
         "CREATE INDEX IF NOT EXISTS idx_order_items_lot ON order_items(finished_lot_id)",
@@ -709,6 +736,8 @@ def _migrate(conn):
         "CREATE INDEX IF NOT EXISTS idx_weigh_tickets_split_group ON weigh_tickets(split_group)",
         "CREATE INDEX IF NOT EXISTS idx_orders_voided ON orders(voided)",
         "CREATE INDEX IF NOT EXISTS idx_sales_order ON sales_records(order_id)",
+        "CREATE INDEX IF NOT EXISTS idx_scrap_requests_target ON scrap_requests(request_type, target_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_scrap_requests_status ON scrap_requests(status)",
     ]
     for sql in indexes:
         conn.execute(sql)

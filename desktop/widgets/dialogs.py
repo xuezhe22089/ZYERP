@@ -36,6 +36,15 @@ def prompt_text(parent, label, title="输入", default=""):
     return text if ok else None
 
 
+def choose_item(parent, title, label, items, default=None):
+    items = list(items or [])
+    if not items:
+        return None
+    index = items.index(default) if default in items else 0
+    value, ok = QInputDialog.getItem(parent, str(title), str(label), items, index, False)
+    return value if ok else None
+
+
 def choose_save_path(parent, default_name, file_filter="Excel 工作簿 (*.xlsm);;所有文件 (*.*)"):
     path, _ = QFileDialog.getSaveFileName(parent, "保存文件", default_name, file_filter)
     return path or None

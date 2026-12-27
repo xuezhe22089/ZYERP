@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from datetime import date, timedelta
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
@@ -25,7 +26,8 @@ from PyQt5 import sip
 from PyQt5.QtWidgets import QApplication, QGroupBox, QPushButton, QScrollArea
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TODAY = "2026-12-27"
+TODAY = date.today().strftime("%Y-%m-%d")
+START_DATE = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
 PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop", "templates"]
 
@@ -154,11 +156,11 @@ def main():
 
         # ---------------- 首页看板区间 ----------------
         home = pages["dashboard"]
-        home.start_edit.setDate(QDate(2026, 12, 20))
-        home.end_edit.setDate(QDate(2026, 12, 27))
+        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
+        home.end_edit.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
         home.refresh()
         stats = home.stats
-        check(stats.get("start_date") == "2026-12-20" and stats.get("end_date") == "2026-12-27", "首页看板按日期区间请求")
+        check(stats.get("start_date") == START_DATE and stats.get("end_date") == TODAY, "首页看板按日期区间请求")
         check("range_inbound_tons" in stats and "range_avg_tons" in stats, "看板返回区间统计字段")
         check(isinstance(stats.get("raw_by_variety"), list) and isinstance(stats.get("alerts"), list), "看板返回分品种统计与预警列表")
 
@@ -185,7 +187,7 @@ def main():
                       phone="13800000001", address="五常市", handler="李顺志", buyer="李明",
                       inbound_date=TODAY)
         t1 = inb.submit()
-        check(str(t1.get("ticket_no", "")).startswith("JJ20261227"), "入库页提交检斤单成功 %s" % t1.get("ticket_no"))
+        check(str(t1.get("ticket_no", "")).startswith("JJ" + TODAY.replace("-", "")), "入库页提交检斤单成功 %s" % t1.get("ticket_no"))
         inb.fill_form(vid, "李农户", 5.0, 0.02, 5200.0, inbound_date=TODAY)
         dup = inb.submit()
         check(dup.get("duplicate") is True and "皮重" in str(dup.get("detail", "")), "入库页皮重重复返回提醒（不落库）")
@@ -342,11 +344,12 @@ def main():
         check(subtitle.startswith("数据来源：入库明细（净重 H 列）｜当前用户：") and "管理员" in subtitle
               and ("统计日期：" + QDate.currentDate().toString("yyyy-MM-dd")) in subtitle,
               "工作台副标题含数据来源、当前用户管理员与统计日期")
-        home.start_edit.setDate(QDate(2026, 12, 20))
-        home.end_edit.setDate(QDate(2026, 12, 27))
+        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
+        home.end_edit.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
         home.refresh()
         stats = home.stats
-        check(stats.get("start_date") == "2026-12-20" and stats.get("end_date") == "2026-12-27", "看板区间设为 2026-12-20 至 2026-12-27")
+        check(stats.get("start_date") == START_DATE and stats.get("end_date") == TODAY,
+              "看板区间设为 %s 至 %s" % (START_DATE, TODAY))
         check(stats.get("range_days") == 8, "看板区间天数为 8")
         ml = home.metric_labels
         check(ml["total_tons"].text() == "14.96", "看板总计入库重量 14.96 吨")
@@ -356,11 +359,11 @@ def main():
         check(ml["range_tons"].text() == "14.96", "看板区间入库重量 14.96 吨")
         check(ml["range_count"].text() == "2", "看板区间入库笔数 2")
         check(ml["range_avg"].text() == "1.87", "看板区间日均 14.960/8 = 1.87 吨")
-        home.start_edit.setDate(QDate(2026, 12, 21))
+        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd").addDays(1))
         ctx.app.processEvents()
-        check(home.stats.get("range_days") == 7, "起始改到 2026-12-21 后区间天数为 7")
+        check(home.stats.get("range_days") == 7, "起始日期后移一天后区间天数为 7")
         check(ml["range_avg"].text() == "2.14", "区间日均 14.960/7 = 2.14 吨")
-        home.start_edit.setDate(QDate(2026, 12, 20))
+        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
         ctx.app.processEvents()
 
         # 分品种表
@@ -384,9 +387,12 @@ def main():
         check(not hasattr(home, "orders_table") and not hasattr(home, "production_table") and not hasattr(home, "tickets_table"),
               "看板无最近单据/角色任务表")
         group_titles = [w.title() for w in home.findChildren(QGroupBox)]
-        check(set(group_titles) == {"日期筛选", "分品种入库重量"}, "看板分组框标题集合正确：%s" % group_titles)
+        check(set(group_titles) == {"日期筛选", "分品种入库重量", "管理申请"}, "看板分组框标题集合正确：%s" % group_titles)
+        check(hasattr(home, "requests_table") and hasattr(home, "approve_request_button")
+              and hasattr(home, "reject_request_button"), "看板含管理申请表格与审批按钮")
         btn_texts = [w.text() for w in home.findChildren(QPushButton)]
-        check(btn_texts == ["按入库明细重新生成《原粮记录》", "打开所在文件夹", "用 Excel 打开"],
+        check(btn_texts == ["同意并执行报废", "驳回申请", "刷新申请",
+                            "按入库明细重新生成《原粮记录》", "打开所在文件夹", "用 Excel 打开"],
               "看板按钮文本列表正确：%s" % btn_texts)
         home_code = strip_module_docstring(read_source("desktop/pages/home_page.py"))
         check("快捷入口" not in home_code, "看板源码正文不残留快捷入口字样")
@@ -414,9 +420,9 @@ def main():
         check(abs(prod_page.input1_edit.value() - 100) < 1e-6 and "3.64" in prod_page.used1_label.text(),
               "生产页单品种投放比例固定 100% 并自动计算扣减原粮")
         p1 = prod_page.submit()
-        check(p1.get("batch_no") == TODAY and p1.get("inspection_status") == "待检", "生产页默认不勾选报告时保存生成待检成品批次")
+        check(p1.get("batch_no") == TODAY + "-1" and p1.get("inspection_status") == "待检", "生产页默认不勾选报告时保存生成待检成品批次")
         flots = ctx.api.get("/api/finished-lots", params={"only_available": 1})
-        lot = [f for f in flots if f["batch_no"] == TODAY][0]
+        lot = [f for f in flots if f["batch_no"] == TODAY + "-1"][0]
         lot_id = lot["id"]
         prod_page.refresh()
         check(len(prod_page.bottom_tabs()) == 2, "生产页底部两个明细标签")
@@ -512,20 +518,23 @@ def main():
               "电脑端报告列表提供导出勾选和导出全部入口")
         check(dict(win.MODULES).get("inspection") == "出厂检验中心",
               "导航模块名称更新为出厂检验中心")
-        check(insp.tabs.count() == 3 and insp.tabs.tabText(2) == "导出中心",
-              "出厂检验中心包含导出中心页签")
-        export_panel = insp.export_center_panel
+        check(insp.tabs.count() == 2 and insp.tabs.tabText(0) == "进货查验记录"
+              and insp.tabs.tabText(1) == "出厂检验报告",
+              "出厂检验中心只保留进货查验记录和出厂检验报告两个页签")
+        check(not hasattr(insp, "export_center_panel"), "出厂检验中心不再保留导出中心面板")
+        rp_entry = pages["reports"]
         expected_exports = {
             "inspection_reports", "inspection", "raw_grain_inspection",
-            "raw_ledger", "inbound", "regulatory", "production", "sales",
-            "full_data", "trace", "order_single", "combined", "workbook",
+            "raw_ledger", "inbound", "regulatory", "production",
+            "retention_ledger", "sales", "full_data", "trace",
+            "order_single", "combined", "workbook",
         }
-        check(expected_exports.issubset(set(export_panel.btn_map.keys())),
-              "导出中心聚合全部现有导出入口")
-        check(export_panel.btn_report_margins.text() == "页边距设置",
-              "导出中心包含页边距设置入口")
-        check(export_panel.orders_table.checkable is True,
-              "导出中心保留出库单勾选能力")
+        check(expected_exports.issubset(set(rp_entry.btn_map.keys())),
+              "报表导出页聚合原导出中心全部入口并新增产品留样台账")
+        check(rp_entry.btn_report_margins.text() == "页边距设置",
+              "报表导出页包含页边距设置入口")
+        check(rp_entry.orders_table.checkable is True,
+              "报表导出页保留出库单勾选能力")
 
         # ---------------- 检验页右侧栏独立性回归：切走再切回 ----------------
         insp_internal = insp.upstream_panel
@@ -563,7 +572,7 @@ def main():
                        [{"finished_lot_id": lot_id, "bags": 100, "unit_price": 12.5, "remark": "第一行"}],
                        contact="王五", phone="13900000002", order_date=TODAY, handler="李顺志", keeper="李顺志")
         order = out.submit()
-        check(str(order.get("order_no", "")).startswith("20261227") and abs(order.get("total_weight", 0) - 1.0) < 1e-6,
+        check(str(order.get("order_no", "")).startswith(TODAY.replace("-", "")) and abs(order.get("total_weight", 0) - 1.0) < 1e-6,
               "检验合格后出库单保存成功 %s，总重量 1.0 吨" % order.get("order_no"))
         detail = ctx.api.get("/api/orders/%d" % order["id"])
         d_items = detail.get("items") or detail.get("order", {}).get("items") or []
@@ -574,8 +583,13 @@ def main():
         ohtml = out.build_print_html(order)
         check("出库单" in ohtml and "测试购货企业" in ohtml and order["order_no"] in ohtml and "五常稻花香2号" in ohtml,
               "出库单打印 HTML 含抬头、企业、单号与明细产品")
-        check("20261227" in ohtml and "margin: 6mm 10mm 12mm" in ohtml and "width:19.5%" in ohtml,
-              "电脑端出库单打印日期、页边距与列宽更新")
+        check(
+            "margin: 4mm 10mm 12mm" in ohtml
+            and "width:19.5%" in ohtml
+            and "日期" not in ohtml
+            and ohtml.index("销售地区") < ohtml.index("企业名称") < ohtml.index("出库单号"),
+            "电脑端出库单打印上边距 4mm、单行展示销售地区/企业名称/出库单号且不显示日期",
+        )
         check(any(c.get("key") == "print_action" for c in out.orders_table._columns),
               "电脑端出库单列表包含打印操作列")
         import desktop.printing as dprinting
@@ -586,21 +600,26 @@ def main():
             out._on_orders_action({"id": order["id"], "voided": 0}, "print_action")
         finally:
             dprinting.preview_html = orig_preview_html
-        check(captured_print_html and "20261227" in captured_print_html[0] and "五常稻花香2号" in captured_print_html[0],
-              "电脑端出库单列表打印按钮直接生成打印页")
+        check(captured_print_html and "margin: 4mm 10mm 12mm" in captured_print_html[0]
+              and "五常稻花香2号" in captured_print_html[0] and "日期" not in captured_print_html[0],
+              "电脑端出库单列表打印按钮直接生成新版打印页")
         import excel_export
         print_order_data = detail.get("order") or dict(detail)
         print_order_data["items"] = d_items
         web_ohtml = excel_export.render_print_order(print_order_data, "五常市志盈米业有限公司", autoprint=True)
-        check("20261227" in web_ohtml and "12-27-26" not in web_ohtml,
-              "网页出库单打印日期格式为 20261227")
-        check('width:19.5%' in web_ohtml and 'margin: 6mm 10mm 12mm' in web_ohtml,
-              "网页出库单打印列宽与页边距更新")
-        check("window.print()" in web_ohtml and '<script>window.addEventListener("load"' in web_ohtml,
-              "网页出库单打印页自动调起打印")
+        check(
+            "margin: 4mm 10mm 12mm" in web_ohtml
+            and "日期" not in web_ohtml
+            and "width:19%" in web_ohtml and "width:23%" in web_ohtml and "width:28%" in web_ohtml,
+            "网页出库单打印上边距 4mm、单行信息与列宽更新且去除日期",
+        )
+        check('width:19.5%' in web_ohtml and "window.print()" in web_ohtml
+              and '<script>window.addEventListener("load"' in web_ohtml,
+              "网页出库单打印保留明细列宽并自动调起打印")
         web_print_raw = ctx.api.request("GET", "/print/%d?autoprint=1" % order["id"], raw=True).decode("utf-8")
-        check("20261227" in web_print_raw and "window.addEventListener(\"load\"" in web_print_raw,
-              "网页端出库单打印路由返回自动打印页面")
+        check(order["order_no"] in web_print_raw and "日期" not in web_print_raw
+              and "window.addEventListener(\"load\"" in web_print_raw,
+              "网页端出库单打印路由返回新版自动打印页面")
 
         # ---------------- 锁定与复检 ----------------
         locked = ""
@@ -658,14 +677,14 @@ def main():
         check(win_prod.current_key == "production", "生产员默认进入生产管理")
         check("dashboard" not in win_prod._visible_keys, "生产员可见模块不含工作台")
         check("dashboard" not in win_prod._nav_buttons, "生产员导航按钮不含工作台")
-        check(win_prod._visible_keys == ["production", "inspection", "inventory", "reports"], "生产员可见模块列表正确")
+        check(win_prod._visible_keys == ["production"], "生产员仅可见生产管理模块")
         check(win_prod.page_title_label.text() == "生产管理", "生产员页面标题为生产管理")
 
         win_out = MainWindow(probe)
         ctx.app.processEvents()
         check(win_out.current_key == "outbound", "出库员默认进入出库销售")
         check("dashboard" not in win_out._visible_keys, "出库员可见模块不含工作台")
-        check(win_out._visible_keys == ["outbound", "inspection", "inventory", "reports"], "出库员可见模块列表正确")
+        check(win_out._visible_keys == ["outbound"], "出库员仅可见出库销售模块")
 
         check("dashboard" in win._visible_keys and len(win._nav_buttons) == 8, "管理员可见工作台且导航按钮共 8 个")
 
@@ -673,9 +692,19 @@ def main():
         win_out.close()
         ctx.app.processEvents()
 
-        sres = st.save_settings({"company_name": "五常市志盈米业有限公司", "stock_warn_finished_tons": "50"})
+        sres = st.save_settings({
+            "company_name": "五常市志盈米业有限公司",
+            "stock_warn_finished_tons": "50",
+            "retention_sampler": "李顺志",
+            "retention_keeper": "许国庆",
+        })
         check(sres.get("ok") is True, "系统配置修改成功")
-        check(ctx.api.get("/api/settings").get("company_name") == "五常市志盈米业有限公司", "系统配置写回生效")
+        check(
+            ctx.api.get("/api/settings").get("company_name") == "五常市志盈米业有限公司"
+            and ctx.api.get("/api/settings").get("retention_sampler") == "李顺志"
+            and ctx.api.get("/api/settings").get("retention_keeper") == "许国庆",
+            "系统配置写回生效，含留样人与保管人全局字段",
+        )
         logs = ctx.api.get("/api/logs", params={"username": "admin", "action": "登录"})
         check(isinstance(logs, list) and len(logs) >= 1, "操作日志支持筛选查询")
         bk = st.create_backup()
@@ -752,8 +781,39 @@ def main():
               and sheets_of(p) == ["检验报告"],
               "报表页按勾选入库明细导出稻谷检验报告 xlsx 成功")
         check("raw_grain_inspection" in getattr(rp, "btn_map", {})
-              and rp.btn_map["raw_grain_inspection"].text() == "稻谷检验报告 .xlsx",
+              and "稻谷检验报告" in rp.btn_map["raw_grain_inspection"].text(),
               "报表页包含稻谷检验报告导出按钮")
+        check("retention_ledger" in getattr(rp, "btn_map", {})
+              and "产品留样台账" in rp.btn_map["retention_ledger"].text(),
+              "报表页包含产品留样台账导出按钮")
+        p = os.path.join(out_dir, "retention_ledger.xlsm")
+        r = rp.export_retention_ledger_to(p)
+        check(os.path.getsize(p) > 5000 and os.path.getsize(p) == r.get("size")
+              and sheets_of(p) == ["生产明细", "产品留样台账"],
+              "报表页导出产品留样台账 xlsm 成功并含两张表")
+        from openpyxl import load_workbook
+        rwb = load_workbook(p)
+        rws = rwb["产品留样台账"]
+        check(
+            rws["A3"].value == TODAY
+            and rws["B3"].value == "五常稻花香2号"
+            and rws["C3"].value == TODAY + "-1"
+            and rws["D3"].value == "1公斤"
+            and rws["E3"].value == "留样室"
+            and rws["F3"].value == rep2_obj["report_no"]
+            and rws["G3"].value == "李顺志"
+            and rws["H3"].value == "许国庆",
+            "产品留样台账按生产记录 1:1 填入留样信息与系统配置人员",
+        )
+        check(
+            rws["A1"].value == "五常志盈米业产品留样台账"
+            and rws["A2"].value == "留样日期"
+            and rws["H2"].value == "保管人",
+            "产品留样台账保留模板标题与表头版式",
+        )
+        margin_items = (ctx.api.get("/api/report-margins") or {}).get("items") or []
+        check(any(it.get("key") == "retention_ledger" for it in margin_items),
+              "报表导出页边距清单包含产品留样台账")
         check(
             getattr(rp, "btn_report_margins", None) is not None
             and rp.btn_report_margins.text() == "页边距设置"
@@ -796,18 +856,30 @@ def main():
             check(token in inbound_html, "入库网页含计算器元素 %s" % token)
         inspection_html = read_source("static/inspection.html")
         for token in ["exportSelectedReportsBtn", "exportAllReportsBtn", "reportCheckAll",
-                      "report-check", "downloadReportExport", "panel-export",
-                      "expReportsSelectedBtn", "expInspectionLedgerBtn",
-                      "expOrderCombinedBtn", "expInboundBtn", "expTraceBtn"]:
-            check(token in inspection_html, "出厂检验中心网页含导出中心元素 %s" % token)
+                      "report-check", "downloadReportExport",
+                      "window.location.replace('/records')"]:
+            check(token in inspection_html, "出厂检验中心网页保留记录/报告元素或旧链接跳转 %s" % token)
+        for token in ["panel-export", "expReportsSelectedBtn", "expOrderCombinedBtn",
+                      "expInboundBtn", "expTraceBtn", 'data-tab="export"']:
+            check(token not in inspection_html,
+                  "出厂检验中心网页不再包含导出中心元素 %s" % token)
         check("出厂检验中心 · 志盈米业 ERP" in inspection_html,
               "网页标题更新为出厂检验中心")
         check("label: '出厂检验中心'" in read_source("static/js/common.js"),
               "网页导航名称更新为出厂检验中心")
         records_html = read_source("static/records.html")
-        for token in ["rawInspectionCard", "rawInspectionTab", "/api/export/raw-grain-inspection",
-                      "exportRawInspectionSelectedBtn", "rawInspectionCheckAll"]:
-            check(token in records_html, "报表导出网页含稻谷检验报告元素 %s" % token)
+        for token in ["rawInspectionCard", "exportRawInspectionSelectedBtn",
+                      "rawInspectionCheckAll", "/api/export/raw-grain-inspection",
+                      "expReportsSelectedBtn", "expReportBody", "expInspectionLedgerBtn",
+                      "expInboundBtn", "expTraceBtn", "expOrderCombinedBtn",
+                      "expRetentionLedgerBtn", "/api/export/retention-ledger"]:
+            check(token in records_html, "报表导出网页聚合导出中心元素 %s" % token)
+        admin_html = read_source("static/admin.html")
+        check("retention_sampler" in admin_html and "retention_keeper" in admin_html,
+              "网页端系统管理包含留样人与保管人配置字段")
+        check("retention_sampler" in read_source("desktop/pages/settings_page.py")
+              and "retention_keeper" in read_source("desktop/pages/settings_page.py"),
+              "电脑端系统配置包含留样人与保管人配置字段")
         check('version="0.1.2"' in read_source("main.py"), "main.py 声明版本 0.1.2")
 
         # ---------------- 移动端仅录入（同一服务） ----------------

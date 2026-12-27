@@ -23,6 +23,14 @@
   </div>
 
   <div class="card">
+    <div class="card-head"><h2>管理申请</h2><span class="hint" id="requestCountHint"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>申请时间</th><th>申请人</th><th>角色</th><th>类型</th><th>申请对象</th><th>摘要</th><th>申请原因</th><th class="center">状态</th><th class="center">操作</th></tr></thead>
+      <tbody id="requestsBody"><tr><td colspan="9" class="empty">加载中...</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
     <div class="card-head"><h2>原粮分品种库存</h2><span class="hint">单位：吨</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>原粮品种</th><th class="num">累计入库</th><th class="num">累计领用</th><th class="num">当前剩余</th></tr></thead>
@@ -51,12 +59,10 @@
 (async function () {
   try {
     var me = await ZY.initShell('dashboard');
+    if (!ZY.requireRole(['管理员'])) return;
     document.getElementById('todayText').textContent = '今天：' + ZY.today();
     var links = [];
-    if (me.role === '管理员') links.push('<a class="btn btn-primary" href="/inbound">原粮检斤入库</a><a class="btn" href="/production">录生产记录</a><a class="btn" href="/outbound">开出库单</a><a class="btn" href="/admin">系统管理</a>');
-    if (me.role === '生产员') links.push('<a class="btn btn-primary" href="/production">录生产记录</a><a class="btn" href="/inventory">查库存</a>');
-    if (me.role === '出库员') links.push('<a class="btn btn-primary" href="/outbound">开出库单</a><a class="btn" href="/inventory">查库存</a>');
-    links.push('<a class="btn" href="/records">导出 / 打印</a>');
+    if (me.role === '管理员') links.push('<a class="btn btn-primary" href="/inbound">原粮检斤入库</a><a class="btn" href="/production">录生产记录</a><a class="btn" href="/outbound">开出库单</a><a class="btn" href="/admin">系统管理</a><a class="btn" href="/records">导出 / 打印</a>');
     document.getElementById('quickLinks').innerHTML = links.join('');
 
     var d = await ZY.api('/api/dashboard');
@@ -83,6 +89,96 @@
       phtml += '<tr><td>' + p.seq + '</td><td>' + ZY.esc(p.production_date) + '</td><td>' + ZY.esc(p.batch_no) + '</td><td>' + ZY.esc(p.product_name) + '</td><td class="num">' + ZY.tons(p.finished_tons) + '</td></tr>';
     });
     document.getElementById('prodBody').innerHTML = phtml || '<tr><td colspan="5" class="empty">还没有生产记录</td></tr>';
+
+    var requests = await ZY.api('/api/scrap-requests');
+    var pendingCount = requests.filter(function (r) { return r.status === '待审批'; }).length;
+    document.getElementById('requestCountHint').textContent = '待审批 ' + pendingCount + ' 条，共 ' + requests.length + ' 条；点击查看详情并审批';
+    var rhtml = '';
+    requests.forEach(function (r) {
+      var badge = r.status === '待审批' ? 'badge badge-warn' : (r.status === '已批准' ? 'badge' : 'badge badge-muted');
+      rhtml += '<tr><td class="hint">' + ZY.esc(r.created_at) + '</td><td>' + ZY.esc(r.applicant_name || r.applicant_username) + '</td><td>' + ZY.esc(r.applicant_role) + '</td>' +
+        '<td>' + ZY.esc(r.request_type_label) + '</td><td><b>' + ZY.esc(r.target_no) + '</b></td><td>' + ZY.esc(r.target_summary) + '</td>' +
+        '<td>' + ZY.esc(r.reason) + '</td><td class="center"><span class="' + badge + '">' + ZY.esc(r.status) + '</span></td>' +
+        '<td class="actions"><button type="button" class="btn btn-sm req-view" data-id="' + r.id + '">查看</button></td></tr>';
+    });
+    document.getElementById('requestsBody').innerHTML = rhtml || '<tr><td colspan="9" class="empty">暂无报废申请</td></tr>';
+
+    async function openRequestModal(id) {
+      var d = await ZY.api('/api/scrap-requests/' + id);
+      var target = d.target || {};
+      var lines = [
+        '申请人：' + (d.applicant_name || d.applicant_username || '') + '（' + (d.applicant_role || '') + '）　申请时间：' + (d.created_at || ''),
+        '类型：' + (d.request_type_label || '') + '　申请对象：' + (d.target_no || '') + '　摘要：' + (d.target_summary || ''),
+        '申请原因：' + (d.reason || '') + '　状态：' + (d.status || '')
+      ];
+      if (target.kind === 'production') {
+        lines.push('生产记录：' + (target.batch_no || '') + '　产品：' + (target.product_name || '') + '　生产日期：' + (target.production_date || '') +
+          '　成品：' + ZY.tons(target.finished_tons) + ' 吨　生产状态：' + (target.business_status || '') +
+          '　成品批次状态：' + (target.lot_status || '') + '　剩余库存：' + ZY.tons(target.qty_remaining) + ' 吨');
+        if (Number(target.frozen_qty || 0) > 0) {
+          lines.push('已冻结成品库存：' + ZY.tons(target.frozen_qty) + ' 吨，审批驳回后自动解冻');
+        }
+        var reportNos = target.unvoided_report_nos || [];
+        if (reportNos.length) {
+          lines.push('有效检验报告：' + reportNos.join('、') + '，管理员同意后将自动作废');
+        }
+        lines.push(target.action === 'void'
+          ? '处理结果：执行生产作废，退回原粮并冲回成品库存'
+          : '处理结果：执行生产报废，成品库存扣除，原粮不退回');
+      } else if (target.kind === 'order') {
+        lines.push('出库单：' + (target.order_no || '') + '　日期：' + (target.order_date || '') + '　客户：' + (target.customer_name || '') +
+          '　地区：' + (target.sales_region || '') + '　重量：' + ZY.tons(target.total_weight) + ' 吨　金额：¥' + ZY.money(target.total_amount) +
+          '　状态：' + (Number(target.voided || 0) ? '已作废' : '正常'));
+        (target.items || []).forEach(function (it, idx) {
+          lines.push('明细 ' + (idx + 1) + '：' + (it.product_name || '') + '，批次 ' + (it.batch_no || '') + '，' + it.bags + ' 袋，' + ZY.tons(it.weight_tons) + ' 吨，¥' + ZY.money(it.amount));
+        });
+      }
+      if (d.reviewer_name || d.reviewed_at) {
+        lines.push('审批人：' + (d.reviewer_name || '') + '　审批时间：' + (d.reviewed_at || '') + '　审批意见：' + (d.review_reason || ''));
+      }
+      var footer = '';
+      if (d.status === '待审批') {
+        footer = '<button type="button" class="btn btn-primary" id="reqApproveBtn">同意并执行报废</button>' +
+          '<button type="button" class="btn btn-danger" id="reqRejectBtn">驳回申请</button>';
+      }
+      var html = '<div class="modal-head"><h3>' + ZY.esc(d.request_type_label) + '申请</h3><button type="button" class="modal-close" id="reqModalClose">×</button></div>' +
+        '<div style="line-height:1.9;white-space:pre-line;margin-bottom:14px;">' + ZY.esc(lines.join('\n')) + '</div>' +
+        '<div class="modal-foot"><button type="button" class="btn" id="reqCloseBtn">关闭</button>' + footer + '</div>';
+      ZY.showModal(html);
+      ['reqModalClose', 'reqCloseBtn'].forEach(function (cid) {
+        var el = document.getElementById(cid);
+        if (el) el.addEventListener('click', ZY.closeModal);
+      });
+      if (d.status !== '待审批') return;
+      document.getElementById('reqApproveBtn').addEventListener('click', async function () {
+        if (!window.confirm('确认同意该申请并执行报废流程？')) return;
+        var btn = this; btn.disabled = true; btn.textContent = '处理中...';
+        try {
+          await ZY.api('/api/scrap-requests/' + id + '/approve', { method: 'POST', json: {} });
+          ZY.closeModal();
+          ZY.toast('申请已批准并执行报废流程');
+          setTimeout(function () { location.reload(); }, 500);
+        } catch (ex) { ZY.toast(ex.message); btn.disabled = false; btn.textContent = '同意并执行报废'; }
+      });
+      document.getElementById('reqRejectBtn').addEventListener('click', async function () {
+        var reason = window.prompt('请输入驳回原因（必填）：', '');
+        if (reason === null) return;
+        reason = reason.trim();
+        if (!reason) { ZY.toast('请填写驳回原因'); return; }
+        var btn = this; btn.disabled = true; btn.textContent = '处理中...';
+        try {
+          await ZY.api('/api/scrap-requests/' + id + '/reject', { method: 'POST', json: { reason: reason } });
+          ZY.closeModal();
+          ZY.toast('申请已驳回');
+          setTimeout(function () { location.reload(); }, 500);
+        } catch (ex) { ZY.toast(ex.message); btn.disabled = false; btn.textContent = '驳回申请'; }
+      });
+    }
+    document.getElementById('requestsBody').addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t.classList.contains('req-view')) return;
+      openRequestModal(t.getAttribute('data-id')).catch(function (ex) { ZY.toast(ex.message); });
+    });
   } catch (e) { ZY.toast(e.message); }
 })();
 </script>

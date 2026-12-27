@@ -253,6 +253,8 @@ class SettingsPage(BasePage):
             ("inspection_inspector", "检验人员"),
             ("inspection_approver", "出厂检验批准人"),
             ("default_sampling_place", "默认抽样地点"),
+            ("retention_sampler", "留样人（产品留样台账）"),
+            ("retention_keeper", "保管人（产品留样台账）"),
             ("stock_warn_raw_tons", "原粮预警阈值（吨，空为不启用）"),
             ("stock_warn_finished_tons", "成品预警阈值（吨，空为不启用）"),
         ]

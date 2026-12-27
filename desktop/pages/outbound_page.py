@@ -159,7 +159,7 @@ class OutboundPage(BasePage):
 
         # 底部标签表格在 bottom_tabs() 中创建
         self.orders_table = DataTable(self, checkable=True)
-        self.orders_table.set_columns([
+        order_columns = [
             {"key": "order_no", "title": "出库单号", "width": 130},
             {"key": "order_date", "title": "日期", "width": 100},
             {"key": "sales_region", "title": "销售地区", "width": 130},
@@ -168,16 +168,23 @@ class OutboundPage(BasePage):
             {"key": "total_bags", "title": "总袋数", "width": 80, "align": "right", "kind": "qty"},
             {"key": "total_weight", "title": "重量(吨)", "width": 100, "align": "right", "kind": "qty"},
             {"key": "total_amount", "title": "金额(元)", "width": 110, "align": "right", "kind": "money"},
-            {"key": "void_status_text", "title": "状态", "width": 70, "align": "center"},
+            {"key": "void_status_text", "title": "状态", "width": 90, "align": "center"},
             {"key": "print_action", "title": "打印", "width": 70, "align": "center",
              "kind": "action", "action_label": "打印"},
-            {"key": "void_action", "title": "作废", "width": 70, "align": "center",
-             "kind": "action", "action_label": "作废"},
-        ])
+        ]
+        if (self.api.user or {}).get("role") == "管理员":
+            order_columns.append({
+                "key": "void_action", "title": "作废", "width": 70, "align": "center",
+                "kind": "action", "action_label": "作废",
+            })
+        else:
+            order_columns.append({
+                "key": "scrap_apply_action", "title": "报废", "width": 90, "align": "center",
+                "kind": "action", "action_label": "申请报废",
+            })
+        self.orders_table.set_columns(order_columns)
         self.orders_table.row_activated.connect(self._open_order)
         self.orders_table.action_triggered.connect(self._on_orders_action)
-        if (self.api.user or {}).get("role") != "管理员":
-            self.orders_table.setColumnHidden(len(self.orders_table._columns) - 1, True)
 
         self.sales_table = DataTable(self)
         self.sales_table.set_columns([
@@ -637,11 +644,24 @@ class OutboundPage(BasePage):
             rows = []
         if not isinstance(rows, list):
             rows = []
+        pending_ids = set()
+        if (self.api.user or {}).get("role") == "出库员":
+            try:
+                for req in self.api.get("/api/scrap-requests/mine") or []:
+                    if req.get("request_type") == "order" and req.get("status") == "待审批":
+                        pending_ids.add(req.get("target_id"))
+            except ApiError:
+                pass
         out = []
         for r in rows:
             item = dict(r)
             item["voided"] = int(item.get("voided") or 0)
-            item["void_status_text"] = "已作废" if item["voided"] else "正常"
+            if item["voided"]:
+                item["void_status_text"] = "已作废"
+            elif item.get("id") in pending_ids:
+                item["void_status_text"] = "报废待审批"
+            else:
+                item["void_status_text"] = "正常"
             out.append(item)
         self.orders_table.set_rows(out)
 
@@ -662,6 +682,48 @@ class OutboundPage(BasePage):
                 dialogs.warn(self, "该出库单已作废，不能打印")
                 return
             self._print_order_by_id(row.get("id"))
+            return
+        if key == "scrap_apply_action":
+            role = (self.api.user or {}).get("role")
+            if role != "出库员":
+                dialogs.warn(self, "当前角色没有此操作权限")
+                return
+            if int(row.get("voided") or 0):
+                dialogs.warn(self, "该出库单已作废，不能重复操作")
+                return
+            if (row.get("void_status_text") or "") == "报废待审批":
+                dialogs.warn(self, "该出库单已有待审批的报废申请")
+                return
+            reason = dialogs.prompt_text(
+                self, "请输入出库单报废申请原因（必填）：", "申请出库单报废"
+            )
+            if reason is None:
+                return
+            reason = reason.strip()
+            if not reason:
+                dialogs.warn(self, "请填写申请报废原因")
+                return
+            if not dialogs.confirm(
+                self,
+                "确认提交出库单 %s 的报废申请？\n管理员批准后按出库单作废流程处理：成品退回原批次库存，销售记录同步作废。"
+                % (row.get("order_no") or ""),
+                "提交报废申请",
+            ):
+                return
+            try:
+                self.api.post("/api/scrap-requests", {
+                    "request_type": "order",
+                    "target_id": int(row["id"]),
+                    "reason": reason,
+                })
+            except ApiError as exc:
+                dialogs.error(self, exc.message, "提交失败")
+                return
+            self._refresh_orders()
+            self._refresh_right_panel()
+            self.data_changed.emit()
+            self.status_message.emit("出库单 %s 的报废申请已提交" % (row.get("order_no") or ""))
+            dialogs.info(self, "出库单报废申请已提交，等待管理员审批。", "提交成功")
             return
         if key != "void_action":
             return
@@ -769,21 +831,15 @@ class OutboundPage(BasePage):
                     '<td></td><td></td><td></td></tr>'
                 )
 
-        date_text = order.get("order_date") or ""
-        try:
-            from datetime import datetime
-            date_text = datetime.strptime(date_text, "%Y-%m-%d").strftime("%Y%m%d")
-        except (ValueError, TypeError):
-            pass
         title = "%s（出库单）" % company
         return """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title>
 <style>
-@page { size: A4 portrait; margin: 6mm 10mm 12mm; }
+@page { size: A4 portrait; margin: 4mm 10mm 12mm; }
 body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 11pt; }
-h1 { text-align: center; font-size: 16pt; margin: 0 0 8pt; }
+h1 { text-align: center; font-size: 16pt; margin: 0 0 6pt; }
 table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; }
-table.form td, table.form th { border: 1px solid #000; padding: 2px 2px; text-align: center; height: 24px; }
+table.form td, table.form th { border: 1px solid #000; padding: 2px 2px; text-align: center; height: 24px; white-space: nowrap; overflow: hidden; }
 table.form tr.head-row th { font-weight: 700; font-size: 10pt; }
 table.form td.left, table.form th.left { text-align: left; }
 .meta td { border: 0; height: 24px; }
@@ -793,15 +849,15 @@ table.form td.left, table.form th.left { text-align: left; }
 <body>
 <h1>%s</h1>
 <table class="form meta">
+  <colgroup><col style="width:10%%"><col style="width:19%%"><col style="width:10%%"><col style="width:23%%"><col style="width:10%%"><col style="width:28%%"></colgroup>
   <tr>
     <td class="lbl">销售地区</td><td class="left">%s</td>
     <td class="lbl">企业名称</td><td class="left">%s</td>
-    <td class="lbl">日期</td><td>%s</td>
+    <td class="lbl">出库单号</td><td>%s</td>
   </tr>
   <tr>
-    <td class="lbl">联系人</td><td class="left">%s</td>
-    <td class="lbl">电话</td><td class="left">%s</td>
-    <td class="lbl">出库单号</td><td>%s</td>
+    <td class="lbl">联系人</td><td class="left" colspan="2">%s</td>
+    <td class="lbl">电话</td><td class="left" colspan="2">%s</td>
   </tr>
 </table>
 <table class="form">
@@ -818,9 +874,8 @@ table.form td.left, table.form th.left { text-align: left; }
 </body></html>""" % (
             _esc(title), _esc(title),
             _esc(order.get("sales_region") or ""), _esc(order.get("customer_name") or ""),
-            _esc(date_text),
-            _esc(order.get("contact") or ""), _esc(order.get("phone") or ""),
             _esc(order.get("order_no") or ""),
+            _esc(order.get("contact") or ""), _esc(order.get("phone") or ""),
             rows_html,
             _fmt_weight(order.get("total_weight")), _fmt_money(order.get("total_amount")),
             _esc(order.get("handler") or ""), _esc(order.get("keeper") or ""),

@@ -269,7 +269,7 @@ def main():
         "quality_manager": "测试质检员", "remark": "第一锅",
         "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 3.0}],
     })
-    check(status == 200 and prod1["batch_no"] == today, "生产记录1自动生成批次（等于生产日期）")
+    check(status == 200 and prod1["batch_no"] == today + "-1", "生产记录1自动生成批次（生产日期-1）")
     expected_used = round(3.0 / yield_rate + 1e-9, 2)
     check(expected_used == 5.45, "3 吨稻花香2号扣减原粮 5.45 吨")
 
@@ -294,7 +294,7 @@ def main():
 
     status, _, finished = admin.get("/api/finished-lots?only_available=1")
     check(len(finished) == 2, "生产后生成 2 个成品批次")
-    fl1 = [f for f in finished if f["batch_no"] == today][0]
+    fl1 = [f for f in finished if f["batch_no"] == today + "-1"][0]
     fl2 = [f for f in finished if f["batch_no"] == today + "-2"][0]
     check(abs(fl1["qty_remaining"] - 2.0) < 1e-6 and abs(fl2["qty_remaining"] - 1.5) < 1e-6, "成品批次库存正确")
     check(
@@ -538,7 +538,19 @@ def main():
     status, _, data = prod.get("/api/production")
     check(status == 200 and len(data) == 2, "生产员可查看生产记录")
     status, _, data = prod.get("/api/orders")
-    check(status == 200, "生产员可查看出库单列表（只读）")
+    check(status == 403, "生产员不能查看出库单列表")
+    status, _, data = prod.get("/api/sales")
+    check(status == 403, "生产员不能查看销售记录")
+    status, _, data = prod.get("/api/products")
+    check(status == 200, "生产员可读取生产录入所需的产品列表")
+    status, _, data = prod.get("/api/standards")
+    check(status == 200, "生产员可读取生产录入所需的执行标准")
+    status, _, data = prod.get("/api/raw-varieties")
+    check(status == 200, "生产员可读取生产录入所需的原粮品种")
+    status, _, data = prod.get("/api/raw/lots")
+    check(status == 200, "生产员可读取生产录入所需的原粮批次")
+    status, _, data = prod.request("GET", "/api/export/production", raw=True)
+    check(status == 200 and data[:2] == b"PK", "生产员可导出生产明细")
     status, _, data = prod.post("/api/orders", order_payload)
     check(status == 403, "生产员不能保存出库单")
     status, _, data = prod.post("/api/raw/inbound", inbound_base)
@@ -560,16 +572,20 @@ def main():
     status, _, data = prod.post("/api/admin/settings", {"inspection_verifier": "越权"})
     check(status == 403, "生产员不能修改系统设置")
 
-    # 生产员可建可签检验报告；出库员只读
-    status, _, reports = prod.get("/api/inspection-reports")
-    check(status == 200 and isinstance(reports, list), "生产员可查看检验报告列表")
-    status, _, r5draft = prod.post("/api/inspection-reports", {
+    # 生产员仅生产记录：检验报告全部不可见、不可操作
+    status, _, data = prod.get("/api/inspection-reports")
+    check(status == 403, "生产员不能查看检验报告列表")
+    status, _, data = prod.post("/api/inspection-reports", {
         "finished_lot_id": fl2["id"], "action": "draft", "items": [],
     })
-    check(status == 200, "生产员可新建检验报告草稿")
+    check(status == 403, "生产员不能新建检验报告草稿")
+    status, _, r5draft = admin.post("/api/inspection-reports", {
+        "finished_lot_id": fl2["id"], "action": "draft", "items": [],
+    })
+    check(status == 200, "管理员可新建检验报告草稿")
     r5_id = r5draft["id"]
-    status, _, r5 = prod.put("/api/inspection-reports/%d" % r5_id, {"action": "sign", "items": full_items()})
-    check(status == 200 and r5["result"] == "合格", "生产员可签发检验报告")
+    status, _, r5 = admin.put("/api/inspection-reports/%d" % r5_id, {"action": "sign", "items": full_items()})
+    check(status == 200 and r5["result"] == "合格", "管理员可签发检验报告")
     status, _, data = prod.post("/api/inspection-reports/%d/void" % r1_id, {})
     check(status == 403, "生产员不能作废报告")
 
@@ -577,7 +593,7 @@ def main():
     status, _, data = out.post("/api/login", {"username": "out1", "password": "123456"})
     check(status == 200 and data["user"]["role"] == "出库员", "出库员登录成功")
     status, _, reports = out.get("/api/inspection-reports")
-    check(status == 200 and isinstance(reports, list), "出库员可只读查看检验报告")
+    check(status == 403, "出库员不能查看检验报告")
     status, _, data = out.post("/api/inspection-reports", {"finished_lot_id": fl2["id"], "action": "draft"})
     check(status == 403, "出库员不能新建检验报告")
     status, _, data = out.put("/api/inspection-reports/%d" % r5_id, {"action": "sign", "items": full_items()})
@@ -587,6 +603,14 @@ def main():
 
     status, _, data = out.get("/api/orders")
     check(status == 200 and len(data) == 1, "出库员可查看出库单")
+    status, _, data = out.get("/api/sales")
+    check(status == 200, "出库员可查看出库单对应的销售记录")
+    status, _, data = out.get("/api/production")
+    check(status == 403, "出库员不能查看生产记录")
+    status, _, data = out.get("/api/products")
+    check(status == 403, "出库员不能查看产品资料")
+    status, _, data = out.get("/api/raw/lots")
+    check(status == 403, "出库员不能查看原粮批次")
     status, _, data = out.post("/api/production", {
         "product_id": product_id, "production_date": today, "finished_tons": 1.0,
         "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
@@ -602,6 +626,8 @@ def main():
     check(status == 403, "出库员不能导出稻谷检验报告")
     status, _, data = out.get("/api/raw-grain-inspections")
     check(status == 403, "出库员不能查看稻谷检验报告候选列表")
+    status, _, data = out.get("/api/export/retention-ledger")
+    check(status == 403, "出库员不能导出产品留样台账")
     status, _, data = out.post("/api/admin/settings", {"inspection_verifier": "越权"})
     check(status == 403, "出库员不能修改系统设置")
     # 出库员可保存出库单
@@ -622,6 +648,8 @@ def main():
         "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
     })
     check(status == 200 and data["batch_no"] == today + "-3", "生产员可保存生产记录并自动生成 -3 批次")
+    p3_id = data["production_id"]
+    p3_id_lot = data["finished_lot_id"]
 
     # ---------------- 导出 ----------------
     for path, label in [
@@ -635,8 +663,261 @@ def main():
         zf = zipfile.ZipFile(io.BytesIO(content))
         ct = zf.read("[Content_Types].xml").decode("utf-8")
         check("macroEnabled.main+xml" in ct, label + " 内容类型为无宏 xlsm")
+    status, _, content = admin.request("GET", "/api/export/production", raw=True)
+    prod_values = xlsx_cell_values(content)
+    check(
+        prod_values.get("A1") == "大米生产加工企业产品生产记录",
+        "生产明细导出首行标题为大米生产加工企业产品生产记录",
+    )
     status, _, content = admin.request("POST", "/api/export/combined", {"order_ids": [order_id]}, raw=True)
     check(status == 200 and content[:2] == b"PK", "勾选合并导出成功")
+
+    # 产品留样台账：正常生产记录 1:1，留样人与保管人取系统全局配置
+    status, _, saved_settings = admin.post("/api/admin/settings", {
+        "retention_sampler": "李顺志", "retention_keeper": "许国庆",
+    })
+    check(status == 200 and saved_settings.get("ok"), "系统配置可保存留样人与保管人")
+    status, headers, content = admin.request("GET", "/api/export/retention-ledger", raw=True)
+    check(
+        status == 200 and content[:2] == b"PK" and "macroEnabled" in headers.get("content-type", "")
+        and "产品留样台账" in urllib.parse.unquote(headers.get("content-disposition", "")),
+        "产品留样台账导出返回无宏 xlsm 且文件名正确",
+    )
+    ret_names, ret_strings, _ = read_xlsx_parts(content)
+    check(ret_names == ["生产明细", "产品留样台账"], "产品留样台账工作簿含生产明细与产品留样台账两张表")
+    ret_values = xlsx_cell_values(content, "xl/worksheets/sheet2.xml")
+    check(
+        ret_values.get("A3") == today
+        and ret_values.get("B3") == "测试五常大米（改名）"
+        and ret_values.get("C3") == today + "-1"
+        and ret_values.get("D3") == "1公斤"
+        and ret_values.get("E3") == "留样室"
+        and ret_values.get("F3") == r4["report_no"]
+        and ret_values.get("G3") == "李顺志"
+        and ret_values.get("H3") == "许国庆",
+        "留样台账首行日期、产品、批次、固定数量地点、最新合格证号与人员匹配正确",
+    )
+    check(
+        ret_values.get("C4") == today + "-2"
+        and ret_values.get("F4") == r5["report_no"]
+        and ret_values.get("C5") == today + "-3"
+        and not ret_values.get("F5"),
+        "留样台账按生产顺序取最新有效合格报告号，无有效报告留空",
+    )
+    check(
+        "五常志盈米业产品留样台账" in "".join(ret_strings)
+        and "留样日期" in "".join(ret_strings) and "保管人" in "".join(ret_strings),
+        "留样台账保留模板标题与表头",
+    )
+    status, _, content = prod2.request("GET", "/api/export/retention-ledger", raw=True)
+    check(status == 403, "生产员不能访问报表导出中的产品留样台账")
+
+    # ---------------- 角色页面范围与报废申请审批 ----------------
+    status, _, body = prod2.request("GET", "/dashboard", raw=True)
+    check(status == 200 and "生产记录录入" in body.decode("utf-8"), "生产员访问看板被重定向到生产记录页")
+    status, _, body = prod2.request("GET", "/records", raw=True)
+    check(status == 200 and "生产记录录入" in body.decode("utf-8"), "生产员访问报表导出被重定向到生产记录页")
+    status, _, body = out.request("GET", "/dashboard", raw=True)
+    check(status == 200 and "新建出库单" in body.decode("utf-8"), "出库员访问看板被重定向到出库单页")
+    status, _, body = out.request("GET", "/inspection", raw=True)
+    check(status == 200 and "新建出库单" in body.decode("utf-8"), "出库员访问出厂检验中心被重定向到出库单页")
+
+    # 已出库的生产记录直接拦截，不允许提交产品报废或录入错误申请
+    status, _, shipped_order = admin.get("/api/orders/%d" % order_id)
+    shipped_lot_id = (shipped_order.get("items") or [])[0]["finished_lot_id"]
+    status, _, all_prods_before = admin.get("/api/production")
+    shipped_prod = [x for x in all_prods_before if x.get("finished_lot_id") == shipped_lot_id][0]
+    status, _, data = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "scrap", "target_id": shipped_prod["id"], "reason": "已出库测试",
+    })
+    check(status == 400 and "有效出库单" in data.get("detail", "") and "已出库" in data.get("detail", ""),
+          "已出库生产记录不能提交产品报废申请")
+    status, _, data = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "void", "target_id": shipped_prod["id"], "reason": "已出库录错测试",
+    })
+    check(status == 400 and "有效出库单" in data.get("detail", "") and "已出库" in data.get("detail", ""),
+          "已出库生产记录不能提交录入错误作废申请")
+
+    status, _, req_p = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "scrap", "target_id": p3_id, "reason": "生产报废审批测试",
+    })
+    check(status == 200 and req_p.get("status") == "待审批" and req_p.get("request_type") == "production"
+          and req_p.get("request_type_label") == "生产记录报废"
+          and abs(float(req_p.get("frozen_qty") or 0) - 1.0) < 1e-6,
+          "生产员可提交生产记录报废申请并冻结库存")
+    status, _, lots_after_req = admin.get("/api/finished-lots")
+    p3_lot_after_req = [x for x in lots_after_req if x.get("id") == p3_id_lot][0]
+    check(abs(float(p3_lot_after_req["qty_remaining"])) < 1e-6, "申请提交后成品库存立即扣冻为 0")
+    status, _, data = admin.post("/api/orders", {
+        "sales_region": "测试地区", "customer_name": "冻结拦截客户", "order_date": today,
+        "items": [{"finished_lot_id": p3_id_lot, "bags": 1, "unit_price": 12.5}],
+    })
+    check(status == 400 and ("冻结" in data.get("detail", "") or "待检" in data.get("detail", "")),
+          "冻结批次不能新建出库单")
+    status, _, data = admin.post("/api/production/%d/scrap" % p3_id, {"reason": "绕过申请"})
+    check(status == 400 and "待审批申请" in data.get("detail", ""), "有待审批申请时管理员直接报废被拦截")
+    status, _, data = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "target_id": p3_id, "reason": "重复申请",
+    })
+    check(status == 400, "同一生产记录不能重复提交待审批报废申请")
+    status, _, data = prod2.get("/api/scrap-requests")
+    check(status == 403, "生产员不能查看全部报废申请")
+    status, _, mine = prod2.get("/api/scrap-requests/mine")
+    check(status == 200 and any(x.get("id") == req_p.get("id") for x in mine), "生产员可查看本人报废申请")
+    status, _, data = out.post("/api/scrap-requests", {
+        "request_type": "production", "target_id": p3_id, "reason": "越权申请",
+    })
+    check(status == 403, "出库员不能提交生产记录报废申请")
+    status, _, detail = admin.get("/api/scrap-requests/%d" % req_p["id"])
+    check(status == 200 and detail.get("target", {}).get("batch_no") == today + "-3"
+          and detail.get("applicant_name") == "测试生产员"
+          and detail.get("request_type_label") == "生产记录报废"
+          and abs(float(detail.get("target", {}).get("frozen_qty") or 0) - 1.0) < 1e-6,
+          "管理员可查看生产报废申请详情、冻结数量与申请记录")
+    status, _, data = prod2.post("/api/scrap-requests/%d/approve" % req_p["id"], {})
+    check(status == 403, "生产员不能审批报废申请")
+    status, _, approved = admin.post("/api/scrap-requests/%d/approve" % req_p["id"], {})
+    check(status == 200 and approved.get("request", {}).get("status") == "已批准"
+          and approved.get("result", {}).get("business_status") == "已报废"
+          and abs(float(approved.get("result", {}).get("scrapped_qty") or 0) - 1.0) < 1e-6
+          and approved.get("result", {}).get("auto_voided_reports") == [],
+          "管理员批准生产报废申请后按冻结库存执行生产报废")
+    status, _, prods_after = prod2.get("/api/production")
+    p3_row = [x for x in prods_after if x.get("id") == p3_id][0]
+    check(p3_row.get("business_status") == "已报废", "批准后生产记录状态变为已报废")
+    status, _, data = admin.post("/api/scrap-requests/%d/approve" % req_p["id"], {})
+    check(status == 400, "已批准申请不能重复审批")
+
+    # 有检验报告的产品报废：驳回解冻，再批准自动作废报告并扣除冻结库存
+    status, _, p4 = prod2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
+        "auto_inspection_report": True,
+    })
+    check(status == 200 and p4.get("inspection_status") == "合格", "生产员可保存带自动合格报告的生产记录 p4")
+    p4_id = p4["production_id"]
+    p4_lot_id = p4["finished_lot_id"]
+    status, _, prods_p4 = admin.get("/api/production")
+    p4_row = [x for x in prods_p4 if x.get("id") == p4_id][0]
+    p4_report_id = p4_row.get("latest_report_id")
+    p4_report_no = p4_row.get("latest_report_no")
+    status, _, raw_lots_before_p4 = admin.get("/api/raw/lots")
+    raw_before_p4 = [x for x in raw_lots_before_p4 if x["id"] == lot_id][0]["qty_remaining"]
+    status, _, req_p4 = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "scrap", "target_id": p4_id, "reason": "有报告产品报废测试",
+    })
+    check(status == 200 and req_p4.get("request_type_label") == "生产记录报废"
+          and abs(float(req_p4.get("frozen_qty") or 0) - 1.0) < 1e-6
+          and len((req_p4.get("target") or {}).get("unvoided_report_nos") or []) >= 1,
+          "有检验报告的产品报废申请提交成功并冻结库存")
+    status, _, detail_p4 = admin.get("/api/scrap-requests/%d" % req_p4["id"])
+    check(status == 200 and len(detail_p4.get("target", {}).get("unvoided_report_nos") or []) >= 1
+          and abs(float(detail_p4.get("target", {}).get("frozen_qty") or 0) - 1.0) < 1e-6,
+          "管理员详情显示冻结数量与待自动作废检验报告")
+    status, _, avail_frozen_p4 = admin.get("/api/finished-lots?only_available=1")
+    check(all(x["id"] != p4_lot_id for x in avail_frozen_p4), "冻结后的合格批次不出现在可出库候选")
+    status, _, rejected_p4 = admin.post("/api/scrap-requests/%d/reject" % req_p4["id"], {"reason": "暂不报废"})
+    check(status == 200 and rejected_p4.get("request", {}).get("status") == "已驳回"
+          and abs(float(rejected_p4.get("restored_qty") or 0) - 1.0) < 1e-6,
+          "管理员驳回生产申请并记录解冻数量")
+    status, _, lots_restored_p4 = admin.get("/api/finished-lots")
+    p4_lot_restored = [x for x in lots_restored_p4 if x["id"] == p4_lot_id][0]
+    check(abs(float(p4_lot_restored["qty_remaining"]) - 1.0) < 1e-6, "驳回后冻结库存加回成品批次")
+    status, _, rep_after_reject = admin.get("/api/inspection-reports/%d" % p4_report_id)
+    rep_obj_reject = rep_after_reject.get("report") if isinstance(rep_after_reject, dict) and rep_after_reject.get("report") else rep_after_reject
+    check(rep_obj_reject.get("report_status") == "已签发", "驳回后检验报告保持有效")
+    status, _, req_p4b = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "scrap", "target_id": p4_id, "reason": "重新提交产品报废",
+    })
+    check(status == 200, "驳回后可重新提交产品报废申请")
+    status, _, approved_p4 = admin.post("/api/scrap-requests/%d/approve" % req_p4b["id"], {})
+    check(status == 200 and approved_p4.get("request", {}).get("status") == "已批准"
+          and approved_p4.get("result", {}).get("business_status") == "已报废"
+          and p4_report_no in (approved_p4.get("result", {}).get("auto_voided_reports") or [])
+          and abs(float(approved_p4.get("result", {}).get("scrapped_qty") or 0) - 1.0) < 1e-6,
+          "批准有报告的产品报废申请时自动作废检验报告并扣除冻结库存")
+    status, _, rep_voided_p4 = admin.get("/api/inspection-reports/%d" % p4_report_id)
+    rep_obj_void = rep_voided_p4.get("report") if isinstance(rep_voided_p4, dict) and rep_voided_p4.get("report") else rep_voided_p4
+    check(rep_obj_void.get("report_status") == "已作废" and "自动作废" in (rep_obj_void.get("void_reason") or ""),
+          "自动作废检验报告保留作废原因与状态")
+    status, _, lots_done_p4 = admin.get("/api/finished-lots")
+    p4_lot_done = [x for x in lots_done_p4 if x["id"] == p4_lot_id][0]
+    check(p4_lot_done["lot_status"] == "已报废" and abs(float(p4_lot_done["qty_remaining"])) < 1e-6,
+          "产品报废批准后成品批次已报废且库存为 0")
+    status, _, raw_lots_after_p4 = admin.get("/api/raw/lots")
+    check(abs([x for x in raw_lots_after_p4 if x["id"] == lot_id][0]["qty_remaining"] - raw_before_p4) < 1e-6,
+          "产品报废批准后原粮不退回")
+
+    # 录入错误申请：批准后自动作废报告并执行生产作废，退回原粮
+    status, _, p5 = prod2.post("/api/production", {
+        "product_id": product_id, "production_date": today, "finished_tons": 1.0,
+        "usages": [{"raw_variety_id": variety_id, "raw_lot_id": lot_id, "input_qty": 0.55}],
+        "auto_inspection_report": True,
+    })
+    check(status == 200 and p5.get("inspection_status") == "合格", "生产员可保存带自动合格报告的生产记录 p5")
+    p5_id = p5["production_id"]
+    p5_lot_id = p5["finished_lot_id"]
+    status, _, prods_p5 = admin.get("/api/production")
+    p5_row = [x for x in prods_p5 if x.get("id") == p5_id][0]
+    p5_report_id = p5_row.get("latest_report_id")
+    p5_report_no = p5_row.get("latest_report_no")
+    status, _, raw_lots_before_p5 = admin.get("/api/raw/lots")
+    raw_before_p5 = [x for x in raw_lots_before_p5 if x["id"] == lot_id][0]["qty_remaining"]
+    status, _, req_p5 = prod2.post("/api/scrap-requests", {
+        "request_type": "production", "action": "void", "target_id": p5_id, "reason": "生产记录手误录错",
+    })
+    check(status == 200 and req_p5.get("request_type_label") == "录入错误作废"
+          and abs(float(req_p5.get("frozen_qty") or 0) - 1.0) < 1e-6,
+          "生产员可提交录入错误作废申请并冻结库存")
+    status, _, lots_frozen_p5 = admin.get("/api/finished-lots")
+    p5_lot_frozen = [x for x in lots_frozen_p5 if x["id"] == p5_lot_id][0]
+    check(abs(float(p5_lot_frozen["qty_remaining"])) < 1e-6, "录入错误申请提交后成品库存扣冻为 0")
+    status, _, approved_p5 = admin.post("/api/scrap-requests/%d/approve" % req_p5["id"], {})
+    check(status == 200 and approved_p5.get("request", {}).get("status") == "已批准"
+          and approved_p5.get("result", {}).get("business_status") == "已作废"
+          and p5_report_no in (approved_p5.get("result", {}).get("auto_voided_reports") or []),
+          "批准录入错误申请时自动作废检验报告并执行生产作废")
+    status, _, raw_lots_after_p5 = admin.get("/api/raw/lots")
+    raw_after_p5 = [x for x in raw_lots_after_p5 if x["id"] == lot_id][0]["qty_remaining"]
+    check(raw_after_p5 > raw_before_p5 + 0.5, "录入错误作废批准后退回原粮")
+    status, _, lots_done_p5 = admin.get("/api/finished-lots")
+    p5_lot_done = [x for x in lots_done_p5 if x["id"] == p5_lot_id][0]
+    check(p5_lot_done["lot_status"] == "已作废" and abs(float(p5_lot_done["qty_remaining"])) < 1e-6,
+          "录入错误作废批准后成品批次已作废且库存为 0")
+    status, _, rep_voided_p5 = admin.get("/api/inspection-reports/%d" % p5_report_id)
+    rep_obj_p5 = rep_voided_p5.get("report") if isinstance(rep_voided_p5, dict) and rep_voided_p5.get("report") else rep_voided_p5
+    check(rep_obj_p5.get("report_status") == "已作废", "录入错误作废批准后关联检验报告同步作废")
+
+    status, _, req_rej = out.post("/api/scrap-requests", {
+        "request_type": "order", "target_id": order_id, "reason": "出库单驳回测试",
+    })
+    check(status == 200 and req_rej.get("status") == "待审批", "出库员可提交出库单报废申请")
+    status, _, rejected = admin.post("/api/scrap-requests/%d/reject" % req_rej["id"], {"reason": "资料不足"})
+    check(status == 200 and rejected.get("request", {}).get("status") == "已驳回", "管理员可驳回报废申请")
+    status, _, data = admin.post("/api/scrap-requests/%d/approve" % req_rej["id"], {})
+    check(status == 400, "已驳回申请不能再次批准")
+
+    status, _, req_o = out.post("/api/scrap-requests", {
+        "request_type": "order", "target_id": o2["id"], "reason": "出库单报废审批测试",
+    })
+    check(status == 200 and req_o.get("status") == "待审批", "出库员可提交出库单报废申请")
+    status, _, detail = admin.get("/api/scrap-requests/%d" % req_o["id"])
+    check(status == 200 and detail.get("target", {}).get("order_no") == o2["order_no"]
+          and len(detail.get("target", {}).get("items") or []) == 1,
+          "管理员可查看出库单报废申请详情")
+    status, _, data = prod2.post("/api/scrap-requests/%d/approve" % req_o["id"], {})
+    check(status == 403, "生产员不能审批出库单报废申请")
+    status, _, approved2 = admin.post("/api/scrap-requests/%d/approve" % req_o["id"], {})
+    check(status == 200 and approved2.get("request", {}).get("status") == "已批准"
+          and approved2.get("result", {}).get("voided") == 1,
+          "管理员批准出库单报废申请后执行出库单作废流程")
+    status, _, all_orders = admin.get("/api/orders")
+    o2_row = [x for x in all_orders if x.get("id") == o2["id"]][0]
+    check(int(o2_row.get("voided") or 0) == 1, "批准后出库单状态变为已作废")
+    status, _, sales_after = admin.get("/api/sales")
+    check(all(int(s.get("order_id") or 0) != o2["id"] for s in sales_after), "批准后出库单对应销售记录同步作废")
+    status, _, reqs = admin.get("/api/scrap-requests")
+    check(isinstance(reqs, list) and len(reqs) >= 6, "管理员可查看报废申请列表")
 
     status, _, html = admin.request("GET", "/print/%d" % order_id, raw=True)
     check(status == 200 and order["order_no"] in html.decode("utf-8") and "测试购货企业" in html.decode("utf-8"), "出库单网页打印页正常")
@@ -687,6 +968,9 @@ def main():
     check(
         status == 200 and len(margin_items) >= 10
         and any(it.get("key") == "inspection" and abs(float(it.get("top", 0)) - 19.05) < 0.01
+                and abs(float(it.get("left", 0)) - 17.78) < 0.01 for it in margin_items)
+        and any(it.get("key") == "retention_ledger"
+                and abs(float(it.get("top", 0)) - 19.05) < 0.01
                 and abs(float(it.get("left", 0)) - 17.78) < 0.01 for it in margin_items),
         "报表导出页边距接口返回每个记录对应的默认页边距清单",
     )
@@ -826,7 +1110,8 @@ def main():
         "GET", "/api/export/inspection-reports?status=已作废", raw=True)
     check(status == 200, "按已作废状态筛选导出正常")
     names, _, _ = read_xlsx_parts(content)
-    check(names == [r2["report_no"]], "按状态筛选已作废时只导出作废报告")
+    check(set(names) == {r2["report_no"], p4_report_no, p5_report_no},
+          "按状态筛选已作废时只导出作废报告，含随生产申请自动作废的报告")
 
     # 追溯导出：四表
     status, headers, content = admin.request("GET", "/api/trace/export?q=%s" % fl1["batch_no"], raw=True)
@@ -1018,6 +1303,7 @@ def main():
     status, _, data = admin2.post("/api/admin/clear-data", {"confirm": True})
     check(status == 200 and data["deleted"]["orders"] == 2, "管理员清空业务数据成功")
     check("inspection_reports" in data["deleted"] and "inspection_report_items" in data["deleted"], "清空计数含检验报告两张表")
+    check(data["deleted"].get("scrap_requests") == 6, "清空计数含报废申请记录")
     for path, label in [
         ("/api/orders", "出库单"), ("/api/production", "生产记录"), ("/api/sales", "销售记录"),
         ("/api/raw/lots", "原粮批次"), ("/api/finished-lots", "成品批次"), ("/api/stock-ledger", "库存流水"),

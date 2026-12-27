@@ -279,16 +279,25 @@
     async function loadOrders() {
       var orders = await ZY.api('/api/orders');
       ordersMap = {};
+      var pendingMap = {};
+      if (!isAdmin) {
+        var mine = await ZY.api('/api/scrap-requests/mine?status=待审批');
+        (mine || []).forEach(function (r) {
+          if (r.request_type === 'order') pendingMap[String(r.target_id)] = r;
+        });
+      }
       var html = '';
       orders.forEach(function (o) {
         ordersMap[String(o.id)] = o;
         var voided = Number(o.voided || 0) === 1;
-        var status = voided ? '<span class="badge badge-muted">已作废</span>' : '<span class="badge">正常</span>';
+        var pending = pendingMap[String(o.id)];
+        var status = voided ? '<span class="badge badge-muted">已作废</span>' : (pending ? '<span class="badge badge-warn">报废待审批</span>' : '<span class="badge">正常</span>');
         var actions = '<button type="button" class="btn btn-sm order-view" data-id="' + o.id + '">查看</button> ';
         if (!voided) {
           actions += '<a class="btn btn-sm" href="/print/' + o.id + '?autoprint=1" target="_blank">打印</a> ' +
             '<a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a>';
           if (isAdmin) actions += ' <button type="button" class="btn btn-sm btn-danger order-void" data-id="' + o.id + '">作废</button>';
+          else if (!pending) actions += ' <button type="button" class="btn btn-sm btn-danger order-scrap" data-id="' + o.id + '">申请报废</button>';
         }
         html += '<tr' + (voided ? ' style="opacity:0.65;"' : '') + '><td><b>' + ZY.esc(o.order_no) + '</b></td><td>' + ZY.esc(o.order_date) + '</td><td>' + ZY.esc(o.sales_region) + '</td><td>' + ZY.esc(o.customer_name) + '</td>' +
           '<td class="center">' + o.item_count + '</td><td class="num">' + o.total_bags + '</td><td class="num">' + ZY.tons(o.total_weight) + '</td><td class="num">' + ZY.money(o.total_amount) + '</td>' +
@@ -337,7 +346,26 @@
         if (o) openOrderModal(o);
         return;
       }
-      if (!t.classList.contains('order-void')) return;
+      if (!t.classList.contains('order-void') && !t.classList.contains('order-scrap')) return;
+      if (t.classList.contains('order-scrap')) {
+        if (isAdmin) { ZY.toast('管理员请直接使用作废按钮'); return; }
+        if (me.role !== '出库员') { ZY.toast('当前角色没有此操作权限'); return; }
+        var sid = t.getAttribute('data-id');
+        var sorder = ordersMap[sid];
+        if (!sorder || Number(sorder.voided || 0) === 1) { ZY.toast('该出库单已作废，不能重复操作'); return; }
+        var sreason = window.prompt('请输入出库单报废申请原因（必填）：', '');
+        if (sreason === null) return;
+        sreason = sreason.trim();
+        if (!sreason) { ZY.toast('请填写申请报废原因'); return; }
+        if (!window.confirm('确认提交出库单 ' + sorder.order_no + ' 的报废申请？\n管理员批准后按出库单作废流程处理：成品退回原批次库存，销售记录同步作废。')) return;
+        try {
+          t.disabled = true;
+          await ZY.api('/api/scrap-requests', { method: 'POST', json: { request_type: 'order', target_id: parseInt(sid, 10), reason: sreason } });
+          ZY.toast('出库单报废申请已提交，等待管理员审批');
+          await loadOrders();
+        } catch (ex) { ZY.toast(ex.message); t.disabled = false; }
+        return;
+      }
       if (!isAdmin) { ZY.toast('仅管理员可以作废出库单'); return; }
       var id = t.getAttribute('data-id');
       var order = ordersMap[id];

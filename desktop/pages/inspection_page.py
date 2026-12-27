@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-"""出厂检验中心页面（契约 5.3）：进货查验记录 + 出厂检验报告 + 导出中心。
+"""出厂检验中心页面（契约 5.3）：进货查验记录 + 出厂检验报告。
+
+导出功能统一归口到「报表导出」页面。
 
 类: InspectionPage(BasePage)
 构造: InspectionPage(api, main_window)
@@ -22,8 +24,6 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
 from ..widgets import dialogs
-from ..widgets.export_actions import ExportActionsMixin
-from ..widgets.export_center import ExportCenterPanel
 from .. import printing
 from .. import theme as T
 
@@ -63,8 +63,8 @@ def _fmt_spec_kg(value):
 ITEM_COLUMNS = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
 
 
-class InspectionPage(ExportActionsMixin, BasePage):
-    """进货查验记录预览 + 出厂检验报告录入签发 + 导出中心。"""
+class InspectionPage(BasePage):
+    """进货查验记录预览 + 出厂检验报告录入签发。"""
 
     module_key = "inspection"
 
@@ -376,15 +376,6 @@ class InspectionPage(ExportActionsMixin, BasePage):
         rep_layout.addWidget(body_split, 1)
         self.tabs.addTab(self.report_tab, "出厂检验报告")
 
-        # Tab3 导出中心：只聚合现有导出入口，不新增打印版式
-        self.export_tab = QWidget()
-        export_layout = QVBoxLayout(self.export_tab)
-        export_layout.setContentsMargins(0, 0, 0, 0)
-        export_layout.setSpacing(0)
-        self.export_center_panel = ExportCenterPanel(self)
-        export_layout.addWidget(self.export_center_panel)
-        self.tabs.addTab(self.export_tab, "导出中心")
-
     # ---------------- 布局自适应 ----------------
 
     def _toggle_form(self, checked):
@@ -473,15 +464,9 @@ class InspectionPage(ExportActionsMixin, BasePage):
         self._refresh_reports()
         self._reload_lots()
         self._render_upstream()
-        if hasattr(self, "export_center_panel"):
-            self.export_center_panel.refresh()
 
     def _role(self):
         return (self.api.user or {}).get("role") or ""
-
-    def _record_export_result(self, result):
-        if hasattr(self, "export_center_panel") and result:
-            self.export_center_panel.show_result(result)
 
     def _refresh_records(self):
         try:

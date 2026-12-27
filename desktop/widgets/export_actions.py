@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """报表导出共用动作与弹窗。
 
-集中维护导出接口调用、权限表和页边距/勾选弹窗，供「报表导出」页与
-「出厂检验中心 → 导出中心」共同使用，避免两处导出参数和文件名漂移。
+集中维护导出接口调用、权限表和页边距/勾选弹窗，统一由「报表导出」页使用。
 """
 
 from datetime import datetime
@@ -19,21 +18,22 @@ from .data_table import DataTable
 from . import dialogs
 
 
-# 各导出入口可见角色，与管理端既有口径保持一致
+# 各导出入口可见角色：报表导出页仅管理员可用，生产员/出库员只保留各自业务页内的导出
 EXPORT_ROLES = {
-    "inspection_reports": ["管理员", "生产员", "出库员"],
+    "inspection_reports": ["管理员"],
     "inspection": ["管理员"],
     "raw_grain_inspection": ["管理员"],
     "raw_ledger": ["管理员"],
     "inbound": ["管理员"],
     "regulatory": ["管理员"],
-    "production": ["管理员", "生产员"],
-    "sales": ["管理员", "生产员", "出库员"],
+    "production": ["管理员"],
+    "retention_ledger": ["管理员"],
+    "sales": ["管理员"],
     "full_data": ["管理员"],
-    "trace": ["管理员", "生产员", "出库员"],
-    "order_single": ["管理员", "出库员"],
-    "combined": ["管理员", "出库员"],
-    "workbook": ["管理员", "出库员"],
+    "trace": ["管理员"],
+    "order_single": ["管理员"],
+    "combined": ["管理员"],
+    "workbook": ["管理员"],
 }
 
 
@@ -443,6 +443,10 @@ class ExportActionsMixin(object):
 
     def export_production_to(self, path):
         result = self.api.download("/api/export/production", save_path=path)
+        return {"path": result.get("path") or path, "size": result.get("size", 0)}
+
+    def export_retention_ledger_to(self, path):
+        result = self.api.download("/api/export/retention-ledger", save_path=path)
         return {"path": result.get("path") or path, "size": result.get("size", 0)}
 
     def export_sales_to(self, path):

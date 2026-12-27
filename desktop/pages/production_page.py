@@ -68,7 +68,7 @@ class ProductionPage(BasePage):
         self.product_combo = ProductCombo()
         self.product_combo.setMinimumWidth(220)
         self.batch_no_edit = QLineEdit()
-        self.batch_no_edit.setPlaceholderText("留空自动用生产日期")
+        self.batch_no_edit.setPlaceholderText("留空自动生成生产日期-1（同日期依次递增）")
 
         self.finished_tons_edit = QDoubleSpinBox()
         self.finished_tons_edit.setDecimals(3)
@@ -193,17 +193,19 @@ class ProductionPage(BasePage):
             {"key": "raw_used2", "title": "扣减2(吨)", "width": 90, "align": "right", "kind": "qty"},
             {"key": "quality_manager", "title": "质检员", "width": 80},
             {"key": "remark", "title": "备注", "width": 120},
-            {"key": "business_status", "title": "状态", "width": 70, "align": "center"},
+            {"key": "business_status", "title": "状态", "width": 90, "align": "center"},
             {"key": "void_action", "title": "作废", "width": 70, "align": "center",
              "kind": "action", "action_label": "作废"},
-            {"key": "scrap_action", "title": "报废", "width": 70, "align": "center",
-             "kind": "action", "action_label": "报废"},
+            {"key": "scrap_action",
+             "title": "报废" if self._is_admin() else "申请处理",
+             "width": 90 if not self._is_admin() else 70,
+             "align": "center", "kind": "action",
+             "action_label": "报废" if self._is_admin() else "申请处理"},
         ]
         self.production_table.set_columns(self.production_columns)
         self.production_table.action_triggered.connect(self._on_production_action)
         if not self._is_admin():
             self.production_table.setColumnHidden(len(self.production_columns) - 2, True)
-            self.production_table.setColumnHidden(len(self.production_columns) - 1, True)
 
         self.finished_table = DataTable()
         self.finished_columns = [
@@ -335,10 +337,20 @@ class ProductionPage(BasePage):
         except ApiError as e:
             rows = []
             self.status_message.emit("生产明细加载失败：%s" % e.message)
+        pending_ids = set()
+        if (self.api.user or {}).get("role") == "生产员":
+            try:
+                for req in self.api.get("/api/scrap-requests/mine") or []:
+                    if req.get("request_type") == "production" and req.get("status") == "待审批":
+                        pending_ids.add(req.get("target_id"))
+            except ApiError:
+                pass
         self.productions = []
         for r in rows:
             item = dict(r)
             item["business_status"] = item.get("business_status") or "正常"
+            if item.get("id") in pending_ids:
+                item["business_status"] = "待审批冻结"
             self.productions.append(item)
         self.production_table.set_rows(self.productions)
 
@@ -350,12 +362,69 @@ class ProductionPage(BasePage):
             return
         if key not in ("void_action", "scrap_action"):
             return
-        if not self._is_admin():
-            dialogs.warn(self, "仅管理员可以作废或报废生产记录")
-            return
+        role = (self.api.user or {}).get("role")
         status = (row.get("business_status") or "正常").strip()
         if status != "正常":
             dialogs.warn(self, "该生产记录%s，不能重复操作" % status)
+            return
+        if key == "scrap_action" and role != "管理员":
+            if role != "生产员":
+                dialogs.warn(self, "当前角色没有此操作权限")
+                return
+            choice = dialogs.choose_item(
+                self,
+                "申请处理",
+                "请选择处理方式：",
+                ["产品报废", "录入错误"],
+                "产品报废",
+            )
+            if not choice:
+                return
+            action = "scrap" if choice == "产品报废" else "void"
+            reason = dialogs.prompt_text(
+                self,
+                "请输入%s原因（必填）：" % choice,
+                "申请%s" % choice,
+            )
+            if reason is None:
+                return
+            reason = reason.strip()
+            if not reason:
+                dialogs.warn(self, "请填写%s原因" % choice)
+                return
+            if action == "scrap":
+                confirm_text = (
+                    "确认提交生产批次 %s 的产品报废申请？\n"
+                    "管理员同意后将自动作废该批次全部有效检验报告，并执行生产报废："
+                    "成品库存扣除，原粮不退回。\n提交后该批次库存立即冻结，审批前不能出售。"
+                    % (row.get("batch_no") or "")
+                )
+            else:
+                confirm_text = (
+                    "确认提交生产批次 %s 的录入错误作废申请？\n"
+                    "管理员同意后将自动作废该批次全部有效检验报告，并执行生产作废："
+                    "退回原粮并冲回成品库存。\n提交后该批次库存立即冻结，审批前不能出售。"
+                    % (row.get("batch_no") or "")
+                )
+            if not dialogs.confirm(self, confirm_text, "提交处理申请"):
+                return
+            try:
+                self.api.post("/api/scrap-requests", {
+                    "request_type": "production",
+                    "action": action,
+                    "target_id": int(row["id"]),
+                    "reason": reason,
+                })
+            except ApiError as exc:
+                dialogs.error(self, exc.message, "提交失败")
+                return
+            self.refresh()
+            self.data_changed.emit()
+            self.status_message.emit("生产批次 %s 的%s申请已提交，库存已冻结" % (row.get("batch_no") or "", choice))
+            dialogs.info(self, "%s申请已提交，库存已冻结，等待管理员审批。" % choice, "提交成功")
+            return
+        if key == "void_action" and role != "管理员":
+            dialogs.warn(self, "仅管理员可以作废生产记录")
             return
         is_void = key == "void_action"
         action_label = "作废" if is_void else "报废"

@@ -26,7 +26,7 @@
       <div class="form-grid">
         <div class="field"><label>生产日期</label><input type="date" id="production_date" required></div>
         <div class="field"><label>产品名称</label><select id="product_id" required></select></div>
-        <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动用生产日期"></div>
+        <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动生成生产日期-1（同日期依次递增）"></div>
         <div class="field"><label>成品数量（吨）</label><input type="number" id="finished_tons" step="0.001" min="0" required></div>
         <div class="field"><label>执行标准</label><select id="standard"></select></div>
         <div class="field"><label>质量等级</label><input type="text" id="quality_grade" value="优质一等" readonly title="质量等级跟随执行标准，在系统管理→执行标准统一维护"></div>
@@ -67,9 +67,9 @@
     <div class="table-wrap"><table>
       <thead><tr>
         <th>序号</th><th>批次号</th><th>生产日期</th><th>产品</th><th class="num">规格</th><th>标准</th><th class="center">鹰标</th><th>质量等级</th>
-        <th class="num">成品(吨)</th><th>原粮领用</th><th>质检员</th><th>创建时间</th>
+        <th class="num">成品(吨)</th><th>原粮领用</th><th>质检员</th><th>创建时间</th><th class="center">状态</th><th class="center">操作</th>
       </tr></thead>
-      <tbody id="listBody"><tr><td colspan="12" class="empty">加载中...</td></tr></tbody>
+      <tbody id="listBody"><tr><td colspan="14" class="empty">加载中...</td></tr></tbody>
     </table></div>
   </div>
 </main>
@@ -83,6 +83,7 @@
     if (mobile) document.getElementById('listCard').style.display = 'none';
     document.getElementById('production_date').value = ZY.today();
     var settings = await ZY.api('/api/settings');
+    var productionRows = [];
     document.getElementById('quality_manager').value = settings.default_quality_manager || '';
 
     var products = await ZY.api('/api/products');
@@ -326,6 +327,14 @@
 
     async function loadList() {
       var rows = await ZY.api('/api/production');
+      productionRows = rows;
+      var pendingMap = {};
+      if (currentUser.role === '生产员') {
+        var mine = await ZY.api('/api/scrap-requests/mine?status=待审批');
+        (mine || []).forEach(function (r) {
+          if (r.request_type === 'production') pendingMap[String(r.target_id)] = r;
+        });
+      }
       document.getElementById('countHint').textContent = '共 ' + rows.length + ' 条';
       var html = '';
       rows.slice(0, 150).forEach(function (r) {
@@ -336,11 +345,64 @@
         }
         if (r.raw_variety1) rawText += rawUsageText(r.raw_variety1, r.raw_batch1, r.raw_ratio1, r.raw_used1);
         if (r.raw_variety2) rawText += '<br>' + rawUsageText(r.raw_variety2, r.raw_batch2, r.raw_ratio2, r.raw_used2);
+        var bizStatus = r.business_status || '正常';
+        var pending = pendingMap[String(r.id)];
+        if (pending) bizStatus = '待审批冻结';
+        var opHtml = '-';
+        if (currentUser.role === '生产员') {
+          if (pending) opHtml = '<span class="badge badge-muted">待审批</span>';
+          else if (bizStatus === '正常') opHtml = '<button type="button" class="btn btn-sm btn-danger prod-scrap-apply" data-id="' + r.id + '">申请处理</button>';
+        }
         html += '<tr><td>' + r.seq + '</td><td><b>' + ZY.esc(r.batch_no) + '</b></td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
           '<td class="num">' + r.spec_kg + 'kg</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
-          '<td class="num"><b>' + ZY.tons(r.finished_tons) + '</b></td><td>' + (rawText || '-') + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td class="hint">' + ZY.esc(r.created_at) + '</td></tr>';
+          '<td class="num"><b>' + ZY.tons(r.finished_tons) + '</b></td><td>' + (rawText || '-') + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td class="hint">' + ZY.esc(r.created_at) + '</td>' +
+          '<td class="center">' + ZY.esc(bizStatus) + '</td><td class="center">' + opHtml + '</td></tr>';
       });
-      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="12" class="empty">还没有生产记录</td></tr>';
+      document.getElementById('listBody').innerHTML = html || '<tr><td colspan="14" class="empty">还没有生产记录</td></tr>';
+    }
+    document.getElementById('listBody').addEventListener('click', async function (e) {
+      var btn = e.target.closest ? e.target.closest('.prod-scrap-apply') : null;
+      if (!btn) return;
+      if (currentUser.role !== '生产员') { ZY.toast('当前角色没有此操作权限'); return; }
+      var id = btn.getAttribute('data-id');
+      var row = productionRows.find(function (r) { return String(r.id) === String(id); });
+      if (!row) return;
+      var html = '<div class="modal-head"><h3>申请处理</h3>' +
+        '<button type="button" class="modal-close" id="applyCloseX">×</button></div>' +
+        '<div style="line-height:1.9;margin-bottom:14px;">生产批次 <b>' + ZY.esc(row.batch_no) + '</b><br>' +
+        '提交后该批次库存立即冻结，审批前不能出售。</div>' +
+        '<div class="form-actions">' +
+        '<button type="button" class="btn btn-danger" id="applyScrapBtn">产品报废</button>' +
+        '<button type="button" class="btn btn-primary" id="applyVoidBtn">录入错误</button>' +
+        '<button type="button" class="btn" id="applyCancelBtn">取消</button></div>';
+      ZY.showModal(html);
+      document.getElementById('applyCloseX').addEventListener('click', ZY.closeModal);
+      document.getElementById('applyCancelBtn').addEventListener('click', ZY.closeModal);
+      document.getElementById('applyScrapBtn').addEventListener('click', function () {
+        ZY.closeModal();
+        submitApply(row, 'scrap', btn);
+      });
+      document.getElementById('applyVoidBtn').addEventListener('click', function () {
+        ZY.closeModal();
+        submitApply(row, 'void', btn);
+      });
+    });
+    async function submitApply(row, action, btn) {
+      var label = action === 'scrap' ? '产品报废' : '录入错误';
+      var reason = window.prompt('请输入' + label + '原因（必填）：', '');
+      if (reason === null) return;
+      reason = reason.trim();
+      if (!reason) { ZY.toast('请填写' + label + '原因'); return; }
+      var confirmText = action === 'scrap'
+        ? ('确认提交生产批次 ' + row.batch_no + ' 的产品报废申请？\n管理员同意后将自动作废该批次全部有效检验报告，并执行生产报废：成品库存扣除，原粮不退回。\n提交后该批次库存立即冻结，审批前不能出售。')
+        : ('确认提交生产批次 ' + row.batch_no + ' 的录入错误作废申请？\n管理员同意后将自动作废该批次全部有效检验报告，并执行生产作废：退回原粮并冲回成品库存。\n提交后该批次库存立即冻结，审批前不能出售。');
+      if (!window.confirm(confirmText)) return;
+      btn.disabled = true;
+      try {
+        await ZY.api('/api/scrap-requests', { method: 'POST', json: { request_type: 'production', action: action, target_id: parseInt(row.id, 10), reason: reason } });
+        ZY.toast(label + '申请已提交，库存已冻结，等待管理员审批');
+        await loadList();
+      } catch (ex) { ZY.toast(ex.message); btn.disabled = false; }
     }
     if (!mobile) await loadList();
 

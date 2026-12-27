@@ -2,6 +2,7 @@ import base64
 import io
 import re
 import zipfile
+from copy import copy
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -14,6 +15,9 @@ from openpyxl.worksheet.pagebreak import Break
 import database
 
 RAW_INSPECTION_TEMPLATE = Path(__file__).resolve().parent / "templates" / "raw_grain_inspection_report.xlsx"
+RETENTION_LEDGER_TEMPLATE = (
+    Path(__file__).resolve().parent / "templates" / "product_retention_ledger_template.xlsx"
+)
 RAW_INSPECTION_STANDARD = "GB 1350-2025《稻谷》"
 RAW_INSPECTION_CONCLUSION = (
     "检验结论：所检 8 项指标均符合 GB 1350-2025《稻谷》中粳稻谷的质量要求。"
@@ -29,10 +33,11 @@ REPORT_MARGIN_SPECS = (
     {"key": "inbound", "label": "入库明细 14 列", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "raw_grain_inspection", "label": "稻谷检验报告", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "production", "label": "生产明细", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
+    {"key": "retention_ledger", "label": "产品留样台账", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "sales", "label": "销售记录", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "workbook", "label": "出库单（单张 / 合并导出）", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "trace", "label": "批次追溯报告", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
-    {"key": "inspection_report", "label": "出厂检验报告（出厂检验中心导出）", "top": 12.7, "bottom": 12.7, "left": 11.43, "right": 11.43},
+    {"key": "inspection_report", "label": "出厂检验报告", "top": 12.7, "bottom": 12.7, "left": 11.43, "right": 11.43},
 )
 REPORT_MARGIN_SIDES = ("top", "bottom", "left", "right")
 
@@ -272,7 +277,7 @@ def write_production_sheet(ws, rows):
         ws.column_dimensions[col].width = w
 
     ws.merge_cells("A1:P1")
-    ws["A1"] = "大米生产加工企业产品生产明细"
+    ws["A1"] = "大米生产加工企业产品生产记录"
     ws["A1"].font = Font(name=FONT_SONG, size=20, bold=True)
     ws["A1"].alignment = CENTER_NW
     ws.row_dimensions[1].height = 25.8
@@ -700,6 +705,69 @@ def build_production_xlsx(rows, margins=None):
     ws = wb.active
     write_production_sheet(ws, rows)
     apply_workbook_margins(wb, margins)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _copy_retention_row_style(ws, src_row, dst_row):
+    for col in range(1, 9):
+        src = ws.cell(row=src_row, column=col)
+        dst = ws.cell(row=dst_row, column=col)
+        if src.has_style:
+            dst._style = copy(src._style)
+    height = ws.row_dimensions[src_row].height
+    if height is not None:
+        ws.row_dimensions[dst_row].height = height
+
+
+def build_retention_ledger_xlsx(
+    rows, settings=None, production_margins=None, retention_margins=None
+):
+    """产品留样台账：生产明细 + 产品留样台账两张表，按正常生产记录 1:1 生成。"""
+    settings = settings or {}
+    wb = load_workbook(RETENTION_LEDGER_TEMPLATE)
+    ws_ret = wb["产品留样台账"]
+    ws_prod = wb.create_sheet("生产明细", 0)
+    write_production_sheet(ws_prod, rows)
+
+    data_rows = list(rows or [])
+    last_row = 2 + len(data_rows)
+    current_max = max(ws_ret.max_row, 33)
+    if last_row > current_max:
+        for row_idx in range(current_max + 1, last_row + 1):
+            _copy_retention_row_style(ws_ret, 3, row_idx)
+
+    sampler = settings.get("retention_sampler") or ""
+    keeper = settings.get("retention_keeper") or ""
+    for idx, rec in enumerate(data_rows):
+        row_idx = 3 + idx
+        values = [
+            rec.get("production_date") or "",
+            rec.get("product_name") or "",
+            rec.get("batch_no") or "",
+            "1公斤",
+            "留样室",
+            rec.get("inspection_cert_no") or "",
+            sampler,
+            keeper,
+        ]
+        for col, value in enumerate(values, start=1):
+            ws_ret.cell(row=row_idx, column=col, value=value)
+
+    if production_margins:
+        for side in REPORT_MARGIN_SIDES:
+            if side in production_margins and production_margins[side] is not None:
+                setattr(ws_prod.page_margins, side, float(production_margins[side]))
+    if retention_margins:
+        for side in REPORT_MARGIN_SIDES:
+            if side in retention_margins and retention_margins[side] is not None:
+                setattr(ws_ret.page_margins, side, float(retention_margins[side]))
+    wb.active = 0
+    ws_prod.sheet_view.tabSelected = True
+    ws_ret.sheet_view.tabSelected = False
+
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -1655,11 +1723,6 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
         else:
             rows_html += '<tr class="item-row"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>'
 
-    try:
-        date_text = datetime.strptime(order["order_date"], "%Y-%m-%d").strftime("%Y%m%d")
-    except (ValueError, TypeError):
-        date_text = order.get("order_date") or ""
-
     colgroup = (
         '<colgroup><col style="width:17.5%"><col style="width:11.0%"><col style="width:11.5%">'
         '<col style="width:13.0%"><col style="width:15.0%"><col style="width:12.5%">'
@@ -1674,13 +1737,16 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>出库单 %(order_no)s</title>
 <style>
-  @page { size: A4 portrait; margin: 6mm 10mm 12mm; }
+  @page { size: A4 portrait; margin: 4mm 10mm 12mm; }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
   .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
   .toolbar button { padding: 8px 18px; font-size: 14px; border: 0; border-radius: 8px; background: #1f7a4d; color: #fff; cursor: pointer; }
-  .sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 6mm 10mm 12mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  .sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 4mm 10mm 12mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
   h1 { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 6pt; line-height: 20.4pt; }
+  table.meta { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
+  table.meta td { height: 24px; padding: 0 2px; text-align: left; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+  table.meta td.lbl { text-align: center; font-weight: 700; }
   table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
   table.form td, table.form th { padding: 0 2px; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
   table.form tr.meta-row td { height: 24px; border: 0; }
@@ -1705,20 +1771,22 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
   </div>
   <div class="sheet">
     <h1>%(title)s</h1>
+    <table class="meta">
+      <colgroup>
+        <col style="width:10%%"><col style="width:19%%"><col style="width:10%%">
+        <col style="width:23%%"><col style="width:10%%"><col style="width:28%%">
+      </colgroup>
+      <tr>
+        <td class="lbl">销售地区</td>
+        <td>%(region)s</td>
+        <td class="lbl">企业名称</td>
+        <td>%(customer)s</td>
+        <td class="lbl">出库单号</td>
+        <td>%(order_no)s</td>
+      </tr>
+    </table>
     <table class="form">
       %(colgroup)s
-      <tr class="meta-row">
-        <td class="lbl">销售地区</td>
-        <td class="left" colspan="3">%(region)s</td>
-        <td class="lbl left">出库单号</td>
-        <td class="left" colspan="2">%(order_no)s</td>
-      </tr>
-      <tr class="meta-row">
-        <td class="lbl">企业名称</td>
-        <td class="left" colspan="3">%(customer)s</td>
-        <td class="lbl left">日期</td>
-        <td class="left" colspan="2">%(date_text)s</td>
-      </tr>
       <tr class="head-row">
         <th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
         <th>单价（元/斤）</th><th>金额（元）</th><th>备注</th>
@@ -1752,7 +1820,6 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
         "colgroup": colgroup,
         "region": escape(order["sales_region"]),
         "customer": escape(order["customer_name"]),
-        "date_text": escape(date_text),
         "rows_html": rows_html,
         "total_weight": escape(weight_num(order["total_weight"])),
         "total_amount": escape(general_num(order["total_amount"])),

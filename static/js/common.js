@@ -90,13 +90,13 @@
     var mobile = ZY.isMobile();
     if (mobile) document.body.classList.add('mobile-entry');
     var items = [
-      { key: 'dashboard', href: '/dashboard', label: '看板', roles: ['管理员', '生产员', '出库员'] },
+      { key: 'dashboard', href: '/dashboard', label: '看板', roles: ['管理员'] },
       { key: 'inbound', href: '/inbound', label: '原粮入库', roles: ['管理员'] },
       { key: 'production', href: '/production', label: '生产记录', roles: ['管理员', '生产员'] },
       { key: 'outbound', href: '/outbound', label: '出库单', roles: ['管理员', '出库员'] },
-      { key: 'inventory', href: '/inventory', label: '库存查询', roles: ['管理员', '生产员', '出库员'] },
-      { key: 'inspection', href: '/inspection', label: '出厂检验中心', roles: ['管理员', '生产员', '出库员'] },
-      { key: 'records', href: '/records', label: '报表导出', roles: ['管理员', '生产员', '出库员'] },
+      { key: 'inventory', href: '/inventory', label: '库存查询', roles: ['管理员'] },
+      { key: 'inspection', href: '/inspection', label: '出厂检验中心', roles: ['管理员'] },
+      { key: 'records', href: '/records', label: '报表导出', roles: ['管理员'] },
       { key: 'admin', href: '/admin', label: '系统管理', roles: ['管理员'] }
     ];
     if (mobile) {
@@ -127,10 +127,17 @@
     return me;
   };
 
+  ZY.homeForRole = function (role) {
+    if (role === '生产员') return '/production';
+    if (role === '出库员') return '/outbound';
+    return '/dashboard';
+  };
+
   ZY.requireRole = function (roles) {
     if (!window.currentUser || roles.indexOf(window.currentUser.role) < 0) {
       ZY.toast('当前角色没有访问此页面的权限');
-      setTimeout(function () { location.href = ZY.isMobile() ? '/entry' : '/dashboard'; }, 800);
+      var role = window.currentUser && window.currentUser.role;
+      setTimeout(function () { location.href = ZY.isMobile() ? '/entry' : ZY.homeForRole(role); }, 800);
       return false;
     }
     return true;

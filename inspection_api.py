@@ -19,8 +19,8 @@ router = APIRouter()
 
 COOKIE_NAME = "zyerp_session"
 
-ROLE_EDITOR = ["管理员", "生产员"]
-ROLE_VIEWER = ["管理员", "生产员", "出库员"]
+ROLE_EDITOR = ["管理员"]
+ROLE_VIEWER = ["管理员"]
 
 DEFAULT_REPORT_ITEMS = [
     {"line_no": 1, "item_name": "净含量", "unit": "kg", "requirement": "±0.075"},
@@ -224,6 +224,37 @@ def refresh_finished_lot_inspection(conn, finished_lot_id):
             "UPDATE finished_lots SET inspection_status='待检', latest_report_id=NULL WHERE id=?",
             (finished_lot_id,),
         )
+
+
+def void_reports_for_lot_tx(conn, finished_lot_id, reason, user):
+    """在调用方事务内作废某成品批次全部未作废检验报告，供生产报废/作废审批自动执行。"""
+    rows = conn.execute(
+        """SELECT * FROM inspection_reports
+           WHERE finished_lot_id=? AND COALESCE(report_status, '')<>'已作废'
+           ORDER BY id ASC""",
+        (finished_lot_id,),
+    ).fetchall()
+    if not rows:
+        return []
+    for rep in rows:
+        if is_report_shipped(conn, rep["id"]):
+            raise HTTPException(
+                status_code=400,
+                detail="检验报告 %s 已用于出库，已锁定，不能自动作废，请先作废出库单" % rep["report_no"],
+            )
+    now = database.now_str()
+    username = user.get("username", "")
+    report_nos = []
+    for rep in rows:
+        conn.execute(
+            """UPDATE inspection_reports SET report_status='已作废', void_reason=?, voided_at=?,
+                   voided_by_name=?, updated_at=? WHERE id=?""",
+            (reason, now, username, now, rep["id"]),
+        )
+        report_nos.append(rep["report_no"])
+        database.log_action(conn, user, "出厂检验报告作废", "%s %s" % (rep["report_no"], reason))
+    refresh_finished_lot_inspection(conn, finished_lot_id)
+    return report_nos
 
 
 # ----------------------------- 内部工具 -----------------------------

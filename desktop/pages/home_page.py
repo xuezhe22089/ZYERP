@@ -153,6 +153,53 @@ class HomePage(BasePage):
         variety_layout.addWidget(self.variety_table)
         body_layout.addWidget(variety_box)
 
+        # 管理申请：管理员查看生产员/出库员提交的报废申请并审批
+        requests_box = QGroupBox("管理申请")
+        requests_layout = QVBoxLayout(requests_box)
+        requests_layout.setSpacing(theme.SPACE_SM)
+        self.requests_count_label = QLabel("暂无报废申请")
+        self.requests_count_label.setProperty("typ", "caption")
+        requests_layout.addWidget(self.requests_count_label)
+        self.requests_table = DataTable(self)
+        self.requests_table.set_columns([
+            {"key": "created_at", "title": "申请时间", "width": 150},
+            {"key": "applicant_name", "title": "申请人", "width": 90},
+            {"key": "applicant_role", "title": "角色", "width": 70},
+            {"key": "request_type_label", "title": "类型", "width": 120},
+            {"key": "target_no", "title": "申请对象", "width": 130},
+            {"key": "target_summary", "title": "摘要", "width": 210},
+            {"key": "reason", "title": "申请原因", "width": 190},
+            {"key": "status", "title": "状态", "width": 80, "align": "center"},
+        ])
+        self.requests_table.verticalHeader().setVisible(False)
+        self.requests_table.verticalHeader().setDefaultSectionSize(28)
+        self.requests_table.horizontalHeader().setStretchLastSection(True)
+        self.requests_table.setMaximumHeight(190)
+        self.requests_table.selectionModel().selectionChanged.connect(
+            lambda *_: self._on_request_selected()
+        )
+        requests_layout.addWidget(self.requests_table)
+        self.request_detail_label = QLabel("选择一条申请查看详情")
+        self.request_detail_label.setProperty("typ", "caption")
+        self.request_detail_label.setWordWrap(True)
+        requests_layout.addWidget(self.request_detail_label)
+        request_buttons = QHBoxLayout()
+        request_buttons.setSpacing(theme.SPACE_SM)
+        self.approve_request_button = QPushButton("同意并执行报废")
+        self.approve_request_button.setEnabled(False)
+        self.approve_request_button.clicked.connect(self._on_approve_request)
+        self.reject_request_button = QPushButton("驳回申请")
+        self.reject_request_button.setEnabled(False)
+        self.reject_request_button.clicked.connect(self._on_reject_request)
+        self.refresh_requests_button = QPushButton("刷新申请")
+        self.refresh_requests_button.clicked.connect(self._load_scrap_requests)
+        request_buttons.addWidget(self.approve_request_button)
+        request_buttons.addWidget(self.reject_request_button)
+        request_buttons.addWidget(self.refresh_requests_button)
+        request_buttons.addStretch(1)
+        requests_layout.addLayout(request_buttons)
+        body_layout.addWidget(requests_box)
+
         # 口径说明
         note_card = QFrame()
         note_card.setProperty("card", "true")
@@ -255,6 +302,7 @@ class HomePage(BasePage):
             self.status_message.emit("看板加载失败: %s" % exc.message)
         self._render_stats()
         self._render_variety()
+        self._load_scrap_requests()
 
     def _render_stats(self):
         stats = self.stats
@@ -312,6 +360,168 @@ class HomePage(BasePage):
             "remaining": "%.2f" % sum_remaining,
         })
         self.variety_table.set_rows(rows)
+
+    # ----------------------------- 管理申请 -----------------------------
+
+    def _load_scrap_requests(self):
+        try:
+            rows = self.api.get("/api/scrap-requests") or []
+        except ApiError as exc:
+            rows = []
+            self.status_message.emit("报废申请加载失败: %s" % exc.message)
+        if not isinstance(rows, list):
+            rows = []
+        pending = sum(1 for r in rows if (r.get("status") or "") == "待审批")
+        self.requests_count_label.setText(
+            "待审批 %d 条，共 %d 条；选中申请查看详情后可直接审批" % (pending, len(rows))
+        )
+        self.requests_table.set_rows(rows)
+        self._request_detail = None
+        self.request_detail_label.setText("选择一条申请查看详情" if rows else "暂无报废申请")
+        self.approve_request_button.setEnabled(False)
+        self.reject_request_button.setEnabled(False)
+
+    def _on_request_selected(self):
+        row = self.requests_table.selected_row()
+        if not row:
+            return
+        try:
+            detail = self.api.get("/api/scrap-requests/%d" % int(row["id"]))
+        except ApiError as exc:
+            self.request_detail_label.setText("申请详情加载失败：%s" % exc.message)
+            return
+        self._request_detail = detail
+        self.request_detail_label.setText(self._format_request_detail(detail))
+        pending = (detail.get("status") or "") == "待审批"
+        self.approve_request_button.setEnabled(pending)
+        self.reject_request_button.setEnabled(pending)
+
+    @staticmethod
+    def _format_request_detail(detail):
+        lines = [
+            "申请人：%s（%s）　申请时间：%s" % (
+                detail.get("applicant_name") or detail.get("applicant_username") or "",
+                detail.get("applicant_role") or "",
+                detail.get("created_at") or "",
+            ),
+            "类型：%s　申请对象：%s　摘要：%s" % (
+                detail.get("request_type_label") or "",
+                detail.get("target_no") or "",
+                detail.get("target_summary") or "",
+            ),
+            "申请原因：%s　状态：%s" % (detail.get("reason") or "", detail.get("status") or ""),
+        ]
+        target = detail.get("target") or {}
+        if target.get("kind") == "production":
+            lines.append(
+                "生产记录：%s　产品：%s　生产日期：%s　成品：%.2f 吨　生产状态：%s　成品批次状态：%s　剩余库存：%.2f 吨" % (
+                    target.get("batch_no") or "",
+                    target.get("product_name") or "",
+                    target.get("production_date") or "",
+                    _as_float(target.get("finished_tons")),
+                    target.get("business_status") or "",
+                    target.get("lot_status") or "",
+                    _as_float(target.get("qty_remaining")),
+                )
+            )
+            frozen_qty = _as_float(target.get("frozen_qty"))
+            if frozen_qty > 0:
+                lines.append("已冻结成品库存：%.2f 吨，审批驳回后自动解冻" % frozen_qty)
+            report_nos = target.get("unvoided_report_nos") or []
+            if report_nos:
+                lines.append(
+                    "有效检验报告：%s，管理员同意后将自动作废" % "、".join(str(x) for x in report_nos)
+                )
+            if target.get("action") == "void":
+                lines.append("处理结果：执行生产作废，退回原粮并冲回成品库存")
+            else:
+                lines.append("处理结果：执行生产报废，成品库存扣除，原粮不退回")
+        elif target.get("kind") == "order":
+            items = target.get("items") or []
+            item_text = "；".join(
+                "%s（批次 %s，%s 袋，%.2f 吨）" % (
+                    it.get("product_name") or "",
+                    it.get("batch_no") or "",
+                    it.get("bags") or 0,
+                    _as_float(it.get("weight_tons")),
+                )
+                for it in items
+            )
+            lines.append(
+                "出库单：%s　日期：%s　客户：%s　地区：%s　重量：%.2f 吨　金额：%.2f 元　状态：%s" % (
+                    target.get("order_no") or "",
+                    target.get("order_date") or "",
+                    target.get("customer_name") or "",
+                    target.get("sales_region") or "",
+                    _as_float(target.get("total_weight")),
+                    _as_float(target.get("total_amount")),
+                    "已作废" if int(target.get("voided") or 0) else "正常",
+                )
+            )
+            if item_text:
+                lines.append("明细：" + item_text)
+        if detail.get("reviewer_name") or detail.get("reviewed_at"):
+            lines.append(
+                "审批人：%s　审批时间：%s　审批意见：%s" % (
+                    detail.get("reviewer_name") or "",
+                    detail.get("reviewed_at") or "",
+                    detail.get("review_reason") or "",
+                )
+            )
+        return "\n".join(lines)
+
+    def _on_approve_request(self):
+        row = self.requests_table.selected_row()
+        if not row:
+            dialogs.warn(self, "请先选择一条报废申请")
+            return
+        if row.get("status") != "待审批":
+            dialogs.warn(self, "该申请%s，不能重复审批" % (row.get("status") or ""))
+            return
+        if not dialogs.confirm(
+            self,
+            "确认同意 %s 提交的「%s」申请？\n批准后将立即执行报废流程：%s"
+            % (
+                row.get("applicant_name") or row.get("applicant_username") or "",
+                row.get("request_type_label") or "",
+                "生产记录报废（成品库存直接扣除，原粮不退回）"
+                if row.get("request_type") == "production"
+                else "出库单作废（成品退回库存，销售记录同步作废）",
+            ),
+            "同意报废申请",
+        ):
+            return
+        try:
+            result = self.api.post("/api/scrap-requests/%d/approve" % int(row["id"]), {})
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "审批失败")
+            return
+        self.refresh()
+        self.data_changed.emit()
+        dialogs.info(self, "申请已批准并执行报废流程。", "审批完成")
+
+    def _on_reject_request(self):
+        row = self.requests_table.selected_row()
+        if not row:
+            dialogs.warn(self, "请先选择一条报废申请")
+            return
+        if row.get("status") != "待审批":
+            dialogs.warn(self, "该申请%s，不能重复审批" % (row.get("status") or ""))
+            return
+        reason = dialogs.prompt_text(self, "请输入驳回原因（必填）：", "驳回报废申请")
+        if reason is None:
+            return
+        reason = reason.strip()
+        if not reason:
+            dialogs.warn(self, "请填写驳回原因")
+            return
+        try:
+            self.api.post("/api/scrap-requests/%d/reject" % int(row["id"]), {"reason": reason})
+        except ApiError as exc:
+            dialogs.error(self, exc.message, "驳回失败")
+            return
+        self.refresh()
+        self.status_message.emit("报废申请已驳回")
 
     # ----------------------------- 原粮记录生成 -----------------------------
 

@@ -44,6 +44,7 @@
 (async function () {
   try {
     await ZY.initShell('inventory');
+    if (!ZY.requireRole(['管理员'])) return;
     var tabs = document.querySelectorAll('.tab-btn');
     Array.prototype.forEach.call(tabs, function (btn) {
       btn.addEventListener('click', function () {
