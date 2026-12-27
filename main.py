@@ -12,10 +12,11 @@ from api import (auth_routes, masterdata_routes, order_routes,
                  report_routes, scrap_request_routes)
 from auth import mobile_entry_only
 from common import STATIC_DIR
+from version import APP_VERSION
 
 database.init_db()
 
-app = FastAPI(title="志盈米业进销存 ERP", version="0.1.2")
+app = FastAPI(title="志盈米业进销存 ERP", version=APP_VERSION)
 app.include_router(inspection_api.router)
 
 

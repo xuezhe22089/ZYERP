@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
 
 from . import theme as T
 from .api_client import ApiError
+from version import APP_VERSION
 
 
 class LoginDialog(QDialog):
@@ -61,6 +62,12 @@ class LoginDialog(QDialog):
         self.login_button.setFixedHeight(T.HEIGHT_PRIMARY_BUTTON)
         self.login_button.clicked.connect(self._on_login)
         root.addWidget(self.login_button)
+
+        self.version_label = QLabel("版本号：%s" % APP_VERSION)
+        self.version_label.setObjectName("loginVersionLabel")
+        self.version_label.setProperty("typ", "caption")
+        self.version_label.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.version_label)
 
         self.username_edit.returnPressed.connect(self._on_login)
         self.password_edit.returnPressed.connect(self._on_login)

@@ -9,6 +9,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DST = os.path.join(ROOT, "dist", "ZYERP绿色便携版")
 FILES = [
+    "version.py",
     "main.py",
     "common.py",
     "auth.py",

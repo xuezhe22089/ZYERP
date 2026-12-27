@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import QApplication, QGroupBox, QPushButton, QScrollArea
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = date.today().strftime("%Y-%m-%d")
 START_DATE = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-PY_FILES = ["main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
+PY_FILES = ["version.py", "main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop", "templates", "api", "services"]
 
 _passed = [0]
@@ -125,11 +125,15 @@ def main():
         check(ctx.server_owned is True, "桌面进程内自行拉起本地服务（端口 %d）" % port)
         health = ctx.api.get("/api/health")
         check(health.get("ok") is True and health.get("app") == "zyerp", "/api/health 返回 zyerp 2.x 健康信息")
-        check(health.get("version") == "0.1.2", "/api/health 返回 version 0.1.2")
+        check(health.get("version") == "1.3", "/api/health 返回 version 1.3")
         check("run_server" not in sys.modules, "桌面端未 import run_server")
 
         user = ctx.api.login("admin", "admin123")
         check(user.get("role") == "管理员", "ApiClient 登录管理员成功")
+        from desktop.login_dialog import LoginDialog
+        login_dialog = LoginDialog(ctx.api)
+        check(login_dialog.version_label.text() == "版本号：1.3", "桌面登录窗口显示版本号 1.3")
+        login_dialog.deleteLater()
 
         win = dapp.open_main_window(ctx)
         win.show()
@@ -880,7 +884,8 @@ def main():
         check("retention_sampler" in read_source("desktop/pages/settings_page.py")
               and "retention_keeper" in read_source("desktop/pages/settings_page.py"),
               "电脑端系统配置包含留样人与保管人配置字段")
-        check('version="0.1.2"' in read_source("main.py"), "main.py 声明版本 0.1.2")
+        check('version=APP_VERSION' in read_source("main.py") and 'from version import APP_VERSION' in read_source("main.py"),
+              "main.py 使用统一版本常量 APP_VERSION")
 
         # ---------------- 移动端仅录入（同一服务） ----------------
         import urllib.request

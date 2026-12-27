@@ -43,7 +43,7 @@ COPY_FILES = [
     "run_server.py",
     "print_screenshot.py",
 ]
-OPTIONAL_FILES = ["common.py", "auth.py", "schemas.py"]
+OPTIONAL_FILES = ["version.py", "common.py", "auth.py", "schemas.py"]
 COPY_DIRS = ["static", "desktop", "templates"]
 OPTIONAL_DIRS = ["api", "services"]
 

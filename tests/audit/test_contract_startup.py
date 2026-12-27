@@ -156,7 +156,7 @@ def test_startup_health_login_static_redirects():
         assert isinstance(body, dict), "health 非 JSON: %r" % (body,)
         assert body.get("ok") is True, "health ok=%r" % (body.get("ok"),)
         assert body.get("app") == "zyerp", "health app=%r" % (body.get("app"),)
-        assert body.get("version") == "0.1.2", "health version=%r" % (body.get("version"),)
+        assert body.get("version") == "1.3", "health version=%r" % (body.get("version"),)
         assert isinstance(body.get("db"), dict), "health 缺少 db 信息"
         assert _is_inside(body["db"].get("db_path", ""), app.work), (
             "health db_path 不在临时副本内: %r" % (body["db"].get("db_path"),)
@@ -189,6 +189,7 @@ def test_startup_health_login_static_redirects():
         login_html = raw.decode("utf-8", "replace")
         assert "<html" in login_html.lower(), "/login 不是 HTML 页面"
         assert "登录" in login_html, "/login 页面缺少登录标题"
+        assert "版本号：1.3" in login_html, "/login 页面缺少版本号标识"
 
         # /static 真实文件（逐字节一致）
         status, headers, raw = anon.get("/static/css/app.css", raw=True)
@@ -389,7 +390,7 @@ def test_backup_thread_and_backup_database():
         )
         data = _parse_marker(stdout, stderr, rc)
 
-        assert data["app_version"] == "0.1.2", "app.version=%r" % (data["app_version"],)
+        assert data["app_version"] == "1.3", "app.version=%r" % (data["app_version"],)
         assert data["has_backup_loop"] is True, "main 缺少可调用的 _backup_loop"
 
         loops = [t for t in data["captured"] if t["target"] == "_backup_loop"]

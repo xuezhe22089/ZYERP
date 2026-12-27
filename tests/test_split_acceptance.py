@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ZYERP 0.1.2 验收补充测试：检斤单计算器（C-02）、拆车规则（C-05/C-06）与单车/随机皮重。
+"""ZYERP 1.3 验收补充测试：检斤单计算器（C-02）、拆车规则（C-05/C-06）与单车/随机皮重。
 
 覆盖：
 - C-02：未手填数量时数量自动 = 总价款 / 吨价；手填数量后修改总价款或斤价不覆盖；
@@ -38,7 +38,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = "2026-12-27"
-PY_FILES = ["main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
+PY_FILES = ["version.py", "main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop", "templates", "api", "services"]
 
 _passed = [0]

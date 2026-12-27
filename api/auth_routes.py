@@ -13,6 +13,7 @@ from auth import COOKIE_NAME, get_current_user, require_roles
 from common import get_settings_dict, parse_date_or_400, user_public
 from schemas import (ChangePasswordIn, ConfirmIn, LoginIn, ResetPasswordIn,
                      RestoreIn, UserIn, UserUpdateIn)
+from version import APP_VERSION
 
 router = APIRouter()
 
@@ -58,7 +59,7 @@ def logout(request: Request):
 
 @router.get("/api/health")
 def health():
-    return {"ok": True, "app": "zyerp", "version": "0.1.2", "db": database.db_info()}
+    return {"ok": True, "app": "zyerp", "version": APP_VERSION, "db": database.db_info()}
 
 
 @router.get("/api/me")

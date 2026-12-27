@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from version import APP_VERSION
+
 
 class ApiError(Exception):
     """接口错误。message 为后端 detail 中文提示。"""
@@ -61,7 +63,7 @@ class ApiClient(object):
         url = self._build_url(path, params)
         body = None
         headers = {
-            "User-Agent": "ZYERP-Desktop/0.1.2",
+            "User-Agent": "ZYERP-Desktop/" + APP_VERSION,
             "Accept": "application/json",
         }
         if data is not None:

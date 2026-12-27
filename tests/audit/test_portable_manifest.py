@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE))
 import harness  # noqa: E402
 
 REQUIRED_FILES = [
+    "version.py",
     "main.py",
     "common.py",
     "auth.py",
@@ -108,7 +109,9 @@ def test_sync_portable_manifest():
 
     # main.py 必须保留版本号文本（基线特征）
     main_text = (ROOT / "main.py").read_text(encoding="utf-8")
-    assert 'version="0.1.2"' in main_text, "main.py 缺少 version=\"0.1.2\" 文本"
+    assert "version=APP_VERSION" in main_text and "from version import APP_VERSION" in main_text, (
+        "main.py 缺少统一版本常量 version=APP_VERSION"
+    )
 
 
 def test_existing_tests_dirs():
@@ -171,7 +174,7 @@ def test_temp_copy_imports_main_without_missing_modules():
         assert proc.returncode == 0, "临时副本 import main 失败 rc=%s\nstdout:\n%s\nstderr:\n%s" % (
             proc.returncode, stdout, stderr
         )
-        assert "AGENT_A_IMPORT_OK:0.1.2" in stdout, (
+        assert "AGENT_A_IMPORT_OK:1.3" in stdout, (
             "临时副本 import main 输出异常:\n%s\n%s" % (stdout, stderr)
         )
     finally:

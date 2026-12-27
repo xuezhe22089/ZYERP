@@ -22,6 +22,7 @@ PORT_FILE = DATA_DIR / "server.port"
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.chdir(str(BASE_DIR))
+from version import APP_VERSION
 
 # pythonw / 无控制台启动时 sys.stdout、sys.stderr 为 None，uvicorn 的默认日志写 stdout 会崩溃，
 # 这里重定向到 data 目录下的日志文件。
@@ -64,7 +65,7 @@ def _probe_health(port, timeout=2.0):
     """探测已有服务是否为本项目 zyerp 服务，返回 (is_zyerp, health_dict)。"""
     url = "http://127.0.0.1:%d/api/health" % port
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "ZYERP-Desktop/0.1.2"})
+        req = urllib.request.Request(url, headers={"User-Agent": "ZYERP-Desktop/" + APP_VERSION})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         if isinstance(payload, dict) and (payload.get("app") == "zyerp" or payload.get("ok") is True):

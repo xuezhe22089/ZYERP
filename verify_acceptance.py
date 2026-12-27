@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ZYERP 0.1.2 独立验收验证脚本（不修改生产代码与 tests/ 已有文件）。
+"""ZYERP 1.3 独立验收验证脚本（不修改生产代码与 tests/ 已有文件）。
 
 特点：
 - 自动把项目源码复制到临时目录，在临时副本和临时 SQLite 数据库上启动服务，不污染工作副本 data。
@@ -237,7 +237,7 @@ def save_evidence_file(name, content):
 
 
 def copy_project(dest):
-    for name in ["main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "print_screenshot.py",
+    for name in ["version.py", "main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "print_screenshot.py",
                  "security.py", "run_server.py"]:
         shutil.copy2(os.path.join(ROOT, name), os.path.join(dest, name))
     for name in ["static", "desktop"]:

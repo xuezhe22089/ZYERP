@@ -5,8 +5,12 @@ import sys
 import zipfile
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+from version import APP_VERSION
+
 SRC = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版")
-DST = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版_0.1.2.zip")
+DST = os.path.join(BASE_DIR, "dist", "ZYERP绿色便携版_%s.zip" % APP_VERSION)
 TOP = "ZYERP绿色便携版"
 
 

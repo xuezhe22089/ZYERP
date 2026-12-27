@@ -2,11 +2,12 @@
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from auth import (_request_role, get_current_user, is_mobile_request,
                   mobile_entry_home, role_home_page)
 from common import STATIC_DIR
+from version import APP_VERSION
 
 router = APIRouter()
 
@@ -35,7 +36,8 @@ def entry_home(request: Request, user: Dict[str, Any] = Depends(get_current_user
 
 @router.get("/login", include_in_schema=False)
 def login_page():
-    return FileResponse(STATIC_DIR / "login.html")
+    html = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("__APP_VERSION__", APP_VERSION))
 
 
 @router.get("/{page_name}", include_in_schema=False)
