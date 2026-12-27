@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import QApplication, QGroupBox, QPushButton, QScrollArea
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = date.today().strftime("%Y-%m-%d")
 START_DATE = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-PY_FILES = ["main.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
+PY_FILES = ["main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "security.py", "run_server.py", "print_screenshot.py"]
 DIRS = ["static", "desktop", "templates", "api", "services"]
 
 _passed = [0]

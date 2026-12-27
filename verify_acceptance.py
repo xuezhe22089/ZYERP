@@ -237,7 +237,7 @@ def save_evidence_file(name, content):
 
 
 def copy_project(dest):
-    for name in ["main.py", "database.py", "inspection_api.py", "excel_export.py", "print_screenshot.py",
+    for name in ["main.py", "common.py", "auth.py", "schemas.py", "database.py", "inspection_api.py", "excel_export.py", "print_screenshot.py",
                  "security.py", "run_server.py"]:
         shutil.copy2(os.path.join(ROOT, name), os.path.join(dest, name))
     for name in ["static", "desktop"]:
