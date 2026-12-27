@@ -3,7 +3,7 @@
 
 特点：
 - 自动把项目源码复制到临时目录，在临时副本和临时 SQLite 数据库上启动服务，不污染工作副本 data。
-- 覆盖 P0 关键项：C-02 计算器、C-05/C-06 拆车、C-11 手机计算器已知差异、
+- 覆盖 P0 关键项：C-02 计算器、C-05/C-06 拆车、C-11 手机计算器与拆车同步、
   B 登录/三角色/服务端权限/停用会话、C 皮重 409/40 吨 409/14 列导出、
   D 生产扣减与不足拦截、E 检验草稿/签发/作废/锁定/复检、F 出库拦截/库存不足/销售快照、
   G 库存/追溯/看板口径、J 备份恢复、K 手机 UA 限制。
@@ -715,7 +715,7 @@ def test_C_calc_logic():
           st == 400 and "拆车金额必须大于 0" in str(d.get("detail", "")),
           {"status": st, "body": d}, "400/拆车金额必须大于 0")
 
-    # C-11 手机端计算器与桌面端一致（支持手填数量；仍无拆车界面）
+    # C-11 手机端计算器与桌面端一致（支持手填数量、拆车清单、逐车保存）
     st, _, html_bytes, _ = admin.call("GET", "/inbound", raw=True)
     html = html_bytes.decode("utf-8", "replace")
     check("C-11-01", "手机端入库页含计算器四字段且数量可手填",
@@ -724,21 +724,28 @@ def test_C_calc_logic():
           and re.search(r'id="calc_qty"[^>]*readonly', html) is None,
           {"status": st, "readonly": re.search(r'id="calc_qty"[^>]*readonly', html) is not None},
           "calc_qty editable")
-    check("C-11-02", "手机端计算器自动换算：吨价=斤价*2000、未手填数量=总价款/吨价；仍无拆车界面",
+    check("C-11-02", "手机端计算器自动换算并同步拆车界面：吨价=斤价*2000、未手填数量=总价款/吨价、超 40 吨生成拆车清单",
           "jin * 2000" in html and "total / ton" in html
           and "calcQtyManual" in html
-          and "split_section" not in html and "split_table" not in html,
+          and "split_section" in html and "split_table" in html
+          and "/api/raw/inbound/used-tares" in html,
           {"has_ton_formula": "jin * 2000" in html, "has_qty_formula": "total / ton" in html,
            "has_manual_flag": "calcQtyManual" in html,
-           "has_split": ("split_section" in html or "split_table" in html)},
-          "手填锁定 + 自动计算、无拆车")
+           "has_split": ("split_section" in html and "split_table" in html),
+           "has_used_tares_api": "/api/raw/inbound/used-tares" in html},
+          "手填锁定 + 自动计算 + 拆车清单")
     mob = Client(BASE_URL, MOBILE_UA)
     st, data = login(mob, "admin", ADMIN_PASS)
     st, _, mhtml_bytes, _ = mob.call("GET", "/inbound", raw=True)
     mhtml = mhtml_bytes.decode("utf-8", "replace")
-    check("C-11-03", "手机 UA 仍可打开入库录入页（计算器随页面下发）",
-          st == 200 and "检斤单计算器" in mhtml and 'id="calc_qty" readonly' not in mhtml,
-          {"status": st, "has_calc": "检斤单计算器" in mhtml}, "200/含计算器")
+    check("C-11-03", "手机 UA 仍可打开入库录入页（计算器与拆车随页面下发）",
+          st == 200 and "检斤单计算器" in mhtml and 'id="calc_qty" readonly' not in mhtml
+          and "split_section" in mhtml,
+          {"status": st, "has_calc": "检斤单计算器" in mhtml, "has_split": "split_section" in mhtml}, "200/含计算器和拆车")
+    st, _, tres, _ = mob.call("GET", "/api/raw/inbound/used-tares?date=" + D_PROD)
+    check("C-11-04", "手机端可读取某日已用皮重清单",
+          st == 200 and isinstance(tres, dict) and "tares" in tres,
+          {"status": st, "body": tres}, "200/tares")
 
 
 # ----------------------------- D 生产扣减与不足拦截 -----------------------------
@@ -1834,7 +1841,7 @@ def test_K_mobile():
         ("K-04", "/admin", "/inbound", "手机管理员访问系统管理重定向到入库录入页"),
         ("K-05", "/inspection", "/inbound", "手机管理员访问检验台账重定向到入库录入页"),
         ("K-06", "/inventory", "/inbound", "手机管理员访问库存查询重定向到入库录入页"),
-        ("K-07", "/print/1", "/entry", "手机管理员访问打印页重定向到录入入口"),
+        ("K-07", "/print/1", "/inbound", "手机管理员访问打印页重定向到入库录入页"),
     ]
     for case, path, want_loc, label in redirects:
         st, hdrs, body, _ = mob_admin.call("GET", path, raw=True, follow=False)

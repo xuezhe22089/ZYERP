@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""系统管理页面（契约 5.3）：产品 / 品种 / 用户 / 配置 / 日志 / 备份恢复。
+"""系统管理页面（契约 5.3）：产品 / 品种 / 用户 / 配置 / 日志 / 备份恢复 / 当前服务链接。
 
 类: SettingsPage(BasePage)
 构造: SettingsPage(api, main_window)
@@ -8,12 +8,14 @@
 
 import csv
 import os
+import socket
+from urllib.parse import urlparse
 
-from PyQt5.QtCore import Qt, QDate, pyqtSignal
+from PyQt5.QtCore import Qt, QDate, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QCheckBox, QTabWidget, QDialog, QDialogButtonBox,
-    QGroupBox, QDateEdit,
+    QGroupBox, QDateEdit, QApplication,
 )
 
 from ..api_client import ApiError
@@ -21,6 +23,49 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
 from .. import theme as T
+
+DEFAULT_QUALITY_GRADE = "优质一等"
+
+
+def _local_lan_ips():
+    """返回本机局域网 IPv4，优先返回默认出网网卡地址，去重且过滤回环/链路本地。"""
+    ips = []
+
+    def add(ip):
+        if ip and ip not in ips and not ip.startswith("127.") and not ip.startswith("169.254."):
+            ips.append(ip)
+
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("10.255.255.255", 1))
+            add(sock.getsockname()[0])
+        finally:
+            sock.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add(info[4][0])
+    except Exception:
+        pass
+    return ips
+
+
+def _service_urls(base_url):
+    """根据桌面端当前 ApiClient 地址推导本机地址与手机/局域网地址。"""
+    local_url = (base_url or "http://127.0.0.1:8000").rstrip("/")
+    parsed = urlparse(local_url)
+    scheme = parsed.scheme or "http"
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    lan_urls = []
+    if host in ("127.0.0.1", "localhost"):
+        for ip in _local_lan_ips():
+            lan_urls.append("%s://%s:%d" % (scheme, ip, port))
+    else:
+        lan_urls.append(local_url)
+    return local_url, lan_urls
 
 
 class SettingsPage(BasePage):
@@ -38,6 +83,8 @@ class SettingsPage(BasePage):
         self._backups = []
         self._db_info = {}
         self._settings = {}
+        self._service_lan_url = ""
+        self._service_local_url = ""
         self._build_ui()
         self.refresh()
 
@@ -56,6 +103,7 @@ class SettingsPage(BasePage):
         self._build_settings_tab()
         self._build_logs_tab()
         self._build_backup_tab()
+        self._build_service_link_tab()
 
     # 产品资料
     def _build_products_tab(self):
@@ -242,6 +290,49 @@ class SettingsPage(BasePage):
         vbox.addWidget(self.backups_table, 1)
         self.tabs.addTab(page, "备份恢复")
 
+    # 当前服务链接
+    def _build_service_link_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        vbox.setSpacing(10)
+
+        hint = QLabel("手机与本电脑连接同一 Wi-Fi 后，在手机浏览器打开下面的局域网链接即可。")
+        hint.setWordWrap(True)
+        vbox.addWidget(hint)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+
+        self.service_lan_edit = QLineEdit()
+        self.service_lan_edit.setReadOnly(True)
+        self.service_lan_edit.setPlaceholderText("正在获取当前服务链接")
+        self.btn_copy_lan = QPushButton("复制手机链接")
+        self.btn_copy_lan.clicked.connect(
+            lambda: self._copy_service_link(self.service_lan_edit, self.btn_copy_lan)
+        )
+        grid.addWidget(QLabel("手机 / 局域网链接"), 0, 0)
+        grid.addWidget(self.service_lan_edit, 0, 1)
+        grid.addWidget(self.btn_copy_lan, 0, 2)
+
+        self.service_local_edit = QLineEdit()
+        self.service_local_edit.setReadOnly(True)
+        self.btn_copy_local = QPushButton("复制本机链接")
+        self.btn_copy_local.clicked.connect(
+            lambda: self._copy_service_link(self.service_local_edit, self.btn_copy_local)
+        )
+        grid.addWidget(QLabel("电脑本机链接"), 1, 0)
+        grid.addWidget(self.service_local_edit, 1, 1)
+        grid.addWidget(self.btn_copy_local, 1, 2)
+        grid.setColumnStretch(1, 1)
+
+        vbox.addLayout(grid)
+        note = QLabel("当前电脑端启动的服务端口会随程序自动选择；这里显示的是本次实际使用的链接。")
+        note.setWordWrap(True)
+        vbox.addWidget(note)
+        vbox.addStretch(1)
+        self.tabs.addTab(page, "当前服务链接")
+
     # ---------------- 数据加载 ----------------
 
     def refresh(self):
@@ -251,6 +342,7 @@ class SettingsPage(BasePage):
         self._refresh_settings()
         self._refresh_logs()
         self._refresh_backups()
+        self._refresh_service_links()
 
     def _refresh_products(self):
         try:
@@ -320,6 +412,30 @@ class SettingsPage(BasePage):
                 db.get("last_backup") or "-")
         )
 
+    def _refresh_service_links(self):
+        local_url, lan_urls = _service_urls(getattr(self.api, "base_url", "") or "")
+        self._service_local_url = local_url
+        self.service_local_edit.setText(local_url)
+        if lan_urls:
+            self._service_lan_url = lan_urls[0]
+            self.service_lan_edit.setText(self._service_lan_url)
+            self.btn_copy_lan.setEnabled(True)
+        else:
+            self._service_lan_url = ""
+            self.service_lan_edit.setText("未检测到局域网地址，请检查本机网络连接")
+            self.btn_copy_lan.setEnabled(False)
+
+    def _copy_service_link(self, edit, button):
+        text = edit.text().strip()
+        if not text or text.startswith("未检测到"):
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        original = button.text()
+        button.setText("已复制")
+        QTimer.singleShot(1200, lambda b=button, t=original: b.setText(t))
+
     # ---------------- 产品 ----------------
 
     def add_product(self, values):
@@ -372,7 +488,7 @@ class SettingsPage(BasePage):
             standard_combo.setCurrentText(row.get("standard") or "GB/T1354")
         eagle_check = QCheckBox("使用鹰标")
         eagle_check.setChecked(bool(row.get("eagle_mark")) if row else False)
-        grade_edit = QLineEdit(row.get("quality_grade") if row else "一等")
+        grade_edit = QLineEdit(row.get("quality_grade") if row else DEFAULT_QUALITY_GRADE)
         active_check = QCheckBox("启用")
         active_check.setChecked(bool(row.get("active")) if row else True)
         form.addWidget(QLabel("产品名称"), 0, 0)
@@ -401,7 +517,7 @@ class SettingsPage(BasePage):
             "spec_kg": spec_kg,
             "standard": standard_combo.currentText(),
             "eagle_mark": eagle_check.isChecked(),
-            "quality_grade": grade_edit.text().strip() or "一等",
+            "quality_grade": grade_edit.text().strip() or DEFAULT_QUALITY_GRADE,
             "active": active_check.isChecked(),
         }
         if not values["name"]:

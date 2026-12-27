@@ -30,7 +30,8 @@
     <div class="calc-box" id="summaryBox">共 0 行　总袋数 0　总重量 0.000 吨　总金额 ¥0.00</div>
     <div class="form-actions">
       <button type="button" class="btn btn-primary" id="saveOrderBtn">保存出库单</button>
-      <span class="hint">保存后会弹出单据预览，可直接打印或导出 .xlsm</span>
+      <button type="button" class="btn" id="clearOrderBtn">清空</button>
+      <span class="hint">保存后会弹出单据预览</span>
     </div>
   </div>
 
@@ -50,7 +51,10 @@
     if (!ZY.requireRole(['管理员', '出库员'])) return;
     var mobile = ZY.isMobile();
     if (mobile) document.getElementById('listCard').style.display = 'none';
-    document.getElementById('order_date').value = ZY.today();
+    var today = ZY.today();
+    var dateEl = document.getElementById('order_date');
+    dateEl.value = today;
+    dateEl.max = today;
     var settings = await ZY.api('/api/settings');
     document.getElementById('handler').value = settings.default_handler || '';
     document.getElementById('keeper').value = settings.default_keeper || '';
@@ -70,10 +74,26 @@
           out.push({ id: l.product_id, name: l.product_name, spec_kg: l.spec_kg, spec_jin: l.spec_jin });
         }
       });
+      out.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'); });
       return out;
     }
     function lotsOfProduct(pid) {
       return lots.filter(function (l) { return String(l.product_id) === String(pid); });
+    }
+    function stockInfo(line) {
+      var lot = findLot(line.lotId);
+      if (!lot) return null;
+      var specJin = ZY.num(lot.spec_jin);
+      var remaining = ZY.num(lot.qty_remaining);
+      var maxBags = specJin > 0 ? remaining * 2000 / specJin : 0;
+      var bags = ZY.num(line.bags);
+      if (bags > 0 && bags > maxBags + 1e-6) {
+        return {
+          maxBags: maxBags,
+          text: '库存不足，最多可出 ' + maxBags.toFixed(2) + ' 袋（剩余 ' + ZY.tons(remaining) + ' 吨）'
+        };
+      }
+      return null;
     }
 
     function buildLineHtml(line, idx) {
@@ -86,17 +106,25 @@
         return '<option value="' + l.id + '"' + (String(l.id) === String(line.lotId) ? ' selected' : '') + '>' + ZY.esc(l.batch_no) + '（生产 ' + ZY.esc(l.production_date) + '，余 ' + ZY.tons(l.qty_remaining) + ' 吨）</option>';
       }).join('');
       var lot = findLot(line.lotId);
-      var hint = lot ? ('标准 ' + ZY.esc(lot.standard) + ' · 鹰标：' + (lot.eagle_mark ? '是' : '否') + ' · 规格 ' + lot.spec_kg + 'kg（' + lot.spec_jin + '斤/袋）· 剩余 ' + ZY.tons(lot.qty_remaining) + ' 吨') : '选完产品和批次后自动带出规格、标准和鹰标';
+      var hint = lot ? ('标准 ' + ZY.esc(lot.standard) + ' · 鹰标：' + (lot.eagle_mark ? '是' : '否') + ' · 规格 ' + lot.spec_kg + 'kg（' + lot.spec_jin + '斤/袋）· 剩余 ' + ZY.tons(lot.qty_remaining) + ' 吨' + (lot.latest_report_no ? ' · 检验报告：' + ZY.esc(lot.latest_report_no) : '')) : '选完产品和批次后自动带出规格、标准、鹰标和检验报告号';
+      if (!lot || !lot.latest_report_no) {
+        if (lot) hint += ' · 检验报告：无';
+      }
       var bags = line.bags === '' ? '' : line.bags;
       var price = line.price === '' ? '' : line.price;
       var w = lot ? ZY.num(lot.spec_jin) * ZY.num(bags) / 2000 : 0;
       var amt = lot ? ZY.num(lot.spec_jin) * ZY.num(bags) * ZY.num(price) : 0;
+      var stock = stockInfo(line);
       return '<div class="outline-card" data-idx="' + idx + '">' +
-        '<div class="item-head"><b>第 ' + (idx + 1) + ' 行</b><button type="button" class="btn btn-sm btn-danger remove-line" data-idx="' + idx + '">删除</button></div>' +
+        '<div class="item-head"><b>第 ' + (idx + 1) + ' 行</b><span class="line-head-actions">' +
+          '<button type="button" class="btn btn-sm pick-line-lot" data-idx="' + idx + '">搜索选批次</button>' +
+          '<button type="button" class="btn btn-sm btn-danger remove-line" data-idx="' + idx + '">删除</button>' +
+        '</span></div>' +
         '<div class="form-grid">' +
           '<div class="field"><label>产品</label><select class="line-product" data-idx="' + idx + '">' + prodOptions + '</select></div>' +
-          '<div class="field span2"><label>成品批次</label><select class="line-lot" data-idx="' + idx + '">' + lotOptions + '</select><div class="hint" style="margin-top:3px;">' + hint + '</div></div>' +
-          '<div class="field"><label>袋数</label><input type="number" class="line-bags" data-idx="' + idx + '" step="0.01" min="0" value="' + ZY.esc(bags) + '" placeholder="0"></div>' +
+          '<div class="field span2"><label>成品批次</label><select class="line-lot" data-idx="' + idx + '">' + lotOptions + '</select><div class="hint" style="margin-top:3px;">' + hint + '</div>' +
+            '<div class="stock-warn" data-idx="' + idx + '"' + (stock ? '' : ' style="display:none;"') + '>' + (stock ? stock.text : '') + '</div></div>' +
+          '<div class="field"><label>袋数</label><input type="number" class="line-bags' + (stock ? ' input-error' : '') + '" data-idx="' + idx + '" step="1" min="1" inputmode="numeric" value="' + ZY.esc(bags) + '" placeholder="正整数"></div>' +
           '<div class="field"><label>单价（元/斤）</label><input type="number" class="line-price" data-idx="' + idx + '" step="0.01" min="0" value="' + ZY.esc(price) + '" placeholder="0.00"></div>' +
           '<div class="field"><label>重量（吨）</label><input type="text" class="line-weight" data-idx="' + idx + '" value="' + w.toFixed(3) + '" readonly></div>' +
           '<div class="field"><label>金额（元）</label><input type="text" class="line-amount" data-idx="' + idx + '" value="' + ZY.money(amt) + '" readonly></div>' +
@@ -160,19 +188,76 @@
       else if (t.classList.contains('line-price')) lines[idx].price = t.value;
       else if (t.classList.contains('line-remark')) lines[idx].remark = t.value;
       else return;
-      var c = lineCalc(lines[idx]);
+      var line = lines[idx];
+      var c = lineCalc(line);
       var wEl = linesBox.querySelector('.line-weight[data-idx="' + idx + '"]');
       var aEl = linesBox.querySelector('.line-amount[data-idx="' + idx + '"]');
       if (wEl) wEl.value = c.weight.toFixed(3);
       if (aEl) aEl.value = ZY.money(c.amount);
+      if (t.classList.contains('line-bags')) {
+        var stock = stockInfo(line);
+        var warnEl = linesBox.querySelector('.stock-warn[data-idx="' + idx + '"]');
+        if (warnEl) {
+          warnEl.style.display = stock ? 'block' : 'none';
+          warnEl.textContent = stock ? stock.text : '';
+        }
+        t.classList.toggle('input-error', !!stock);
+      }
       updateSummary();
     });
     linesBox.addEventListener('click', function (e) {
-      if (!e.target.classList.contains('remove-line')) return;
-      var idx = parseInt(e.target.getAttribute('data-idx'), 10);
+      var t = e.target;
+      var idx = parseInt(t.getAttribute('data-idx'), 10);
+      if (t.classList.contains('pick-line-lot')) {
+        if (!isNaN(idx) && lines[idx]) openLotPicker(idx);
+        return;
+      }
+      if (!t.classList.contains('remove-line')) return;
+      if (isNaN(idx)) return;
       if (lines.length <= 1) { lines = [emptyLine()]; } else { lines.splice(idx, 1); }
       renderLines();
     });
+
+    function openLotPicker(lineIdx) {
+      var html = '<div class="modal-head"><h3>选择成品批次（第 ' + (lineIdx + 1) + ' 行）</h3>' +
+        '<button type="button" class="modal-close" id="lotPickerClose">×</button></div>' +
+        '<input type="text" id="lotPickerSearch" placeholder="搜索产品名称、批次号、检验报告号">' +
+        '<div class="pick-list" id="lotPickerList"></div>';
+      ZY.showModal(html);
+      document.getElementById('lotPickerClose').addEventListener('click', ZY.closeModal);
+      var searchEl = document.getElementById('lotPickerSearch');
+      var listEl = document.getElementById('lotPickerList');
+      function render(keyword) {
+        var kw = String(keyword || '').trim().toLowerCase();
+        var filtered = lots.filter(function (l) {
+          if (!kw) return true;
+          return [l.product_name, l.batch_no, l.latest_report_no, l.standard].join(' ').toLowerCase().indexOf(kw) >= 0;
+        });
+        if (!filtered.length) {
+          listEl.innerHTML = '<div class="empty">暂无可用成品批次</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.map(function (l) {
+          return '<button type="button" class="pick-item" data-lot-id="' + l.id + '">' +
+            '<b>' + ZY.esc(l.product_name || '') + '</b>　批次 ' + ZY.esc(l.batch_no || '') +
+            '<span class="sub">规格 ' + l.spec_kg + 'kg（' + l.spec_jin + '斤/袋）　剩余 ' + ZY.tons(l.qty_remaining) + ' 吨' +
+            (l.latest_report_no ? '　报告 ' + ZY.esc(l.latest_report_no) : '') + '</span></button>';
+        }).join('');
+        Array.prototype.forEach.call(listEl.querySelectorAll('.pick-item'), function (btn) {
+          btn.addEventListener('click', function () {
+            var lotId = btn.getAttribute('data-lot-id');
+            var lot = findLot(lotId);
+            if (!lot || !lines[lineIdx]) return;
+            lines[lineIdx].productId = String(lot.product_id);
+            lines[lineIdx].lotId = String(lot.id);
+            refreshLine(lineIdx);
+            ZY.closeModal();
+          });
+        });
+      }
+      render('');
+      searchEl.addEventListener('input', function () { render(searchEl.value); });
+    }
     document.getElementById('addLineBtn').addEventListener('click', function () {
       if (lines.length >= 8) { ZY.toast('最多 8 行'); return; }
       lines.push(emptyLine());
@@ -244,8 +329,25 @@
       if (o) openOrderModal(o);
     });
 
+    function resetOrderForm() {
+      ['sales_region', 'customer_name', 'contact', 'phone', 'remark'].forEach(function (id) {
+        document.getElementById(id).value = '';
+      });
+      document.getElementById('handler').value = settings.default_handler || '';
+      document.getElementById('keeper').value = settings.default_keeper || '';
+      lines = [emptyLine()];
+      renderLines();
+    }
+    document.getElementById('clearOrderBtn').addEventListener('click', function () {
+      resetOrderForm();
+      ZY.toast('已清空');
+    });
+
     document.getElementById('saveOrderBtn').addEventListener('click', async function () {
       var btn = this;
+      var orderDate = dateEl.value;
+      if (!orderDate) { ZY.toast('请选择出库日期'); return; }
+      if (orderDate > today) { ZY.toast('出库日期不能为未来日期'); return; }
       var sales_region = document.getElementById('sales_region').value.trim();
       var customer_name = document.getElementById('customer_name').value.trim();
       if (!sales_region) { ZY.toast('请填写销售地区'); return; }
@@ -253,16 +355,18 @@
       var items = [];
       for (var i = 0; i < lines.length; i++) {
         var l = lines[i];
-        if (!l.productId && !l.lotId && !l.bags) continue;
+        if (!l.productId && !l.lotId && !l.bags && !l.price && !l.remark) continue;
         if (!l.lotId) { ZY.toast('第 ' + (i + 1) + ' 行请选择成品批次'); return; }
-        if (ZY.num(l.bags) <= 0) { ZY.toast('第 ' + (i + 1) + ' 行袋数必须大于 0'); return; }
-        if (l.price === '' || ZY.num(l.price) < 0) { ZY.toast('第 ' + (i + 1) + ' 行请填写单价'); return; }
-        items.push({ finished_lot_id: parseInt(l.lotId, 10), bags: ZY.num(l.bags), unit_price: ZY.num(l.price), remark: l.remark || '' });
+        var bags = ZY.num(l.bags);
+        if (!(bags > 0) || Math.abs(bags - Math.round(bags)) > 1e-9) { ZY.toast('第 ' + (i + 1) + ' 行袋数必须为正整数'); return; }
+        var price = ZY.num(l.price);
+        if (l.price === '' || price <= 0) { ZY.toast('第 ' + (i + 1) + ' 行单价必须大于 0'); return; }
+        items.push({ finished_lot_id: parseInt(l.lotId, 10), bags: Math.round(bags), unit_price: price, remark: l.remark || '' });
       }
       if (!items.length) { ZY.toast('请至少添加一行出库产品'); return; }
       if (items.length > 8) { ZY.toast('最多 8 行产品'); return; }
       var payload = {
-        order_date: document.getElementById('order_date').value,
+        order_date: orderDate,
         sales_region: sales_region,
         customer_name: customer_name,
         contact: document.getElementById('contact').value.trim(),
@@ -276,11 +380,7 @@
       try {
         var order = await ZY.api('/api/orders', { method: 'POST', json: payload });
         ZY.toast('出库单已保存：' + order.order_no);
-        document.getElementById('customer_name').value = '';
-        document.getElementById('contact').value = '';
-        document.getElementById('phone').value = '';
-        document.getElementById('remark').value = '';
-        lines = [emptyLine()];
+        resetOrderForm();
         await reloadLots();
         if (!mobile) await loadOrders();
         openOrderModal(order);

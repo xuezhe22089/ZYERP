@@ -63,6 +63,7 @@ MOBILE_ALLOWED_API = {
     ("GET", "/api/products"),
     ("GET", "/api/raw/lots"),
     ("GET", "/api/finished-lots"),
+    ("GET", "/api/raw/inbound/used-tares"),
     ("POST", "/api/raw/inbound"),
     ("POST", "/api/production"),
     ("POST", "/api/orders"),
@@ -292,7 +293,7 @@ class ProductIn(BaseModel):
     spec_kg: float = Field(gt=0)
     standard: str = "GB/T1354"
     eagle_mark: bool = False
-    quality_grade: str = "一等"
+    quality_grade: str = "优质一等"
 
 
 class UserIn(BaseModel):
@@ -701,7 +702,7 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
                 round(payload.spec_kg, 2),
                 payload.standard,
                 1 if payload.eagle_mark else 0,
-                payload.quality_grade.strip() or "一等",
+                payload.quality_grade.strip() or "优质一等",
                 database.now_str(),
             ),
         )
@@ -736,7 +737,7 @@ def update_product(product_id: int, payload: ProductUpdateIn, user: Dict[str, An
             new_eagle = 1 if payload.eagle_mark else 0
         new_grade = target["quality_grade"]
         if payload.quality_grade is not None:
-            new_grade = payload.quality_grade.strip() or "一等"
+            new_grade = payload.quality_grade.strip() or "优质一等"
         new_active = target["active"]
         if payload.active is not None:
             new_active = 1 if payload.active else 0
@@ -812,6 +813,26 @@ def list_raw_inbound(
         params.append(max(1, min(int(limit), 2000)))
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.get("/api/raw/inbound/used-tares")
+def raw_inbound_used_tares(date: str = "", user: Dict[str, Any] = Depends(get_current_user)):
+    """只返回某日已用皮重清单，供手机端拆车计算器避开同日重复皮重。"""
+    day = parse_business_date_or_400(date, "入库日期")
+    conn = database.connect()
+    try:
+        rows = conn.execute(
+            "SELECT tare_weight FROM weigh_tickets WHERE inbound_date = ? ORDER BY id",
+            (day,),
+        ).fetchall()
+        tares = []
+        for row in rows:
+            val = round(float(row["tare_weight"] or 0), 2)
+            if val > 0 and val not in tares:
+                tares.append(val)
+        return {"date": day, "tares": tares}
     finally:
         conn.close()
 
@@ -1059,7 +1080,7 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
 
         eagle_mark = bool(payload.eagle_mark) if payload.eagle_mark is not None else bool(product["eagle_mark"])
         standard = payload.standard or product["standard"]
-        quality_grade = (payload.quality_grade or product["quality_grade"] or "一等").strip()
+        quality_grade = (payload.quality_grade or product["quality_grade"] or "优质一等").strip()
         quality_manager = payload.quality_manager.strip() or settings.get("default_quality_manager", "")
 
         batch_no = payload.batch_no.strip()

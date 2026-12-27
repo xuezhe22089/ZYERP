@@ -1,9 +1,17 @@
 # -*- coding: utf-8 -*-
-"""ZYERP 0.1.1 验收补充测试：检斤单计算器（C-02）与拆车规则（C-05/C-06）。
+"""ZYERP 0.1.1 验收补充测试：检斤单计算器（C-02）、拆车规则（C-05/C-06）与单车/随机皮重。
 
 覆盖：
 - C-02：未手填数量时数量自动 = 总价款 / 吨价；手填数量后修改总价款或斤价不覆盖；
   点击清空按钮 / 手动清空数量字段后恢复自动计算。
+- 拆车区始终可见：初始、清空、拆车不可用等状态下 split_section 不再隐藏；
+  清空与保存单据都保留最小/最大皮重范围输入值。
+- 单车（数量 ≤ 40 吨）：显示 1 车清单与单车提示，不写拆车分组；
+  点“填入数据”把皮重、毛重、单价带入主表单；保存为普通检斤单，
+  落库 split_group / split_car_no / split_car_total 均为 None；保存后清单清空、皮重范围保留。
+- 随机皮重：不填总价款/单价/数量，仅按皮重范围随机两位小数皮重；
+  范围未填完整、最大皮重 ≤ 0 时给出状态提示且不改皮重；随机结果避开当日已用皮重；
+  多车部分保存锁定时按钮禁用，全部保存或清空后恢复可用。
 - C-05：总价款 150000、斤价 1.41、手填数量 53.19 的不变量（车重合计 53.190、
   金额合计 150000.00、前车标准吨价 2820、最后一车单价 = 末车金额 / 末车净重）；
   最后一车金额 <= 0 被 API 与界面拒绝且不落库。
@@ -203,10 +211,21 @@ def main():
         check(vidx >= 0, "找到测试原粮品种")
         page.inbound_date.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
 
+        # 记录页面发出的状态提示，供随机皮重等分支断言
+        status_msgs = []
+        page.status_message.connect(lambda m: status_msgs.append(m))
+
+        def _used_tares():
+            data = ctx.api.get("/api/raw/inbound/used-tares", params={"date": TODAY}) or {}
+            return [round(float(x), 2) for x in (data.get("tares") or [])]
+
         # ---------------- C-02 计算器 ----------------
         print("\n== C-02 计算器：自动数量 / 手填保护 / 清空恢复 ==")
         check(page.calc_fields_text() == ("", "", "", ""), "初始计算器四字段为空")
-        check(not page.split_section.isVisible(), "初始拆车区隐藏")
+        check(page.split_section.isVisible(), "初始拆车区始终可见")
+        check(page.split_table.rowCount() == 0, "初始清单 0 行")
+        check(page.split_tare_min_edit.text() == "" and page.split_tare_max_edit.text() == "",
+              "初始皮重范围为空")
 
         page.calc_total_edit.setText("150000")
         page.calc_jin_price_edit.setText("1.41")
@@ -227,11 +246,18 @@ def main():
         check(page.calc_fields_text()[3] == "53.19", "手填数量后修改斤价不覆盖数量")
         check(page.calc_fields_text()[2] == "3000", "修改斤价仍更新元/每吨（1.5 -> 3000）")
 
+        # 先填入皮重范围，验证清空后范围保留、拆车区不隐藏
+        page.split_tare_min_edit.setText("0.5")
+        page.split_tare_max_edit.setText("1.2")
+        ctx.app.processEvents()
         page.clear_button.click()
         ctx.app.processEvents()
         check(page.calc_fields_text() == ("", "", "", ""), "点击清空按钮后计算器四字段为空")
-        check(not page.split_section.isVisible() and page.split_table.rowCount() == 0,
-              "清空后拆车清单隐藏并清空")
+        check(page.split_section.isVisible() and page.split_table.rowCount() == 0,
+              "清空后拆车区仍可见、清单 0 行")
+        check(page.split_tare_min_edit.text() == "0.5" and page.split_tare_max_edit.text() == "1.2",
+              "清空后皮重范围保留（0.5 / 1.2）")
+        check(page.random_tare_button.isEnabled() is True, "清空后随机皮重按钮恢复可用")
         page.inbound_date.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
         page.calc_total_edit.setText("5200")
         page.calc_jin_price_edit.setText("1.3")
@@ -315,9 +341,13 @@ def main():
             if i < len(cars) - 1:
                 check(page.calc_total_edit.isEnabled() is False and page.variety_combo.isEnabled() is False,
                       "已保存部分车辆后总价款/数量/品种等输入被锁定")
+                check(page.random_tare_button.isEnabled() is False,
+                      "部分车辆已保存后随机皮重按钮被禁用")
             else:
                 check(page.calc_total_edit.isEnabled() is True and page.variety_combo.isEnabled() is True,
                       "全部车辆保存后解锁输入，可开始新拆分")
+                check(page.random_tare_button.isEnabled() is True,
+                      "全部车辆保存后随机皮重按钮恢复可用")
 
         tickets = [t for t in ctx.api.get("/api/raw/inbound",
                                           params={"start_date": TODAY, "end_date": TODAY})
@@ -380,6 +410,145 @@ def main():
               and abs(float(lot_row["total_cost"]) - 150000.00) < 1e-6,
               "数据库 raw_lots 数量/金额与拆车合计一致")
         conn.close()
+
+        # ---------------- 单车（≤40 吨）：1 车清单、不写拆车分组 ----------------
+        print("\n== 单车：≤40 吨显示 1 车、填入数据、普通检斤单落库 ==")
+        page.clear_button.click()
+        ctx.app.processEvents()
+        page.inbound_date.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
+        check(page.split_tare_min_edit.text() == "0.5" and page.split_tare_max_edit.text() == "1.2",
+              "进入单车场景前皮重范围仍为 0.5 / 1.2")
+
+        page.calc_total_edit.setText("5200")
+        page.calc_jin_price_edit.setText("1.3")
+        ctx.app.processEvents()
+        check(page.calc_fields_text() == ("5200", "1.3", "2600", "2"),
+              "5200 / 2600 自动数量 = 2 吨（单车）")
+        check(page.split_section.isVisible(), "单车场景拆车区仍可见")
+        check(page.split_table.rowCount() == 1, "≤40 吨显示 1 车清单")
+        check(page._split_group is None, "单车不写拆车分组（_split_group 为 None）")
+        single_hint = page.split_hint.text()
+        check(("1 车" in single_hint) or ("不超过 40 吨" in single_hint),
+              "hint 为单车提示（含“1 车”或“不超过 40 吨”）")
+        single_cars = list(page._split_cars)
+        check(len(single_cars) == 1, "内部单车数据 1 条")
+        check(page.split_table.cellWidget(0, 5) is not None, "单车清单每行有“填入数据”按钮")
+
+        page._fill_split_car(0)
+        ctx.app.processEvents()
+        single = single_cars[0]
+        single_tare = round(float(single["tare"]), 3)
+        check(abs(page.tare_edit.value() - single_tare) < 1e-6,
+              "填入数据后皮重 = 清单皮重")
+        check(abs(page.gross_edit.value() - round(single["weight"] + single_tare, 3)) < 1e-6,
+              "填入数据后毛重 = 净重 + 皮重")
+        check(abs(round(page.gross_edit.value() - page.tare_edit.value(), 3) - single["weight"]) < 1e-6,
+              "填入数据后净重 = 清单净重")
+        check(abs(page.price_edit.value() - single["unit_price"]) < 1e-4,
+              "填入数据后单价 = 清单单价")
+
+        page.variety_combo.setCurrentIndex(vidx)
+        page.farmer_edit.setText("单车农户")
+        page.handler_edit.setText("李顺志")
+        page.buyer_edit.setText("李明")
+        result = page.on_save()
+        ctx.app.processEvents()
+        check(isinstance(result, dict) and bool(result.get("ticket_no")), "单车保存成功")
+
+        single_tickets = [t for t in ctx.api.get("/api/raw/inbound",
+                                                 params={"start_date": TODAY, "end_date": TODAY})
+                          if t.get("farmer_name") == "单车农户"]
+        check(len(single_tickets) == 1, "单车只产生 1 条入库明细")
+        if single_tickets:
+            stk = single_tickets[0]
+            check(stk.get("split_group") is None
+                  and stk.get("split_car_no") is None
+                  and stk.get("split_car_total") is None,
+                  "单车落库 split_group / split_car_no / split_car_total 均为 None")
+        check(page.split_section.isVisible(), "单车保存后拆车区仍可见")
+        check(page.split_table.rowCount() == 0, "单车保存后清单清空")
+        check(page.split_tare_min_edit.text() == "0.5" and page.split_tare_max_edit.text() == "1.2",
+              "单车保存后皮重范围仍保留")
+
+        # ---------------- 随机皮重：范围校验 / 区间两位小数 / 避重 / 按钮锁定 ----------------
+        print("\n== 随机皮重：提示校验、区间两位小数、避开当日已用皮重 ==")
+        page.clear_button.click()
+        ctx.app.processEvents()
+        page.inbound_date.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
+
+        # 1) 皮重范围未填完整：提示先填写，且不改动 tare_edit
+        status_msgs.clear()
+        page.split_tare_min_edit.setText("")
+        page.split_tare_max_edit.setText("")
+        page.tare_edit.setValue(0)
+        ctx.app.processEvents()
+        tare_before = page.tare_edit.value()
+        page._randomize_tare()
+        ctx.app.processEvents()
+        check(any("请先在检斤计算器填写最小皮重和最大皮重" in m for m in status_msgs),
+              "皮重范围为空时提示先填写最小/最大皮重")
+        check(page.tare_edit.value() == tare_before, "范围为空时不改动 tare_edit")
+
+        # 2) 最大皮重为 0（规范化后上限 ≤ 0）：提示最大皮重必须大于 0，不改 tare_edit
+        status_msgs.clear()
+        page.split_tare_min_edit.setText("0")
+        page.split_tare_max_edit.setText("0")
+        ctx.app.processEvents()
+        page._randomize_tare()
+        ctx.app.processEvents()
+        check(any("最大皮重必须大于 0" in m for m in status_msgs),
+              "最大皮重为 0 时提示最大皮重必须大于 0")
+        check(page.tare_edit.value() == tare_before, "最大皮重为 0 时不改动 tare_edit")
+
+        # 3) 仅填皮重范围、计算器其余字段留空：随机皮重落在 [0.5, 1.2] 且为两位小数
+        page.split_tare_min_edit.setText("0.5")
+        page.split_tare_max_edit.setText("1.2")
+        page.calc_total_edit.setText("")
+        page.calc_jin_price_edit.setText("")
+        page.calc_qty_edit.setText("")
+        ctx.app.processEvents()
+        used_now = _used_tares()
+        random_values = []
+        for _ in range(10):
+            page._randomize_tare()
+            ctx.app.processEvents()
+            t = round(page.tare_edit.value(), 2)
+            random_values.append(t)
+            check(0.5 - 1e-9 <= t <= 1.2 + 1e-9, "随机皮重 %.2f 落在 [0.5, 1.2]" % t)
+            check(abs(t - round(t, 2)) < 1e-9, "随机皮重 %.2f 为两位小数" % t)
+            check(not any(abs(x - t) < 1e-9 for x in used_now),
+                  "随机皮重 %.2f 不在当日已用皮重 %s 中" % (t, used_now))
+        check(len(set(random_values)) >= 1, "多次随机产生有效皮重")
+
+        # 4) 保存一张含该皮重的单据后，再随机必须避开新的已用清单
+        page._randomize_tare()
+        ctx.app.processEvents()
+        t1 = round(page.tare_edit.value(), 2)
+        page.variety_combo.setCurrentIndex(vidx)
+        page.farmer_edit.setText("避重农户")
+        page.handler_edit.setText("李顺志")
+        page.buyer_edit.setText("李明")
+        page.gross_edit.setValue(round(30.0 + t1, 3))
+        page.price_edit.setValue(2600.0)
+        page._recalc()
+        result = page.on_save()
+        ctx.app.processEvents()
+        check(isinstance(result, dict) and bool(result.get("ticket_no")),
+              "避重测试单据保存成功")
+        used_after = _used_tares()
+        check(any(abs(x - t1) < 1e-9 for x in used_after),
+              "刚保存皮重 %.2f 进入当日已用清单" % t1)
+        for _ in range(10):
+            page._randomize_tare()
+            ctx.app.processEvents()
+            t = round(page.tare_edit.value(), 2)
+            check(0.5 - 1e-9 <= t <= 1.2 + 1e-9, "保存后随机皮重 %.2f 仍在区间内" % t)
+            check(not any(abs(x - t) < 1e-9 for x in used_after),
+                  "保存后随机皮重 %.2f 避开已用皮重清单" % t)
+
+        page.clear_button.click()
+        ctx.app.processEvents()
+        check(page.random_tare_button.isEnabled() is True, "清空后随机皮重按钮恢复可用")
 
         # ---------------- C-05 失败路径：API 拒绝 <=0 ----------------
         print("\n== C-05 失败路径：最后一车金额 <= 0 被拒绝 ==")

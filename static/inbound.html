@@ -11,7 +11,7 @@
 <main class="container">
   <div class="card">
     <div class="card-head"><h2>原粮检斤入库</h2><span class="hint">同一品种同一天自动合并为一个日批次，多张检斤单累计数量与加权均价</span></div>
-    <form id="inboundForm">
+    <form id="inboundForm" novalidate>
       <div class="form-grid">
         <div class="field"><label>入库日期</label><input type="date" id="inbound_date" required></div>
         <div class="field"><label>原粮品种</label><select id="variety_id" required></select></div>
@@ -21,15 +21,19 @@
         <div class="field span2"><label>地址</label><input type="text" id="address" placeholder="选填"></div>
         <div class="field"><label>毛重（吨）</label><input type="number" id="gross_weight" step="0.001" min="0" required></div>
         <div class="field"><label>皮重（吨）</label><input type="number" id="tare_weight" step="0.001" min="0" value="0" required></div>
-        <div class="field"><label>单价（元/吨）</label><input type="number" id="unit_price" step="0.01" min="0" required></div>
+        <div class="field"><label>单价（元/吨）</label><input type="number" id="unit_price" step="0.0001" min="0" required></div>
+        <div class="field"><label>单价（元/斤）</label><input type="number" id="jin_price" step="0.0001" min="0"></div>
         <div class="field"><label>管理人</label><input type="text" id="manager" placeholder="选填"></div>
         <div class="field"><label>经手人</label><input type="text" id="handler" placeholder="默认取系统设置"></div>
         <div class="field"><label>买受人</label><input type="text" id="buyer" placeholder="默认取系统设置"></div>
         <div class="field span2"><label>备注</label><input type="text" id="remark" placeholder="选填"></div>
       </div>
+      <div class="hint" id="lotHint" style="margin-top:8px;"></div>
       <div class="calc-box" id="calcBox">净重：0.000 吨　金额：¥0.00</div>
       <div class="form-actions">
         <button class="btn btn-primary" id="saveBtn" type="submit">保存检斤入库</button>
+        <button class="btn" id="clearBtn" type="button">清空</button>
+        <button class="btn" id="randomTareBtn" type="button">随机皮重</button>
         <span class="hint">保存后自动更新原粮批次库存与库存流水</span>
       </div>
     </form>
@@ -42,6 +46,22 @@
       <div class="field"><label>单价（元/斤）</label><input type="text" id="calc_jin_price" inputmode="decimal" placeholder="可编辑"></div>
       <div class="field"><label>元/每吨</label><input type="text" id="calc_ton_price" readonly></div>
       <div class="field"><label>数量（吨）</label><input type="text" id="calc_qty" inputmode="decimal" placeholder="可手填，不填自动算"></div>
+    </div>
+
+    <div id="split_section" style="margin-top:12px;">
+      <div class="split-tare-row">
+        <div class="field"><label>最小皮重（吨）</label><input type="text" id="split_tare_min_edit" inputmode="decimal" placeholder="如 0.5"></div>
+        <div class="field"><label>最大皮重（吨）</label><input type="text" id="split_tare_max_edit" inputmode="decimal" placeholder="如 1.2"></div>
+        <button type="button" class="btn btn-sm" id="split_reroll_button">重新随机</button>
+      </div>
+      <div class="split-hint" id="split_hint"></div>
+      <div class="split-wrap">
+        <table class="split-table" id="split_table">
+          <thead><tr><th>车号</th><th>皮重(吨)</th><th>净重(吨)</th><th>单价(元/吨)</th><th>金额(元)</th><th>操作</th></tr></thead>
+          <tbody id="split_tbody"></tbody>
+        </table>
+      </div>
+      <div class="split-totals" id="split_totals_label"></div>
     </div>
   </div>
 
@@ -61,65 +81,479 @@
     if (!ZY.requireRole(['管理员'])) return;
     var mobile = ZY.isMobile();
     if (mobile) document.getElementById('listCard').style.display = 'none';
-    document.getElementById('inbound_date').value = ZY.today();
+    var today = ZY.today();
+    var dateEl = document.getElementById('inbound_date');
+    dateEl.value = today;
+    dateEl.max = today;
+    var vSel = document.getElementById('variety_id');
     var settings = await ZY.api('/api/settings');
     document.getElementById('handler').value = settings.default_handler || '';
     document.getElementById('buyer').value = settings.default_buyer || '';
 
     var varieties = await ZY.api('/api/raw-varieties');
-    var vSel = document.getElementById('variety_id');
     vSel.innerHTML = '<option value="">请选择</option>' + varieties.map(function (v) {
       return '<option value="' + v.id + '">' + ZY.esc(v.name) + '（出米率 ' + v.yield_rate + '）</option>';
     }).join('');
 
+    function trimNum(v, d) {
+      return Number(v).toFixed(d).replace(/0+$/, '').replace(/\.$/, '');
+    }
+    function roundTo(v, d) {
+      var f = Math.pow(10, d);
+      return Math.round((Number(v) + Number.EPSILON) * f) / f;
+    }
+    function numOrNull(v) {
+      var s = String(v == null ? '' : v).trim();
+      if (s === '') return null;
+      var n = Number(s);
+      return isFinite(n) ? n : null;
+    }
+
+    // ----------------------------- 主表单斤价/吨价双向换算与实时计算 -----------------------------
+    var priceSyncing = false;
     function updateCalc() {
       var gross = ZY.num(document.getElementById('gross_weight').value);
       var tare = ZY.num(document.getElementById('tare_weight').value);
       var price = ZY.num(document.getElementById('unit_price').value);
-      var net = Math.max(gross - tare, 0);
-      document.getElementById('calcBox').textContent = '净重：' + net.toFixed(3) + ' 吨　金额：¥' + ZY.money(net * price);
+      var net = roundTo(Math.max(gross - tare, 0), 3);
+      var amount = roundTo(net * price, 2);
+      document.getElementById('calcBox').textContent = '净重：' + net.toFixed(3) + ' 吨　金额：¥' + ZY.money(amount);
     }
-    ['gross_weight', 'tare_weight', 'unit_price'].forEach(function (id) {
+    function onUnitPriceInput() {
+      if (priceSyncing) return;
+      priceSyncing = true;
+      var v = numOrNull(document.getElementById('unit_price').value);
+      document.getElementById('jin_price').value = (v !== null && v > 0) ? trimNum(v / 2000, 4) : '';
+      priceSyncing = false;
+      updateCalc();
+    }
+    function onJinPriceInput() {
+      if (priceSyncing) return;
+      priceSyncing = true;
+      var v = numOrNull(document.getElementById('jin_price').value);
+      document.getElementById('unit_price').value = (v !== null && v > 0) ? trimNum(roundTo(v * 2000, 4), 4) : '';
+      priceSyncing = false;
+      updateCalc();
+    }
+    ['gross_weight', 'tare_weight'].forEach(function (id) {
       document.getElementById(id).addEventListener('input', updateCalc);
     });
+    document.getElementById('unit_price').addEventListener('input', onUnitPriceInput);
+    document.getElementById('jin_price').addEventListener('input', onJinPriceInput);
 
-    function calcTrim(v, d) {
-      return v.toFixed(d).replace(/0+$/, '').replace(/\.$/, '');
-    }
+    // ----------------------------- 计算器 -----------------------------
     var calcQtyManual = false;
-    function calcUpdate() {
+    var calcUpdateSeq = 0;
+    function calcUpdate(skipSplit) {
       var totalEl = document.getElementById('calc_total');
       var jinEl = document.getElementById('calc_jin_price');
       var tonEl = document.getElementById('calc_ton_price');
       var qtyEl = document.getElementById('calc_qty');
       var totalRaw = totalEl.value.trim();
       var jinRaw = jinEl.value.trim();
-      var total = Number(totalRaw);
-      var jin = Number(jinRaw);
-      if (jinRaw !== '' && !isNaN(jin)) {
-        tonEl.value = calcTrim(jin * 2000, 2);
+      var total = numOrNull(totalRaw);
+      var jin = numOrNull(jinRaw);
+      if (jinRaw !== '' && jin !== null) {
+        tonEl.value = trimNum(jin * 2000, 2);
       } else {
         tonEl.value = '';
       }
-      var tonRaw = tonEl.value.trim();
-      var ton = Number(tonRaw);
+      var ton = numOrNull(tonEl.value);
       if (!calcQtyManual) {
-        if (totalRaw !== '' && !isNaN(total) && tonRaw !== '' && !isNaN(ton) && ton !== 0) {
-          qtyEl.value = calcTrim(total / ton, 3);
+        if (totalRaw !== '' && total !== null && ton !== null && ton !== 0) {
+          qtyEl.value = trimNum(total / ton, 3);
         } else {
           qtyEl.value = '';
         }
       }
+      if (!skipSplit) refreshSplitList();
     }
     ['calc_total', 'calc_jin_price'].forEach(function (id) {
-      document.getElementById(id).addEventListener('input', calcUpdate);
+      document.getElementById(id).addEventListener('input', function () { calcUpdate(false); });
     });
     var calcQtyEl = document.getElementById('calc_qty');
     calcQtyEl.addEventListener('input', function () {
       calcQtyManual = calcQtyEl.value.trim() !== '';
-      if (!calcQtyManual) calcUpdate();
+      if (!calcQtyManual) {
+        calcUpdate(false);
+      } else {
+        refreshSplitList();
+      }
     });
 
+    // ----------------------------- 原粮日批次提示 -----------------------------
+    var rawLots = [];
+    async function loadLots() {
+      try { rawLots = await ZY.api('/api/raw/lots') || []; } catch (e) { rawLots = []; }
+      refreshLotHint();
+    }
+    function refreshLotHint() {
+      var hint = document.getElementById('lotHint');
+      var vid = parseInt(vSel.value, 10);
+      var variety = varieties.filter(function (v) { return v.id === vid; })[0];
+      if (!variety) { hint.textContent = ''; return; }
+      var dateStr = dateEl.value;
+      var lot = rawLots.filter(function (l) {
+        return l.variety_id === variety.id && l.batch_date === dateStr;
+      })[0];
+      if (!lot) {
+        hint.textContent = '将并入 ' + dateStr + ' ' + variety.name + ' 新日批次。';
+      } else {
+        hint.textContent = '将并入 ' + dateStr + ' ' + variety.name + ' 日批次（' + (lot.batch_no || '') +
+          '），当前剩余 ' + Number(lot.qty_remaining || 0).toFixed(3) + ' 吨，加权均价 ' +
+          ZY.money(lot.avg_price || 0) + ' 元/吨。';
+      }
+    }
+    vSel.addEventListener('change', refreshLotHint);
+
+    // ----------------------------- 拆车计算器 -----------------------------
+    var MAX_CAR_TONS = 40.00;
+    var MAX_CAR_FEN = 4000;
+    var splitCars = [];
+    var splitFilled = [];
+    var splitSaved = [];
+    var splitGroup = null;
+    var splitActiveIndex = null;
+    var splitSeq = 0;
+    var splitHintDefault = '在下方填写皮重范围后，可点“随机皮重”为普通检斤单生成皮重；填写总价款和单价后自动生成车辆清单，超过 40 吨拆车，40 吨以内显示 1 车并可直接点“填入数据”。总价款和总数量按实际填写值固定，最后一车用剩余金额反算单价；皮重只用于计算毛重，不计入金额。';
+    var splitHintSingle = '总净重不超过 40 吨，不拆车，显示 1 车；可点击“填入数据”把皮重、毛重、净重、单价带入检斤单。也可以直接点操作栏的“随机皮重”。';
+    var splitHintMulti = '数量超过 40 吨，已按单车 40 吨上限拆分。总价款和总数量按实际填写值固定，前几车按标准吨价算金额，最后一车用剩余金额反算单价，保证总金额和总重量都不变。皮重只用于计算毛重，不计入金额。';
+    var usedTaresCache = {};
+    var usedTaresPending = {};
+
+    function getUsedTares(dateStr) {
+      if (usedTaresCache[dateStr]) return Promise.resolve(usedTaresCache[dateStr]);
+      if (usedTaresPending[dateStr]) return usedTaresPending[dateStr];
+      var p = ZY.api('/api/raw/inbound/used-tares?date=' + encodeURIComponent(dateStr))
+        .then(function (res) {
+          var list = (res && res.tares) || [];
+          usedTaresCache[dateStr] = list;
+          delete usedTaresPending[dateStr];
+          return list;
+        })
+        .catch(function () {
+          delete usedTaresPending[dateStr];
+          return [];
+        });
+      usedTaresPending[dateStr] = p;
+      return p;
+    }
+    function invalidateUsedTares(dateStr) {
+      delete usedTaresCache[dateStr];
+      delete usedTaresPending[dateStr];
+    }
+
+    function splitCount(totalTons) {
+      if (!(totalTons > 0) || !isFinite(totalTons)) return 0;
+      var totalFen = Math.round(totalTons * 100);
+      if (totalFen <= MAX_CAR_FEN) return 1;
+      return Math.ceil(totalFen / MAX_CAR_FEN);
+    }
+    function genSplitWeights(totalTons, n) {
+      if (n <= 0) return [];
+      var totalFen = Math.round(totalTons * 100);
+      var rem = totalFen;
+      var weights = [];
+      for (var i = 1; i < n; i++) {
+        var left = n - i;
+        var lo = rem - MAX_CAR_FEN * left;
+        if (lo < 1) lo = 1;
+        var hi = rem - left;
+        if (hi > MAX_CAR_FEN) hi = MAX_CAR_FEN;
+        if (hi < lo) hi = lo;
+        var pick = lo + Math.floor(Math.random() * (hi - lo + 1));
+        if (pick > hi) pick = hi;
+        if (pick < lo) pick = lo;
+        weights.push(pick);
+        rem -= pick;
+      }
+      weights.push(rem);
+      return weights.map(function (fen) { return fen / 100; });
+    }
+    function normalizeTareRange(minRaw, maxRaw) {
+      var lo = numOrNull(minRaw);
+      var hi = numOrNull(maxRaw);
+      if (lo === null || hi === null) return null;
+      if (lo > hi) { var t = lo; lo = hi; hi = t; }
+      if (lo <= 0) lo = 0.01;
+      return [roundTo(lo, 2), roundTo(hi, 2)];
+    }
+    function tareInList(tare, list) {
+      for (var i = 0; i < list.length; i++) {
+        if (Math.abs(Number(list[i]) - tare) < 1e-6) return true;
+      }
+      return false;
+    }
+    function genSplitTares(n, minRaw, maxRaw, used) {
+      if (n <= 0) return [];
+      var range = normalizeTareRange(minRaw, maxRaw);
+      if (!range) {
+        var zeros = [];
+        for (var z = 0; z < n; z++) zeros.push(0);
+        return zeros;
+      }
+      var lo = range[0], hi = range[1];
+      var usedList = (used || []).map(Number);
+      var tares = [];
+      for (var i = 0; i < n; i++) {
+        var picked = null;
+        for (var attempt = 0; attempt < 800; attempt++) {
+          var v = roundTo(lo + Math.random() * (hi - lo), 2);
+          if (v < lo) v = lo;
+          if (v > hi) v = hi;
+          if (tareInList(v, tares) || tareInList(v, usedList)) continue;
+          picked = v;
+          break;
+        }
+        if (picked === null) {
+          picked = roundTo(lo + Math.random() * (hi - lo), 2);
+          if (picked < lo) picked = lo;
+          if (picked > hi) picked = hi;
+        }
+        tares.push(picked);
+        usedList.push(picked);
+      }
+      return tares;
+    }
+    function buildSplit(totalTons, tonPrice, minRaw, maxRaw, used, totalAmount) {
+      if (!(totalTons > 0) || !isFinite(totalTons)) return { error: '数量必须大于 0', cars: [] };
+      if (totalAmount === null || !isFinite(totalAmount) || totalAmount <= 0) return { error: '总价款必须大于 0', cars: [] };
+      if (!(tonPrice > 0) || !isFinite(tonPrice)) return { error: '标准吨价必须大于 0', cars: [] };
+      var n = splitCount(totalTons);
+      var weights = genSplitWeights(totalTons, n);
+      var tares = genSplitTares(n, minRaw, maxRaw, used);
+      var targetAmount = roundTo(totalAmount, 2);
+      var cars = [];
+      var acc = 0;
+      for (var i = 0; i < n; i++) {
+        var amount, unitPrice;
+        if (i < n - 1) {
+          amount = roundTo(weights[i] * tonPrice, 2);
+          unitPrice = roundTo(tonPrice, 2);
+        } else {
+          amount = roundTo(targetAmount - acc, 2);
+          unitPrice = weights[i] ? roundTo(amount / weights[i], 4) : 0;
+        }
+        if (i === n - 1 && amount <= 0) {
+          return { error: '总价款过低：最后一车金额为 ' + amount.toFixed(2) + '，请检查总价款或标准吨价', cars: [] };
+        }
+        acc = roundTo(acc + amount, 2);
+        cars.push({
+          car_no: i + 1,
+          tare: tares[i],
+          weight: roundTo(weights[i], 3),
+          unit_price: unitPrice,
+          amount: amount
+        });
+      }
+      return { cars: cars, n: n };
+    }
+    function makeSplitGroup() {
+      var d = new Date();
+      var ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+      var tail = String(Date.now() % 10000).padStart(4, '0');
+      return 'SPLIT-' + ymd + '-' + tail;
+    }
+    function setSplitInputsLocked(locked) {
+      ['calc_total', 'calc_jin_price', 'calc_qty', 'split_tare_min_edit', 'split_tare_max_edit', 'split_reroll_button', 'randomTareBtn', 'inbound_date', 'variety_id'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.disabled = !!locked;
+      });
+    }
+    function resetSplitState() {
+      splitCars = [];
+      splitFilled = [];
+      splitSaved = [];
+      splitActiveIndex = null;
+      splitGroup = null;
+      splitSeq++;
+      setSplitInputsLocked(false);
+      document.getElementById('split_hint').textContent = splitHintDefault;
+      document.getElementById('split_section').style.display = 'block';
+      renderSplitTable();
+    }
+    function splitHasSaved() {
+      return splitSaved.some(function (x) { return x; });
+    }
+    function splitAllSaved() {
+      return splitSaved.length > 0 && splitSaved.every(function (x) { return x; });
+    }
+    async function refreshSplitList() {
+      if (splitSaved && splitSaved.length && splitHasSaved()) {
+        if (!splitAllSaved()) return;
+        splitSaved = [];
+        splitFilled = [];
+        splitGroup = null;
+        splitActiveIndex = null;
+        setSplitInputsLocked(false);
+        document.getElementById('split_hint').textContent = splitHintDefault;
+      }
+      var qty = numOrNull(calcQtyEl.value);
+      var tonPrice = numOrNull(document.getElementById('calc_ton_price').value);
+      var totalAmount = numOrNull(document.getElementById('calc_total').value);
+      var section = document.getElementById('split_section');
+      section.style.display = 'block';
+      if (qty === null || qty <= 0 || totalAmount === null || totalAmount <= 0 ||
+          tonPrice === null || tonPrice <= 0) {
+        splitCars = [];
+        splitFilled = [];
+        splitSaved = [];
+        splitActiveIndex = null;
+        splitGroup = null;
+        document.getElementById('split_hint').textContent = splitHintDefault;
+        renderSplitTable();
+        return;
+      }
+      var seq = ++splitSeq;
+      var dateStr = dateEl.value;
+      var used = await getUsedTares(dateStr);
+      if (seq !== splitSeq) return;
+      var data = buildSplit(qty, tonPrice,
+        document.getElementById('split_tare_min_edit').value,
+        document.getElementById('split_tare_max_edit').value,
+        used, totalAmount);
+      if (data.error) {
+        splitCars = [];
+        splitFilled = [];
+        splitSaved = [];
+        splitActiveIndex = null;
+        splitGroup = null;
+        document.getElementById('split_hint').textContent = '拆车不可用：' + data.error;
+        section.style.display = 'block';
+        renderSplitTable();
+        return;
+      }
+      var cars = data.cars || [];
+      var isMulti = cars.length > 1;
+      if (isMulti) {
+        if (splitGroup === null) splitGroup = makeSplitGroup();
+        document.getElementById('split_hint').textContent = splitHintMulti;
+      } else {
+        // 40 吨以内不拆车，不写拆车分组，只保留单车填入数据能力
+        splitGroup = null;
+        document.getElementById('split_hint').textContent = splitHintSingle;
+      }
+      splitCars = cars;
+      splitFilled = splitCars.map(function () { return false; });
+      splitSaved = splitCars.map(function () { return false; });
+      splitActiveIndex = null;
+      renderSplitTable();
+    }
+    function renderSplitTable() {
+      var tbody = document.getElementById('split_tbody');
+      var rows = splitCars.length;
+      if (!rows) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无车辆清单</td></tr>';
+        document.getElementById('split_totals_label').textContent = '';
+        return;
+      }
+      var html = '';
+      var sumWeight = 0, sumAmount = 0;
+      splitCars.forEach(function (car, i) {
+        var saved = !!splitSaved[i];
+        var filled = !!splitFilled[i];
+        var cls = (saved || filled) ? 'split-row-filled' : '';
+        var priceText = i === rows - 1 ? Number(car.unit_price).toFixed(4) : Number(car.unit_price).toFixed(2);
+        sumWeight += Number(car.weight);
+        sumAmount += Number(car.amount);
+        html += '<tr class="' + cls + '">' +
+          '<td>' + car.car_no + '</td>' +
+          '<td>' + Number(car.tare).toFixed(2) + '</td>' +
+          '<td>' + Number(car.weight).toFixed(3) + '</td>' +
+          '<td>' + priceText + '</td>' +
+          '<td>' + Number(car.amount).toFixed(2) + '</td>' +
+          '<td><button type="button" class="btn btn-sm split-fill-btn" data-idx="' + i + '"' + (saved ? ' disabled' : '') + '>' +
+          (saved ? '已保存' : (filled ? '重新填入' : '填入数据')) + '</button></td>' +
+          '</tr>';
+      });
+      tbody.innerHTML = html;
+      document.getElementById('split_totals_label').textContent =
+        '合计：' + rows + ' 车　　合计车重：' + sumWeight.toFixed(3) + ' 吨　　合计金额：' + sumAmount.toFixed(2) + ' 元';
+    }
+    function clearSplitCurrentCar() {
+      document.getElementById('gross_weight').value = '0';
+      document.getElementById('tare_weight').value = '0';
+      document.getElementById('unit_price').value = '';
+      document.getElementById('jin_price').value = '';
+      updateCalc();
+    }
+    function fillSplitCar(index) {
+      if (index < 0 || index >= splitCars.length || splitSaved[index]) return;
+      for (var j = 0; j < splitFilled.length; j++) {
+        if (j !== index && splitFilled[j] && !splitSaved[j]) splitFilled[j] = false;
+      }
+      var car = splitCars[index];
+      var tareEl = document.getElementById('tare_weight');
+      var grossEl = document.getElementById('gross_weight');
+      var priceEl = document.getElementById('unit_price');
+      var isLast = index === splitCars.length - 1;
+      tareEl.value = Number(car.tare).toFixed(2);
+      grossEl.value = roundTo(Number(car.weight) + Number(car.tare), 3).toFixed(3);
+      priceEl.value = isLast ? Number(car.unit_price).toFixed(4) : Number(car.unit_price).toFixed(2);
+      splitActiveIndex = index;
+      splitFilled[index] = true;
+      onUnitPriceInput();
+      updateCalc();
+      renderSplitTable();
+      var form = document.getElementById('inboundForm');
+      if (form && form.scrollIntoView) {
+        try { form.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+      }
+    }
+    function matchSplitSavedIndex(gross, tare) {
+      var net = roundTo(gross - tare, 3);
+      var tare3 = roundTo(tare, 3);
+      for (var i = 0; i < splitCars.length; i++) {
+        if (Math.abs(splitCars[i].tare - tare3) < 1e-6 && Math.abs(splitCars[i].weight - net) < 1e-6) return i;
+      }
+      return null;
+    }
+    document.getElementById('split_tbody').addEventListener('click', function (e) {
+      var btn = e.target.closest ? e.target.closest('.split-fill-btn') : null;
+      if (!btn) return;
+      fillSplitCar(parseInt(btn.getAttribute('data-idx'), 10));
+    });
+    document.getElementById('split_reroll_button').addEventListener('click', function () {
+      if (splitHasSaved()) return;
+      splitGroup = null;
+      splitFilled = [];
+      splitSaved = [];
+      splitActiveIndex = null;
+      refreshSplitList();
+    });
+    async function randomizeTare() {
+      var minRaw = document.getElementById('split_tare_min_edit').value.trim();
+      var maxRaw = document.getElementById('split_tare_max_edit').value.trim();
+      if (numOrNull(minRaw) === null || numOrNull(maxRaw) === null) {
+        ZY.toast('请先在检斤计算器填写最小皮重和最大皮重');
+        return;
+      }
+      var range = normalizeTareRange(minRaw, maxRaw);
+      if (!range || !(range[1] > 0)) {
+        ZY.toast('最大皮重必须大于 0');
+        return;
+      }
+      var used = await getUsedTares(dateEl.value);
+      var tare = genSplitTares(1, range[0], range[1], used)[0];
+      document.getElementById('tare_weight').value = Number(tare).toFixed(2);
+      updateCalc();
+    }
+    document.getElementById('randomTareBtn').addEventListener('click', function () { randomizeTare(); });
+    ['split_tare_min_edit', 'split_tare_max_edit'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () {
+        if (splitHasSaved()) return;
+        refreshSplitList();
+      });
+    });
+    dateEl.addEventListener('change', function () {
+      refreshLotHint();
+      if (!splitHasSaved()) refreshSplitList();
+    });
+    vSel.addEventListener('change', function () {
+      refreshLotHint();
+    });
+
+    // ----------------------------- 最近入库记录 -----------------------------
     async function loadList() {
       var rows = await ZY.api('/api/raw/inbound');
       var html = '';
@@ -131,49 +565,140 @@
       document.getElementById('listBody').innerHTML = html || '<tr><td colspan="11" class="empty">暂无入库记录</td></tr>';
     }
     if (!mobile) await loadList();
+    document.getElementById('split_hint').textContent = splitHintDefault;
+    renderSplitTable();
+    await loadLots();
 
-    document.getElementById('inboundForm').addEventListener('submit', async function (e) {
-      e.preventDefault();
-      var btn = document.getElementById('saveBtn');
+    // ----------------------------- 清空与保存 -----------------------------
+    function clearForm(keepDateVariety) {
+      resetSplitState();
+      if (!keepDateVariety) {
+        dateEl.value = today;
+        vSel.value = '';
+      }
+      ['farmer_name', 'id_card', 'phone', 'address', 'gross_weight', 'tare_weight', 'unit_price', 'jin_price', 'manager', 'remark',
+       'calc_total', 'calc_jin_price', 'calc_qty'].forEach(function (id) {
+        document.getElementById(id).value = '';
+      });
+      document.getElementById('tare_weight').value = '0';
+      calcQtyManual = false;
+      updateCalc();
+      calcUpdate(true);
+      refreshLotHint();
+    }
+    document.getElementById('clearBtn').addEventListener('click', function () {
+      clearForm(false);
+      ZY.toast('已清空');
+    });
+
+    var saving = false;
+    async function doSave() {
+      if (saving) return;
       var payload = {
-        inbound_date: document.getElementById('inbound_date').value,
+        inbound_date: dateEl.value,
         variety_id: parseInt(vSel.value, 10),
         farmer_name: document.getElementById('farmer_name').value.trim(),
         id_card: document.getElementById('id_card').value.trim(),
         phone: document.getElementById('phone').value.trim(),
         address: document.getElementById('address').value.trim(),
-        gross_weight: ZY.num(document.getElementById('gross_weight').value),
-        tare_weight: ZY.num(document.getElementById('tare_weight').value),
-        unit_price: ZY.num(document.getElementById('unit_price').value),
+        gross_weight: roundTo(ZY.num(document.getElementById('gross_weight').value), 3),
+        tare_weight: roundTo(ZY.num(document.getElementById('tare_weight').value), 3),
+        unit_price: roundTo(numOrNull(document.getElementById('unit_price').value) || 0, 4),
         manager: document.getElementById('manager').value.trim(),
         handler: document.getElementById('handler').value.trim(),
         buyer: document.getElementById('buyer').value.trim(),
         remark: document.getElementById('remark').value.trim()
       };
+      var netWeight = roundTo(payload.gross_weight - payload.tare_weight, 3);
       if (!payload.variety_id) { ZY.toast('请选择原粮品种'); return; }
       if (!payload.farmer_name) { ZY.toast('请填写农户姓名'); return; }
       if (payload.gross_weight <= 0) { ZY.toast('毛重必须大于 0'); return; }
+      if (netWeight <= 0) { ZY.toast('净重必须大于 0，请检查毛重和皮重'); return; }
+      if (!payload.inbound_date || payload.inbound_date > today) { ZY.toast('入库日期不能为未来日期'); return; }
+      if (payload.unit_price <= 0) { ZY.toast('入库单价必须大于 0'); return; }
+      if (splitGroup && splitActiveIndex !== null && splitCars[splitActiveIndex]) {
+        var car = splitCars[splitActiveIndex];
+        if (Math.abs(payload.tare_weight - Number(car.tare)) > 0.0005 ||
+            Math.abs(netWeight - Number(car.weight)) > 0.0005 ||
+            Math.abs(payload.unit_price - Number(car.unit_price)) > 0.0005) {
+          ZY.toast('表单皮重、净重或单价已改动，请重新点击该车“填入数据”');
+          return;
+        }
+        payload.split_group = splitGroup;
+        payload.split_car_no = car.car_no;
+        payload.split_car_total = splitCars.length;
+        payload.split_amount = roundTo(Number(car.amount), 2);
+      }
+      var btn = document.getElementById('saveBtn');
+      saving = true;
       btn.disabled = true; btn.textContent = '保存中...';
       try {
+        var confirmDuplicate = false;
+        var confirmOver40 = false;
         var res = null;
-        try {
-          res = await ZY.api('/api/raw/inbound', { method: 'POST', json: payload });
-        } catch (ex1) {
-          if (ex1 && ex1.status === 409) {
-            if (!window.confirm(ex1.message + '\n\n点“确定”继续按相同皮重录入，点“取消”返回修改。')) throw ex1;
-            payload.confirm_duplicate_tare = true;
+        while (true) {
+          payload.confirm_duplicate_tare = confirmDuplicate;
+          payload.confirm_over_40 = confirmOver40;
+          try {
             res = await ZY.api('/api/raw/inbound', { method: 'POST', json: payload });
-          } else { throw ex1; }
+            break;
+          } catch (ex) {
+            if (ex && ex.status === 409 && ex.message && ex.message.indexOf('皮重') >= 0) {
+              if (confirmDuplicate) throw ex;
+              if (!window.confirm(ex.message + '\n\n点“确定”继续按相同皮重录入，点“取消”返回修改。')) {
+                var cancelErr = new Error('已取消保存'); cancelErr.cancelled = true; throw cancelErr;
+              }
+              confirmDuplicate = true;
+              continue;
+            }
+            if (ex && ex.status === 409 && ex.message && (ex.message.indexOf('40 吨') >= 0 || ex.message.indexOf('超过单车') >= 0)) {
+              if (confirmOver40) throw ex;
+              if (!window.confirm(ex.message + '\n\n点“确定”按这一车保存，点“取消”返回修改。')) {
+                var cancelErr2 = new Error('已取消保存'); cancelErr2.cancelled = true; throw cancelErr2;
+              }
+              confirmOver40 = true;
+              continue;
+            }
+            throw ex;
+          }
         }
-        ZY.toast('已入库：' + res.ticket_no);
-        ['gross_weight', 'tare_weight', 'unit_price', 'farmer_name', 'id_card', 'phone', 'address', 'remark'].forEach(function (id) {
-          var el = document.getElementById(id);
-          el.value = (id === 'tare_weight') ? '0' : '';
-        });
-        updateCalc();
+        var savedIdx = (splitGroup && splitCars.length > 1) ? matchSplitSavedIndex(payload.gross_weight, payload.tare_weight) : null;
+        if (savedIdx !== null) {
+          splitSaved[savedIdx] = true;
+          splitActiveIndex = null;
+          clearSplitCurrentCar();
+          renderSplitTable();
+          if (splitAllSaved()) {
+            setSplitInputsLocked(false);
+            document.getElementById('split_hint').textContent = '本组拆车已全部保存；修改总价款/数量可开始新拆分，或点击“清空”。';
+          } else {
+            setSplitInputsLocked(true);
+            document.getElementById('split_hint').textContent = '本组已保存部分车辆，总价款、数量、品种、日期与皮重范围已锁定；请完成剩余车辆或点击“清空”重新开始。';
+          }
+          var splitSec = document.getElementById('split_section');
+          if (splitSec && splitSec.scrollIntoView) {
+            setTimeout(function () {
+              try { splitSec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+            }, 120);
+          }
+          invalidateUsedTares(payload.inbound_date);
+        } else {
+          invalidateUsedTares(payload.inbound_date);
+          clearForm(true);
+        }
+        await loadLots();
         if (!mobile) await loadList();
-      } catch (ex) { ZY.toast(ex.message); }
-      btn.disabled = false; btn.textContent = '保存检斤入库';
+        ZY.toast('已入库：' + (res && res.ticket_no ? res.ticket_no : ''));
+      } catch (ex) {
+        if (!ex || !ex.cancelled) ZY.toast(ex && ex.message ? ex.message : '保存失败');
+      } finally {
+        saving = false;
+        btn.disabled = false; btn.textContent = '保存检斤入库';
+      }
+    }
+    document.getElementById('inboundForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      doSave();
     });
   } catch (e) { ZY.toast(e.message); }
 })();

@@ -78,7 +78,7 @@ class ProductionPage(BasePage):
         self.standard_combo = QComboBox()
         self.standard_combo.addItem("GB/T19266", "GB/T19266")
         self.standard_combo.addItem("GB/T1354", "GB/T1354")
-        self.grade_edit = QLineEdit("一等")
+        self.grade_edit = QLineEdit("优质一等")
         self.eagle_check = QCheckBox("使用鹰标")
         self.quality_manager_edit = QLineEdit()
         self.remark_edit = QLineEdit()
@@ -390,7 +390,7 @@ class ProductionPage(BasePage):
             if self.standard_combo.itemData(i) == std:
                 self.standard_combo.setCurrentIndex(i)
                 break
-        self.grade_edit.setText(product.get("quality_grade") or "一等")
+        self.grade_edit.setText(product.get("quality_grade") or "优质一等")
         self.eagle_check.setChecked(bool(product.get("eagle_mark")))
 
     def _pick_lot(self, group):

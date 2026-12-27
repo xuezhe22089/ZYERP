@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS products (
     spec_kg REAL NOT NULL,
     standard TEXT NOT NULL DEFAULT 'GB/T1354',
     eagle_mark INTEGER NOT NULL DEFAULT 0,
-    quality_grade TEXT NOT NULL DEFAULT '一等',
+    quality_grade TEXT NOT NULL DEFAULT '优质一等',
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     UNIQUE(name, spec_kg)

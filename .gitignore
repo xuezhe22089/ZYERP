@@ -29,3 +29,9 @@ tools/chrome-ui-profile/
 tools/*_scratch/
 tools/review_out/
 tools/ui_shots/
+tools/chrome-mobile-profile/
+tools/mobile_shots/
+
+# 验收脚本生成的证据（每次运行自动重建）
+acceptance_evidence.json
+acceptance_evidence/

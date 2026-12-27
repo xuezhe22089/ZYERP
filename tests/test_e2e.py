@@ -677,6 +677,11 @@ def main():
     check(all(f["shippable"] in (True, False) for f in finished), "手机端批次含 shippable 标志")
     status, _, data = mob.post("/api/raw/inbound", dict(inbound_base, farmer_name="手机录入农户", gross_weight=3.0, tare_weight=0.05))
     check(status == 200 and data.get("ok"), "手机端管理员可保存原粮检斤入库")
+    status, _, data = mob.get("/api/raw/inbound/used-tares?date=" + today)
+    check(status == 200 and any(abs(float(x) - 0.05) < 1e-6 for x in data.get("tares", [])),
+          "手机端可读取某日已用皮重（供拆车避重）")
+    status, _, data = mob.get("/api/raw/inbound/used-tares?date=bad-date")
+    check(status == 400, "手机端已用皮重接口拒绝非法日期")
 
     out_mob = Client(user_agent=MOBILE_UA)
     status, _, data = out_mob.post("/api/login", {"username": "out1", "password": "123456"})

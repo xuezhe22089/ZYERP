@@ -205,9 +205,13 @@ class InboundPage(BasePage):
         self.save_continue_button.clicked.connect(self.on_save_continue)
         self.clear_button = QPushButton("清空")
         self.clear_button.clicked.connect(self._clear_form)
+        self.random_tare_button = QPushButton("随机皮重")
+        self.random_tare_button.clicked.connect(self._randomize_tare)
+        self.random_tare_button.setToolTip("按检斤计算器里填好的皮重范围随机生成一个皮重，不需要填写总价款和单价")
         btn_row.addWidget(self.save_button)
         btn_row.addWidget(self.save_continue_button)
         btn_row.addWidget(self.clear_button)
+        btn_row.addWidget(self.random_tare_button)
         btn_row.addStretch(1)
 
         form_layout.addWidget(self.lot_hint_label)
@@ -354,10 +358,12 @@ class InboundPage(BasePage):
         sp_layout.setContentsMargins(0, theme.SPACE_SM, 0, 0)
         sp_layout.setSpacing(theme.SPACE_SM)
 
-        self.split_hint = QLabel("数量超过 40 吨时按单车 40 吨上限拆分。总价款和总数量按实际填写值固定，前几车按标准吨价算金额，最后一车用剩余金额反算单价，保证总金额和总重量都不变。皮重只用于计算毛重，不计入金额。")
+        self.split_hint = QLabel("在下方填写皮重范围后，可点“随机皮重”为普通检斤单生成皮重；填写总价款和单价后自动生成车辆清单，超过 40 吨拆车，40 吨以内显示 1 车并可直接点“填入数据”。总价款和总数量按实际填写值固定，最后一车用剩余金额反算单价；皮重只用于计算毛重，不计入金额。")
         self.split_hint.setProperty("typ", "caption")
         self.split_hint.setWordWrap(True)
         self._split_hint_default = self.split_hint.text()
+        self._split_hint_single = "总净重不超过 40 吨，不拆车，显示 1 车；可点击“填入数据”把皮重、毛重、单价带入检斤单。也可以直接点表单下方的“随机皮重”。"
+        self._split_hint_multi = "数量超过 40 吨，已按单车 40 吨上限拆分。总价款和总数量按实际填写值固定，前几车按标准吨价算金额，最后一车用剩余金额反算单价，保证总金额和总重量都不变。皮重只用于计算毛重，不计入金额。"
         sp_layout.addWidget(self.split_hint)
 
         range_row = QHBoxLayout()
@@ -411,7 +417,7 @@ class InboundPage(BasePage):
         self.split_reroll_button.clicked.connect(self._reroll_split)
 
         layout.addWidget(self.split_section)
-        self.split_section.setVisible(False)
+        self.split_section.setVisible(True)
 
     def _make_split_group(self):
         date_compact = self.inbound_date.date().toString("yyyyMMdd")
@@ -419,19 +425,31 @@ class InboundPage(BasePage):
 
     def _fetch_used_tares(self, date_str):
         try:
-            rows = self.api.get(
-                "/api/raw/inbound",
-                params={"start_date": date_str, "end_date": date_str},
-            ) or []
+            data = self.api.get(
+                "/api/raw/inbound/used-tares",
+                params={"date": date_str},
+            ) or {}
+            tares = [round(float(x), 3) for x in (data.get("tares") or [])]
         except ApiError:
-            rows = []
-        tares = []
-        for row in rows:
-            try:
-                tares.append(round(float(row.get("tare_weight", 0) or 0), 3))
-            except (TypeError, ValueError):
-                continue
+            tares = []
         return tares
+
+    def _randomize_tare(self):
+        """按检斤计算器里的皮重范围给普通检斤单随机一个皮重。"""
+        min_raw = self.split_tare_min_edit.text().strip()
+        max_raw = self.split_tare_max_edit.text().strip()
+        tare_min = _parse_num(min_raw)
+        tare_max = _parse_num(max_raw)
+        if tare_min is None or tare_max is None:
+            self.status_message.emit("请先在检斤计算器填写最小皮重和最大皮重")
+            return
+        rng = split_calc.normalize_tare_range(tare_min, tare_max)
+        if rng is None or rng[1] <= 0:
+            self.status_message.emit("最大皮重必须大于 0")
+            return
+        used = self._fetch_used_tares(self.inbound_date.date().toString("yyyy-MM-dd"))
+        tare = split_calc.gen_split_tares(1, rng[0], rng[1], used_tares=used)[0]
+        self.tare_edit.setValue(float(tare))
 
     def _reroll_split(self):
         if any(getattr(self, "_split_saved", [])):
@@ -444,7 +462,7 @@ class InboundPage(BasePage):
         for widget in (
             self.calc_total_edit, self.calc_jin_price_edit, self.calc_qty_edit,
             self.split_tare_min_edit, self.split_tare_max_edit, self.split_reroll_button,
-            self.inbound_date, self.variety_combo,
+            self.random_tare_button, self.inbound_date, self.variety_combo,
         ):
             widget.setEnabled(not locked)
 
@@ -458,7 +476,7 @@ class InboundPage(BasePage):
         if hasattr(self, "split_hint"):
             self.split_hint.setText(self._split_hint_default)
         if hasattr(self, "split_section"):
-            self.split_section.setVisible(False)
+            self.split_section.setVisible(True)
         if hasattr(self, "split_table"):
             self._render_split_table()
 
@@ -479,7 +497,8 @@ class InboundPage(BasePage):
         qty = _parse_num(self.calc_qty_edit.text())
         ton_price = _parse_num(self.calc_ton_price_edit.text())
         total_amount = _parse_num(self.calc_total_edit.text())
-        if (qty is None or qty <= 40.00
+        self.split_section.setVisible(True)
+        if (qty is None or qty <= 0
                 or total_amount is None or total_amount <= 0
                 or ton_price is None or ton_price <= 0):
             self._split_cars = []
@@ -488,7 +507,6 @@ class InboundPage(BasePage):
             self._split_active_index = None
             self._split_group = None
             self.split_hint.setText(self._split_hint_default)
-            self.split_section.setVisible(False)
             self._render_split_table()
             return
 
@@ -508,22 +526,23 @@ class InboundPage(BasePage):
             self._split_active_index = None
             self._split_group = None
             self.split_hint.setText("拆车不可用：%s" % data["error"])
-            self.split_section.setVisible(True)
             self._render_split_table()
             return
-        self.split_hint.setText(self._split_hint_default)
-        if self._split_group is None:
-            self._split_group = self._make_split_group()
-        self._split_cars = data["cars"]
-        self._split_filled = [False] * len(self._split_cars)
-        self._split_saved = [False] * len(self._split_cars)
+        cars = data.get("cars") or []
+        is_multi = len(cars) > 1
+        if is_multi:
+            if self._split_group is None:
+                self._split_group = self._make_split_group()
+            self.split_hint.setText(self._split_hint_multi)
+        else:
+            # 40 吨以内不拆车，不写拆车分组，只保留单车填入数据能力
+            self._split_group = None
+            self.split_hint.setText(self._split_hint_single)
+        self._split_cars = cars
+        self._split_filled = [False] * len(cars)
+        self._split_saved = [False] * len(cars)
         self._split_active_index = None
-        was_visible = self.split_section.isVisible()
-        self.split_section.setVisible(True)
         self._render_split_table()
-        if not was_visible:
-            QTimer.singleShot(0, self._scroll_split_into_view)
-            QTimer.singleShot(80, self._scroll_split_into_view)
 
     def _scroll_split_into_view(self):
         if self.split_section.isVisible():
@@ -1039,7 +1058,7 @@ class InboundPage(BasePage):
         saved_variety = self.variety_combo.currentData()
         gross = round(self.gross_edit.value(), 3)
         tare = round(self.tare_edit.value(), 3)
-        saved_idx = self._match_split_saved_index(gross, tare) if self._split_cars else None
+        saved_idx = self._match_split_saved_index(gross, tare) if (self._split_group and self._split_cars) else None
         if saved_idx is not None:
             self._split_saved[saved_idx] = True
             self._split_active_index = None

@@ -160,6 +160,17 @@ async function main() {
   check((await ev("document.getElementById('listBody').textContent")).includes('五常大米 稻花香2号'), '生产列表显示产品名称');
   await shot('04_production');
 
+  // 给新生产的成品批次签发合格检验报告，出库页才允许选择
+  const signed = await ev("(async function(){" +
+    "var lots=await (await fetch('/api/finished-lots?only_available=1')).json();" +
+    "var lot=lots[lots.length-1];" +
+    "var r1=await (await fetch('/api/inspection-reports',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({finished_lot_id:lot.id,action:'draft',items:[]})})).json();" +
+    "var items=Array.from({length:12},function(_,i){return {line_no:i+1,measured_value:'0.01',conclusion:'合格'};});" +
+    "var r2=await (await fetch('/api/inspection-reports/'+r1.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sign',items:items})})).json();" +
+    "return (r2.report_status||'')+'/'+(r2.result||'');" +
+  "})()");
+  check(signed === '已签发/合格', '生产批次签发合格检验报告');
+
   // 出库单
   await nav('/outbound');
   await waitFor("document.querySelectorAll('.line-product').length === 1 && document.querySelector('.line-product').options.length >= 2", '出库页产品下拉加载');
