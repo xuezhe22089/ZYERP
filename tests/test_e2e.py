@@ -159,6 +159,15 @@ def main():
     }
     status, _, data = admin.post("/api/raw/inbound", inbound_base)
     check(status == 200 and data["ticket_no"].startswith("JJ" + today.replace("-", "")), "第一张检斤单入库成功")
+    inbound_ticket_id = data.get("ticket_id")
+    check(isinstance(inbound_ticket_id, int), "入库接口返回检斤单 ID 用于打印")
+    status, _, content = admin.request("GET", "/print/inbound/%d" % inbound_ticket_id, raw=True)
+    ticket_html = content.decode("utf-8")
+    check(
+        status == 200 and "入库检斤单" in ticket_html and "测试农户" in ticket_html
+        and "/static/seal.png" in ticket_html and "window.print" in ticket_html,
+        "原粮入库检斤单网页打印页含原表版式和印章",
+    )
     inbound2 = dict(inbound_base)
     inbound2["gross_weight"] = 2.0
     inbound2["tare_weight"] = 0.0
@@ -651,6 +660,8 @@ def main():
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问系统管理被重定向到录入页")
     status, _, body = mob.request("GET", "/print/%d" % order_id, raw=True)
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问出库单打印页被重定向到录入页")
+    status, _, body = mob.request("GET", "/print/inbound/%d" % inbound_ticket_id, raw=True)
+    check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检斤单打印页被重定向到录入页")
     status, _, body = mob.request("GET", "/inspection", raw=True)
     check(status == 200 and "原粮检斤入库" in body.decode("utf-8"), "手机访问检验页被重定向到录入页")
     for path, label in [
