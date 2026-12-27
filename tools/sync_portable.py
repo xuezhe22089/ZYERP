@@ -10,6 +10,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DST = os.path.join(ROOT, "dist", "ZYERP绿色便携版")
 FILES = [
     "main.py",
+    "common.py",
+    "auth.py",
+    "schemas.py",
     "database.py",
     "inspection_api.py",
     "excel_export.py",

@@ -22,6 +22,9 @@ import harness  # noqa: E402
 
 REQUIRED_FILES = [
     "main.py",
+    "common.py",
+    "auth.py",
+    "schemas.py",
     "database.py",
     "inspection_api.py",
     "excel_export.py",
