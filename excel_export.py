@@ -1,7 +1,9 @@
+import base64
 import io
 import zipfile
 from datetime import datetime
 from html import escape
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1495,3 +1497,170 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
         "keeper": escape(order.get("keeper") or ""),
     }
     return html
+
+
+PRINT_SEAL_PATH = Path(__file__).resolve().parent / "static" / "seal.png"
+
+
+def _print_seal_data_uri():
+    try:
+        raw = PRINT_SEAL_PATH.read_bytes()
+        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    except OSError:
+        return ""
+
+
+def _print_num(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fmt_print_number(value, digits=2, thousands=False):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return escape(str(value or ""))
+    pattern = (",.%df" if thousands else ".%df") % digits
+    return format(number, pattern)
+
+
+def render_print_ticket(ticket, company_name="五常市志盈米业有限公司", for_web=True):
+    """原粮入库检斤单打印页，按原 Excel「检斤单」版式（含公司印章）生成。"""
+    ticket = ticket or {}
+    date_value = ticket.get("inbound_date") or ""
+    if isinstance(date_value, datetime):
+        date_text = date_value.strftime("%Y-%m-%d")
+    else:
+        date_text = str(date_value)
+
+    net_value = _print_num(ticket.get("net_weight"))
+    amount_value = _print_num(ticket.get("amount"))
+    if net_value > 0 and amount_value > 0:
+        unit_value = amount_value / net_value
+    else:
+        unit_value = _print_num(ticket.get("unit_price"))
+
+    title_text = "志盈米业入库检斤单"
+    ticket_no = str(ticket.get("ticket_no") or "")
+    seal_src = "/static/seal.png" if for_web else _print_seal_data_uri()
+
+    if for_web:
+        page_css = """
+@page { size: A4 portrait; margin: 15mm 18mm; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
+.toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
+.toolbar button { padding: 8px 18px; font-size: 14px; border: 0; border-radius: 8px; background: #1f7a4d; color: #fff; cursor: pointer; }
+.sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 15mm 18mm; box-shadow: 0 2px 12px rgba(0, 0, 0, .08); }
+@media print {
+  body { background: #fff; padding: 0; }
+  .toolbar { display: none; }
+  .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+}
+"""
+        toolbar_html = (
+            '<div class="toolbar"><span>检斤单预览' + ((" · " + escape(ticket_no)) if ticket_no else "") +
+            '</span><button type="button" onclick="window.print()">打印</button></div>'
+        )
+    else:
+        page_css = """
+body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "SimSun", "宋体", serif; }
+.sheet { width: 100%; margin: 0; padding: 0; }
+"""
+        toolbar_html = ""
+
+    shared_css = """
+h1 { text-align: center; font-size: 20pt; font-weight: 700; margin: 0 0 8px; line-height: 1.35; letter-spacing: 1px; font-family: "SimSun", "宋体", serif; }
+table.form { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
+table.form td { border: 1px solid #000; height: 33px; padding: 2px 6px; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+table.form td.lbl { font-weight: 700; }
+table.form td.left { text-align: left; padding-left: 14px; }
+table.form td.idcard { font-size: 10.5pt; }
+table.form td.amount { padding-right: 26px; }
+table.lower { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.lower td { border: 0; padding: 0; vertical-align: top; }
+table.sign { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; margin-top: 10px; }
+table.sign td { border: 0; height: 26px; padding: 0 2px; vertical-align: middle; }
+table.sign td.sig-lbl { font-weight: 700; }
+.gap { height: 54px; line-height: 54px; font-size: 1px; }
+.address { font-size: 11pt; line-height: 1.7; padding-left: 2px; word-wrap: break-word; }
+.seal-cell { text-align: center; }
+.seal-cell img { width: 152px; height: 156px; }
+"""
+
+    body_html = """
+<div class="sheet">
+  <h1>%s</h1>
+  <table class="form" width="100%%" cellspacing="0" cellpadding="0">
+    <colgroup>
+      <col style="width:12.16%%"><col style="width:17.12%%"><col style="width:13.77%%">
+      <col style="width:23.33%%"><col style="width:13.03%%"><col style="width:20.59%%">
+    </colgroup>
+    <tr>
+      <td class="lbl">品种</td>
+      <td colspan="3" class="left">%s</td>
+      <td class="lbl">日期</td>
+      <td>%s</td>
+    </tr>
+    <tr>
+      <td class="lbl">姓　名</td><td>%s</td>
+      <td class="lbl">身份证号</td><td class="idcard">%s</td>
+      <td class="lbl">电话号</td><td>%s</td>
+    </tr>
+    <tr>
+      <td class="lbl">毛重（吨）</td><td>%s</td>
+      <td class="lbl">皮重（吨）</td><td>%s</td>
+      <td class="lbl">净重（吨）</td><td>%s</td>
+    </tr>
+    <tr>
+      <td class="lbl">单价（元）</td><td>%s</td>
+      <td class="lbl">金额（元）</td><td colspan="3" class="amount">%s</td>
+    </tr>
+  </table>
+  <table class="lower" width="100%%" cellspacing="0" cellpadding="0">
+    <tr>
+      <td width="76%%" valign="top">
+        <table class="sign" width="100%%" cellspacing="0" cellpadding="0">
+          <tr>
+            <td class="sig-lbl" style="text-align:left">负责人：</td>
+            <td style="text-align:left">%s</td>
+            <td class="sig-lbl" style="text-align:right">经手人：</td>
+            <td style="text-align:left">%s</td>
+          </tr>
+        </table>
+        <div class="gap">&nbsp;</div>
+        <div class="address">地址：%s</div>
+      </td>
+      <td width="24%%" class="seal-cell" valign="top">
+        <img src="%s" width="152" height="156" alt="公司印章">
+      </td>
+    </tr>
+  </table>
+</div>
+""" % (
+        escape(title_text),
+        escape(str(ticket.get("variety_name") or "")),
+        escape(date_text),
+        escape(str(ticket.get("farmer_name") or "")),
+        escape(str(ticket.get("id_card") or "")),
+        escape(str(ticket.get("phone") or "")),
+        _fmt_print_number(ticket.get("gross_weight"), 2),
+        _fmt_print_number(ticket.get("tare_weight"), 2),
+        _fmt_print_number(ticket.get("net_weight"), 2),
+        _fmt_print_number(unit_value, 2),
+        _fmt_print_number(ticket.get("amount"), 2, thousands=True),
+        escape(str(ticket.get("manager") or "")),
+        escape(str(ticket.get("handler") or "")),
+        escape(str(ticket.get("address") or "")),
+        seal_src,
+    )
+
+    return (
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<title>入库检斤单' + ((" " + escape(ticket_no)) if ticket_no else "") + '</title>\n'
+        '<style>' + page_css + shared_css + '</style>\n</head>\n<body>\n' +
+        toolbar_html + body_html + '</body>\n</html>'
+    )
