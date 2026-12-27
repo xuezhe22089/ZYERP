@@ -24,6 +24,85 @@ DEFAULT_VARIETIES = [
     ("绥粳18", 0.62),
 ]
 
+DEFAULT_STANDARDS = [
+    ("GB/T19266", "GB/T19266-2024"),
+    ("GB/T1354", "GB/T1354-2018"),
+]
+
+
+def guess_standard_basis(name):
+    """没有单独维护检验依据时，按常见执行标准名给出默认检验依据。"""
+    text = (name or "").strip().upper()
+    if text == "GB/T19266":
+        return "GB/T19266-2024"
+    if text == "GB/T1354":
+        return "GB/T1354-2018"
+    return (name or "").strip()
+
+
+def default_quality_grade_for_standard(name):
+    """生产管理按执行标准自动带出的质量等级。"""
+    text = (name or "").strip().upper().replace(" ", "")
+    if "19266" in text:
+        return "优质一等"
+    if "1354" in text:
+        return "一级"
+    return ""
+
+
+def standard_basis(conn, name):
+    """优先读取执行标准表维护的检验依据，未配置时回退到默认规则。"""
+    row = conn.execute("SELECT basis FROM standards WHERE name=?", (name or "",)).fetchone()
+    if row is not None and (row["basis"] or "").strip():
+        return row["basis"].strip()
+    return guess_standard_basis(name)
+
+
+def ensure_standard_exists(conn, name):
+    row = conn.execute("SELECT id FROM standards WHERE name=?", ((name or "").strip(),)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=400, detail="执行标准不存在，请先在系统管理维护执行标准")
+    return row["id"]
+
+
+def _ensure_standards(conn):
+    """首次升级时初始化执行标准库，并把已有数据里出现过的标准补录进来。"""
+    count = conn.execute("SELECT COUNT(*) AS c FROM standards").fetchone()["c"]
+    now = now_str()
+    if count == 0:
+        for name, basis in DEFAULT_STANDARDS:
+            conn.execute(
+                "INSERT OR IGNORE INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
+                (name, basis, now),
+            )
+    existing = {
+        r["name"] for r in conn.execute("SELECT name FROM standards").fetchall()
+    }
+    tables = [
+        "products",
+        "production_records",
+        "finished_lots",
+        "inspection_reports",
+        "order_items",
+        "sales_records",
+    ]
+    for table in tables:
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT standard FROM %s WHERE TRIM(COALESCE(standard, '')) <> ''" % table
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        for row in rows:
+            name = (row["standard"] or "").strip()
+            if name and name not in existing:
+                conn.execute(
+                    "INSERT INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
+                    (name, guess_standard_basis(name), now),
+                )
+                existing.add(name)
+
+
 DEFAULT_SETTINGS = {
     "company_name": "五常市志盈米业有限公司",
     "default_quality_manager": "许国庆",
@@ -107,6 +186,13 @@ CREATE TABLE IF NOT EXISTS raw_varieties (
     name TEXT NOT NULL UNIQUE,
     yield_rate REAL NOT NULL,
     active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS standards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    basis TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS products (
@@ -425,6 +511,7 @@ def init_db():
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQL)
         _migrate(conn)
+        _ensure_standards(conn)
 
         for name, rate in DEFAULT_VARIETIES:
             row = conn.execute("SELECT id FROM raw_varieties WHERE name=?", (name,)).fetchone()

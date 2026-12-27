@@ -88,7 +88,9 @@ def _business_date_or_400(value, field_name, fallback=""):
 # ----------------------------- 共享函数（契约 3.1） -----------------------------
 
 
-def default_basis_for_standard(standard):
+def default_basis_for_standard(standard, conn=None):
+    if conn is not None:
+        return database.standard_basis(conn, standard)
     text = standard or ""
     if "19266" in text:
         return "GB/T19266-2024"
@@ -409,7 +411,7 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
             "sampling_qty": "",
             "sampling_base": "",
             "inspector": settings.get("inspection_inspector", ""),
-            "inspection_basis": default_basis_for_standard(lot["standard"]),
+            "inspection_basis": default_basis_for_standard(lot["standard"], conn),
             "conclusion": "",
             "approver": settings.get("inspection_approver", ""),
             "issue_date": today,
@@ -514,7 +516,7 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
                 payload.sampling_qty.strip(),
                 payload.sampling_base.strip(),
                 payload.inspector.strip() or settings.get("inspection_inspector", ""),
-                payload.inspection_basis.strip() or default_basis_for_standard(lot["standard"]),
+                payload.inspection_basis.strip() or default_basis_for_standard(lot["standard"], conn),
                 conclusion, status, result, approver, issue_date, "",
                 user["id"], user["username"], now, now,
             ),

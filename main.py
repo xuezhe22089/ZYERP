@@ -24,7 +24,7 @@ COOKIE_NAME = "zyerp_session"
 
 database.init_db()
 
-app = FastAPI(title="志盈米业进销存 ERP", version="0.1.1")
+app = FastAPI(title="志盈米业进销存 ERP", version="0.1.2")
 app.include_router(inspection_api.router)
 
 
@@ -59,6 +59,7 @@ MOBILE_ALLOWED_API = {
     ("GET", "/api/me"),
     ("POST", "/api/change-password"),
     ("GET", "/api/settings"),
+    ("GET", "/api/standards"),
     ("GET", "/api/raw-varieties"),
     ("GET", "/api/products"),
     ("GET", "/api/raw/lots"),
@@ -349,6 +350,16 @@ class ProductUpdateIn(BaseModel):
     active: Optional[bool] = None
 
 
+class StandardIn(BaseModel):
+    name: str
+    basis: str = ""
+
+
+class StandardUpdateIn(BaseModel):
+    name: Optional[str] = None
+    basis: Optional[str] = None
+
+
 class UserUpdateIn(BaseModel):
     display_name: Optional[str] = None
     role: Optional[str] = None
@@ -450,7 +461,7 @@ def logout(request: Request):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "app": "zyerp", "version": "0.1.1", "db": database.db_info()}
+    return {"ok": True, "app": "zyerp", "version": "0.1.2", "db": database.db_info()}
 
 
 @app.get("/api/me")
@@ -660,6 +671,121 @@ def update_raw_variety(variety_id: int, payload: VarietyUpdateIn, user: Dict[str
     return {"ok": True, "variety": result}
 
 
+@app.get("/api/standards")
+def list_standards(user: Dict[str, Any] = Depends(get_current_user)):
+    conn = database.connect()
+    try:
+        rows = conn.execute(
+            """SELECT s.*,
+                      (SELECT COUNT(*) FROM products p WHERE p.standard=s.name) AS product_count,
+                      (SELECT COUNT(*) FROM production_records WHERE standard=s.name) +
+                      (SELECT COUNT(*) FROM finished_lots WHERE standard=s.name) +
+                      (SELECT COUNT(*) FROM inspection_reports WHERE standard=s.name) +
+                      (SELECT COUNT(*) FROM order_items WHERE standard=s.name) +
+                      (SELECT COUNT(*) FROM sales_records WHERE standard=s.name) AS record_count
+               FROM standards s ORDER BY s.id"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/standards")
+def create_standard(payload: StandardIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请填写执行标准名称")
+    if len(name) > 50:
+        raise HTTPException(status_code=400, detail="执行标准名称不能超过 50 个字")
+    basis = payload.basis.strip() or database.guess_standard_basis(name)
+    with database.tx() as conn:
+        exists = conn.execute("SELECT id FROM standards WHERE name=?", (name,)).fetchone()
+        if exists is not None:
+            raise HTTPException(status_code=400, detail="执行标准已存在")
+        cur = conn.execute(
+            "INSERT INTO standards(name, basis, created_at) VALUES (?, ?, ?)",
+            (name, basis, database.now_str()),
+        )
+        database.log_action(conn, user, "新增执行标准", "%s（%s）" % (name, basis))
+        row = conn.execute("SELECT * FROM standards WHERE id=?", (cur.lastrowid,)).fetchone()
+    return {"ok": True, "standard": dict(row)}
+
+
+@app.put("/api/standards/{standard_id}")
+def update_standard(standard_id: int, payload: StandardUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    with database.tx() as conn:
+        target = conn.execute("SELECT * FROM standards WHERE id=?", (standard_id,)).fetchone()
+        if target is None:
+            raise HTTPException(status_code=404, detail="执行标准不存在")
+        old_name = target["name"]
+        old_basis = target["basis"] or database.guess_standard_basis(old_name)
+        new_name = old_name
+        if payload.name is not None:
+            new_name = payload.name.strip()
+            if not new_name:
+                raise HTTPException(status_code=400, detail="请填写执行标准名称")
+            if len(new_name) > 50:
+                raise HTTPException(status_code=400, detail="执行标准名称不能超过 50 个字")
+        new_basis = old_basis
+        if payload.basis is not None:
+            new_basis = payload.basis.strip() or database.guess_standard_basis(new_name)
+        if payload.basis is None and new_name != old_name and not target["basis"]:
+            new_basis = database.guess_standard_basis(new_name)
+
+        if new_name != old_name:
+            dup = conn.execute(
+                "SELECT id FROM standards WHERE name=? AND id<>?", (new_name, target["id"])
+            ).fetchone()
+            if dup is not None:
+                raise HTTPException(status_code=400, detail="执行标准已存在")
+
+        counts = {}
+        if new_name != old_name:
+            if old_basis and new_basis != old_basis:
+                cur = conn.execute(
+                    """UPDATE inspection_reports SET inspection_basis=?
+                       WHERE standard=? AND inspection_basis=?""",
+                    (new_basis, old_name, old_basis),
+                )
+                counts["inspection_basis"] = cur.rowcount
+            for table in (
+                "products",
+                "production_records",
+                "finished_lots",
+                "inspection_reports",
+                "order_items",
+                "sales_records",
+            ):
+                cur = conn.execute(
+                    "UPDATE %s SET standard=? WHERE standard=?" % table,
+                    (new_name, old_name),
+                )
+                counts[table] = cur.rowcount
+            conn.execute(
+                "UPDATE standards SET name=?, basis=? WHERE id=?",
+                (new_name, new_basis, target["id"]),
+            )
+            database.log_action(conn, user, "修改执行标准", "%s -> %s（全局同步）" % (old_name, new_name))
+        else:
+            if old_basis and new_basis != old_basis:
+                cur = conn.execute(
+                    """UPDATE inspection_reports SET inspection_basis=?
+                       WHERE standard=? AND inspection_basis=?""",
+                    (new_basis, new_name, old_basis),
+                )
+                counts["inspection_basis"] = cur.rowcount
+            conn.execute(
+                "UPDATE standards SET basis=? WHERE id=?",
+                (new_basis, target["id"]),
+            )
+            database.log_action(conn, user, "修改执行标准依据", "%s：%s -> %s" % (new_name, old_basis, new_basis))
+
+        row = conn.execute("SELECT * FROM standards WHERE id=?", (target["id"],)).fetchone()
+    return {"ok": True, "standard": dict(row), "updated": counts}
+
+
 @app.get("/api/products")
 def list_products(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
@@ -686,9 +812,11 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="请填写产品名称")
-    if payload.standard not in ("GB/T19266", "GB/T1354"):
-        raise HTTPException(status_code=400, detail="执行标准只能是 GB/T19266 或 GB/T1354")
+    standard = payload.standard.strip() or "GB/T1354"
+    if not standard:
+        raise HTTPException(status_code=400, detail="请选择执行标准")
     with database.tx() as conn:
+        database.ensure_standard_exists(conn, standard)
         exists = conn.execute(
             "SELECT id FROM products WHERE name=? AND spec_kg=?", (name, round(payload.spec_kg, 2))
         ).fetchone()
@@ -700,7 +828,7 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
             (
                 name,
                 round(payload.spec_kg, 2),
-                payload.standard,
+                standard,
                 1 if payload.eagle_mark else 0,
                 payload.quality_grade.strip() or "优质一等",
                 database.now_str(),
@@ -729,9 +857,10 @@ def update_product(product_id: int, payload: ProductUpdateIn, user: Dict[str, An
             new_spec = round(float(payload.spec_kg), 2)
         new_standard = target["standard"]
         if payload.standard is not None:
-            if payload.standard not in ("GB/T19266", "GB/T1354"):
-                raise HTTPException(status_code=400, detail="执行标准只能是 GB/T19266 或 GB/T1354")
-            new_standard = payload.standard
+            new_standard = payload.standard.strip()
+            if not new_standard:
+                raise HTTPException(status_code=400, detail="请选择执行标准")
+            database.ensure_standard_exists(conn, new_standard)
         new_eagle = target["eagle_mark"]
         if payload.eagle_mark is not None:
             new_eagle = 1 if payload.eagle_mark else 0
@@ -1069,8 +1198,8 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
         raise HTTPException(status_code=400, detail="请至少填写一组原粮领用")
     if len(payload.usages) > 2:
         raise HTTPException(status_code=400, detail="原粮领用最多两组")
-    if payload.standard is not None and payload.standard not in ("GB/T19266", "GB/T1354"):
-        raise HTTPException(status_code=400, detail="执行标准只能是 GB/T19266 或 GB/T1354")
+    if payload.standard is not None and not payload.standard.strip():
+        raise HTTPException(status_code=400, detail="请选择执行标准")
 
     with database.tx() as conn:
         product = conn.execute("SELECT * FROM products WHERE id=? AND active=1", (payload.product_id,)).fetchone()
@@ -1079,8 +1208,10 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
         settings = get_settings_dict(conn)
 
         eagle_mark = bool(payload.eagle_mark) if payload.eagle_mark is not None else bool(product["eagle_mark"])
-        standard = payload.standard or product["standard"]
-        quality_grade = (payload.quality_grade or product["quality_grade"] or "优质一等").strip()
+        standard = (payload.standard or product["standard"]).strip()
+        database.ensure_standard_exists(conn, standard)
+        standard_grade = database.default_quality_grade_for_standard(standard)
+        quality_grade = (payload.quality_grade or standard_grade or product["quality_grade"] or "优质一等").strip()
         quality_manager = payload.quality_manager.strip() or settings.get("default_quality_manager", "")
 
         batch_no = payload.batch_no.strip()

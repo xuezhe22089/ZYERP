@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""系统管理页面（契约 5.3）：产品 / 品种 / 用户 / 配置 / 日志 / 备份恢复 / 当前服务链接。
+"""系统管理页面（契约 5.3）：产品 / 执行标准 / 品种 / 用户 / 配置 / 日志 / 备份恢复 / 当前服务链接。
 
 类: SettingsPage(BasePage)
 构造: SettingsPage(api, main_window)
@@ -77,6 +77,7 @@ class SettingsPage(BasePage):
     def __init__(self, api, main_window):
         super(SettingsPage, self).__init__(api, main_window)
         self._products = []
+        self._standards = []
         self._varieties = []
         self._users = []
         self._logs = []
@@ -98,6 +99,7 @@ class SettingsPage(BasePage):
         layout.addWidget(self.tabs, 1)
 
         self._build_products_tab()
+        self._build_standards_tab()
         self._build_varieties_tab()
         self._build_users_tab()
         self._build_settings_tab()
@@ -134,6 +136,34 @@ class SettingsPage(BasePage):
         ])
         vbox.addWidget(self.products_table, 1)
         self.tabs.addTab(page, "产品资料")
+
+    # 执行标准
+    def _build_standards_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        self.btn_add_standard = QPushButton("新增标准")
+        self.btn_add_standard.clicked.connect(self._add_standard_dialog)
+        self.btn_edit_standard = QPushButton("编辑标准")
+        self.btn_edit_standard.clicked.connect(self._edit_standard_dialog)
+        bar.addWidget(self.btn_add_standard)
+        bar.addWidget(self.btn_edit_standard)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        hint = QLabel("执行标准统一在这里维护，产品资料及电脑端、手机端生产记录的下拉选项都读取这里；修改标准名称会同步更新所有已保存单据和导出内容。")
+        hint.setWordWrap(True)
+        vbox.addWidget(hint)
+        self.standards_table = DataTable(page)
+        self.standards_table.set_columns([
+            {"key": "id", "title": "ID", "width": 60, "align": "center"},
+            {"key": "name", "title": "执行标准", "width": 190},
+            {"key": "basis", "title": "检验依据", "width": 220},
+            {"key": "product_count", "title": "引用产品", "width": 90, "align": "center"},
+            {"key": "record_count", "title": "引用单据", "width": 90, "align": "center"},
+            {"key": "created_at", "title": "创建时间", "width": 160},
+        ])
+        vbox.addWidget(self.standards_table, 1)
+        self.tabs.addTab(page, "执行标准")
 
     # 原粮品种
     def _build_varieties_tab(self):
@@ -336,6 +366,7 @@ class SettingsPage(BasePage):
     # ---------------- 数据加载 ----------------
 
     def refresh(self):
+        self._refresh_standards()
         self._refresh_products()
         self._refresh_varieties()
         self._refresh_users()
@@ -343,6 +374,14 @@ class SettingsPage(BasePage):
         self._refresh_logs()
         self._refresh_backups()
         self._refresh_service_links()
+
+    def _refresh_standards(self):
+        try:
+            rows = self.api.get("/api/standards")
+        except ApiError:
+            rows = []
+        self._standards = rows if isinstance(rows, list) else []
+        self.standards_table.set_rows(self._standards)
 
     def _refresh_products(self):
         try:
@@ -436,6 +475,82 @@ class SettingsPage(BasePage):
         button.setText("已复制")
         QTimer.singleShot(1200, lambda b=button, t=original: b.setText(t))
 
+    # ---------------- 执行标准 ----------------
+
+    def _standard_dialog(self, row=None):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("编辑执行标准" if row else "新增执行标准")
+        dlg.setMinimumWidth(440)
+        form = QGridLayout(dlg)
+        name_edit = QLineEdit((row or {}).get("name", ""))
+        name_edit.setPlaceholderText("例如 GB/T19266")
+        basis_edit = QLineEdit((row or {}).get("basis", ""))
+        basis_edit.setPlaceholderText("留空则按标准名称自动生成")
+        form.addWidget(QLabel("执行标准"), 0, 0)
+        form.addWidget(name_edit, 0, 1)
+        form.addWidget(QLabel("检验依据"), 1, 0)
+        form.addWidget(basis_edit, 1, 1)
+        if row:
+            warn_label = QLabel("修改标准名称会同步更新产品资料、生产记录、成品库存、出厂检验报告、出库单和销售记录，之后导出或打印的文件也会使用新标准。")
+            warn_label.setWordWrap(True)
+            form.addWidget(warn_label, 2, 0, 1, 2)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 3 if row else 2, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        name = name_edit.text().strip()
+        if not name:
+            dialogs.error(self, "请填写执行标准名称")
+            return None
+        return {"name": name, "basis": basis_edit.text().strip()}
+
+    def _add_standard_dialog(self):
+        values = self._standard_dialog()
+        if values is None:
+            return
+        try:
+            self.api.post("/api/standards", values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._refresh_standards()
+        self.data_changed.emit()
+        dialogs.info(self, "执行标准已新增")
+
+    def _edit_standard_dialog(self):
+        row = self.standards_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择要编辑的执行标准")
+            return
+        values = self._standard_dialog(row)
+        if values is None:
+            return
+        if values["name"] != (row.get("name") or ""):
+            ok = dialogs.confirm(
+                self,
+                "标准名称将从「%s」改为「%s」，并同步更新所有产品、生产记录、库存、检验报告、出库单和销售记录。确定继续吗？"
+                % (row.get("name") or "", values["name"]),
+                "全局修改执行标准",
+            )
+            if not ok:
+                return
+        try:
+            result = self.api.put("/api/standards/%d" % row["id"], values) or {}
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        self._refresh_standards()
+        self._refresh_products()
+        self.data_changed.emit()
+        updated = result.get("updated") if isinstance(result, dict) else None
+        total = sum(int(v or 0) for v in (updated or {}).values())
+        if total > 0:
+            dialogs.info(self, "执行标准已全局更新，共同步 %d 条记录" % total)
+        else:
+            dialogs.info(self, "执行标准已更新")
+
     # ---------------- 产品 ----------------
 
     def add_product(self, values):
@@ -483,9 +598,17 @@ class SettingsPage(BasePage):
         name_edit = QLineEdit(row.get("name") if row else "")
         spec_edit = QLineEdit(str(row.get("spec_kg") if row else ""))
         standard_combo = QComboBox()
-        standard_combo.addItems(["GB/T19266", "GB/T1354"])
-        if row:
-            standard_combo.setCurrentText(row.get("standard") or "GB/T1354")
+        standard_names = [
+            s.get("name") for s in (self._standards or [])
+            if isinstance(s, dict) and s.get("name")
+        ]
+        if not standard_names:
+            standard_names = ["GB/T19266", "GB/T1354"]
+        standard_combo.addItems(standard_names)
+        current_standard = (row.get("standard") if row else "") or standard_names[0]
+        if standard_combo.findText(current_standard) < 0:
+            standard_combo.addItem(current_standard)
+        standard_combo.setCurrentText(current_standard)
         eagle_check = QCheckBox("使用鹰标")
         eagle_check.setChecked(bool(row.get("eagle_mark")) if row else False)
         grade_edit = QLineEdit(row.get("quality_grade") if row else DEFAULT_QUALITY_GRADE)

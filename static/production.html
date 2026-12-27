@@ -28,7 +28,7 @@
         <div class="field"><label>产品名称</label><select id="product_id" required></select></div>
         <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动用生产日期"></div>
         <div class="field"><label>成品数量（吨）</label><input type="number" id="finished_tons" step="0.001" min="0" required></div>
-        <div class="field"><label>执行标准</label><select id="standard"><option value="GB/T19266">GB/T19266</option><option value="GB/T1354">GB/T1354</option></select></div>
+        <div class="field"><label>执行标准</label><select id="standard"></select></div>
         <div class="field"><label>质量等级</label><input type="text" id="quality_grade" value="优质一等"></div>
         <div class="field checkbox-line"><label><input type="checkbox" id="eagle_mark"> 使用鹰标</label></div>
         <div class="field"><label>质检员</label><input type="text" id="quality_manager"></div>
@@ -85,6 +85,11 @@
     document.getElementById('quality_manager').value = settings.default_quality_manager || '';
 
     var products = await ZY.api('/api/products');
+    var standards = await ZY.api('/api/standards');
+    var stdSel = document.getElementById('standard');
+    stdSel.innerHTML = standards.map(function (s) {
+      return '<option value="' + ZY.esc(s.name) + '">' + ZY.esc(s.name) + '</option>';
+    }).join('');
     var pSel = document.getElementById('product_id');
     pSel.innerHTML = '<option value="">请选择产品</option>' + products.map(function (p) {
       return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
@@ -164,13 +169,26 @@
         '　执行标准：' + (p.standard || '') + '　鹰标：' + (p.eagle_mark ? '是' : '否') +
         '　等级：' + (p.quality_grade || '');
     }
+    function gradeForStandard(std) {
+      var text = String(std || '').toUpperCase().replace(/\s+/g, '');
+      if (text.indexOf('19266') >= 0) return '优质一等';
+      if (text.indexOf('1354') >= 0) return '一级';
+      return '';
+    }
+    stdSel.addEventListener('change', function () {
+      var grade = gradeForStandard(stdSel.value);
+      if (grade) document.getElementById('quality_grade').value = grade;
+    });
     pSel.addEventListener('change', function () {
       var p = products.find(function (x) { return String(x.id) === pSel.value; });
       updateProductInfo();
       if (!p) return;
-      document.getElementById('standard').value = p.standard;
+      if (p.standard && !Array.prototype.some.call(stdSel.options, function (o) { return o.value === p.standard; })) {
+        stdSel.insertAdjacentHTML('beforeend', '<option value="' + ZY.esc(p.standard) + '">' + ZY.esc(p.standard) + '</option>');
+      }
+      stdSel.value = p.standard || '';
       document.getElementById('eagle_mark').checked = !!p.eagle_mark;
-      document.getElementById('quality_grade').value = p.quality_grade || '优质一等';
+      document.getElementById('quality_grade').value = gradeForStandard(p.standard) || p.quality_grade || '优质一等';
     });
 
     var varieties = await ZY.api('/api/raw-varieties');

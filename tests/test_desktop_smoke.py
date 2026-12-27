@@ -122,7 +122,7 @@ def main():
         check(ctx.server_owned is True, "桌面进程内自行拉起本地服务（端口 %d）" % port)
         health = ctx.api.get("/api/health")
         check(health.get("ok") is True and health.get("app") == "zyerp", "/api/health 返回 zyerp 2.x 健康信息")
-        check(health.get("version") == "0.1.1", "/api/health 返回 version 0.1.1")
+        check(health.get("version") == "0.1.2", "/api/health 返回 version 0.1.2")
         check("run_server" not in sys.modules, "桌面端未 import run_server")
 
         user = ctx.api.login("admin", "admin123")
@@ -635,7 +635,7 @@ def main():
         inbound_html = read_source("static/inbound.html")
         for token in ["检斤单计算器", "calc_total", "calc_jin_price", "calc_ton_price", "calc_qty"]:
             check(token in inbound_html, "入库网页含计算器元素 %s" % token)
-        check('version="0.1.1"' in read_source("main.py"), "main.py 声明版本 0.1.1")
+        check('version="0.1.2"' in read_source("main.py"), "main.py 声明版本 0.1.2")
 
         # ---------------- 移动端仅录入（同一服务） ----------------
         import urllib.request

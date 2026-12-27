@@ -38,6 +38,7 @@ class ProductionPage(BasePage):
         super(ProductionPage, self).__init__(api, main_window)
         self.settings = {}
         self.products = []
+        self.standards = []
         self.varieties = []
         self.raw_lots = []
         self.productions = []
@@ -76,8 +77,6 @@ class ProductionPage(BasePage):
         self.finished_tons_edit.setSingleStep(0.1)
 
         self.standard_combo = QComboBox()
-        self.standard_combo.addItem("GB/T19266", "GB/T19266")
-        self.standard_combo.addItem("GB/T1354", "GB/T1354")
         self.grade_edit = QLineEdit("优质一等")
         self.eagle_check = QCheckBox("使用鹰标")
         self.quality_manager_edit = QLineEdit()
@@ -158,6 +157,7 @@ class ProductionPage(BasePage):
 
         # 信号
         self.product_combo.product_changed.connect(self._on_product_changed)
+        self.standard_combo.currentIndexChanged.connect(self._on_standard_changed)
         self.v1_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(1))
         self.v2_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(2))
         self.lot1_combo.currentIndexChanged.connect(lambda: self._mark_active(1))
@@ -231,12 +231,33 @@ class ProductionPage(BasePage):
             self.settings = {}
         if not self.quality_manager_edit.text():
             self.quality_manager_edit.setText(self.settings.get("default_quality_manager", ""))
+        self._load_standards()
         self._load_products()
         self._load_varieties()
         self._load_raw_lots()
         self._load_productions()
         self._load_finished_lots()
         self._refresh_right_panel()
+
+    def _load_standards(self):
+        keep = self.standard_combo.currentData()
+        try:
+            rows = self.api.get("/api/standards") or []
+            self.standards = rows if isinstance(rows, list) else []
+        except ApiError as e:
+            self.standards = []
+            self.status_message.emit("执行标准加载失败：%s" % e.message)
+        self.standard_combo.blockSignals(True)
+        self.standard_combo.clear()
+        for row in self.standards:
+            name = row.get("name") if isinstance(row, dict) else str(row)
+            if name:
+                self.standard_combo.addItem(name, name)
+        if keep:
+            idx = self.standard_combo.findData(keep)
+            if idx >= 0:
+                self.standard_combo.setCurrentIndex(idx)
+        self.standard_combo.blockSignals(False)
 
     def _load_products(self):
         old_current = self.product_combo.current_product()
@@ -382,16 +403,34 @@ class ProductionPage(BasePage):
         else:
             used_label.setText("扣减原粮：0.00 吨")
 
+    @staticmethod
+    def _grade_for_standard(std):
+        text = str(std or "").upper().replace(" ", "")
+        if "19266" in text:
+            return "优质一等"
+        if "1354" in text:
+            return "一级"
+        return ""
+
+    def _on_standard_changed(self, *_args):
+        grade = self._grade_for_standard(self.standard_combo.currentData())
+        if grade:
+            self.grade_edit.setText(grade)
+        self._refresh_right_panel()
+
     def _on_product_changed(self, product):
         if not product:
             return
         std = product.get("standard") or "GB/T1354"
-        for i in range(self.standard_combo.count()):
-            if self.standard_combo.itemData(i) == std:
-                self.standard_combo.setCurrentIndex(i)
-                break
-        self.grade_edit.setText(product.get("quality_grade") or "优质一等")
+        idx = self.standard_combo.findData(std)
+        if idx < 0:
+            self.standard_combo.addItem(std, std)
+            idx = self.standard_combo.count() - 1
+        self.standard_combo.setCurrentIndex(idx)
+        grade = self._grade_for_standard(std) or product.get("quality_grade") or "优质一等"
+        self.grade_edit.setText(grade)
         self.eagle_check.setChecked(bool(product.get("eagle_mark")))
+        self._refresh_right_panel()
 
     def _pick_lot(self, group):
         lots = self.raw_lots
@@ -560,9 +599,9 @@ class ProductionPage(BasePage):
         if product:
             panel.add_text("当前产品：%s" % product.get("name", ""), bold=True)
             panel.add_text("规格：%s kg（%s 斤）" % (product.get("spec_kg", ""), product.get("spec_jin", "")))
-            panel.add_text("执行标准：%s" % (product.get("standard", "")))
-            panel.add_text("鹰标：%s" % ("是" if product.get("eagle_mark") else "否"))
-            panel.add_text("等级：%s" % (product.get("quality_grade", "")))
+            panel.add_text("执行标准：%s" % (self.standard_combo.currentData() or product.get("standard", "")))
+            panel.add_text("鹰标：%s" % ("是" if self.eagle_check.isChecked() else "否"))
+            panel.add_text("等级：%s" % (self.grade_edit.text() or product.get("quality_grade", "")))
         else:
             panel.add_text("请先选择产品", bold=True)
 
