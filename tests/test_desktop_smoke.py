@@ -574,6 +574,33 @@ def main():
         ohtml = out.build_print_html(order)
         check("出库单" in ohtml and "测试购货企业" in ohtml and order["order_no"] in ohtml and "五常稻花香2号" in ohtml,
               "出库单打印 HTML 含抬头、企业、单号与明细产品")
+        check("20261227" in ohtml and "margin: 6mm 10mm 12mm" in ohtml and "width:19.5%" in ohtml,
+              "电脑端出库单打印日期、页边距与列宽更新")
+        check(any(c.get("key") == "print_action" for c in out.orders_table._columns),
+              "电脑端出库单列表包含打印操作列")
+        import desktop.printing as dprinting
+        captured_print_html = []
+        orig_preview_html = dprinting.preview_html
+        dprinting.preview_html = lambda parent, html, title: captured_print_html.append(html)
+        try:
+            out._on_orders_action({"id": order["id"], "voided": 0}, "print_action")
+        finally:
+            dprinting.preview_html = orig_preview_html
+        check(captured_print_html and "20261227" in captured_print_html[0] and "五常稻花香2号" in captured_print_html[0],
+              "电脑端出库单列表打印按钮直接生成打印页")
+        import excel_export
+        print_order_data = detail.get("order") or dict(detail)
+        print_order_data["items"] = d_items
+        web_ohtml = excel_export.render_print_order(print_order_data, "五常市志盈米业有限公司", autoprint=True)
+        check("20261227" in web_ohtml and "12-27-26" not in web_ohtml,
+              "网页出库单打印日期格式为 20261227")
+        check('width:19.5%' in web_ohtml and 'margin: 6mm 10mm 12mm' in web_ohtml,
+              "网页出库单打印列宽与页边距更新")
+        check("window.print()" in web_ohtml and '<script>window.addEventListener("load"' in web_ohtml,
+              "网页出库单打印页自动调起打印")
+        web_print_raw = ctx.api.request("GET", "/print/%d?autoprint=1" % order["id"], raw=True).decode("utf-8")
+        check("20261227" in web_print_raw and "window.addEventListener(\"load\"" in web_print_raw,
+              "网页端出库单打印路由返回自动打印页面")
 
         # ---------------- 锁定与复检 ----------------
         locked = ""

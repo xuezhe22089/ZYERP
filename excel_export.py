@@ -1636,7 +1636,7 @@ def to_xlsm(buf):
     return out
 
 
-def render_print_order(order, company_name="五常市志盈米业有限公司"):
+def render_print_order(order, company_name="五常市志盈米业有限公司", autoprint=False):
     rows_html = ""
     for i in range(8):
         if i < len(order["items"]):
@@ -1656,14 +1656,14 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
             rows_html += '<tr class="item-row"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>'
 
     try:
-        date_text = datetime.strptime(order["order_date"], "%Y-%m-%d").strftime("%m-%d-%y")
+        date_text = datetime.strptime(order["order_date"], "%Y-%m-%d").strftime("%Y%m%d")
     except (ValueError, TypeError):
         date_text = order.get("order_date") or ""
 
     colgroup = (
-        '<colgroup><col style="width:17.8%"><col style="width:11.5%"><col style="width:11.9%">'
-        '<col style="width:15.3%"><col style="width:15.4%"><col style="width:15.3%">'
-        '<col style="width:12.8%"></colgroup>'
+        '<colgroup><col style="width:17.5%"><col style="width:11.0%"><col style="width:11.5%">'
+        '<col style="width:13.0%"><col style="width:15.0%"><col style="width:12.5%">'
+        '<col style="width:19.5%"></colgroup>'
     )
     title = escape(company_name) + "（出库单）"
 
@@ -1674,19 +1674,19 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>出库单 %(order_no)s</title>
 <style>
-  @page { size: A4 portrait; margin: 19mm 18mm; }
+  @page { size: A4 portrait; margin: 6mm 10mm 12mm; }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
   .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
   .toolbar button { padding: 8px 18px; font-size: 14px; border: 0; border-radius: 8px; background: #1f7a4d; color: #fff; cursor: pointer; }
-  .sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 19mm 18mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  .sheet { width: 210mm; max-width: 96vw; margin: 0 auto; background: #fff; padding: 6mm 10mm 12mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
   h1 { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 6pt; line-height: 20.4pt; }
   table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
   table.form td, table.form th { padding: 0 2px; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
   table.form tr.meta-row td { height: 24px; border: 0; }
   table.form tr.meta-row td.lbl { font-weight: 700; }
   table.form tr.meta-row td.left { text-align: left; }
-  table.form tr.head-row th { height: 24px; border: 1px solid #000; font-weight: 700; }
+  table.form tr.head-row th { height: 24px; border: 1px solid #000; font-weight: 700; font-size: 10pt; }
   table.form tr.item-row td { height: 24px; border: 1px solid #000; }
   table.form tr.total-row td { height: 24px; border: 1px solid #000; }
   table.sign { width: 100%%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }
@@ -1709,12 +1709,15 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
       %(colgroup)s
       <tr class="meta-row">
         <td class="lbl">销售地区</td>
-        <td class="left">%(region)s</td>
-        <td class="lbl left">企业名称</td>
-        <td class="left">%(customer)s</td>
-        <td></td>
-        <td class="lbl">日期</td>
-        <td>%(date_text)s</td>
+        <td class="left" colspan="3">%(region)s</td>
+        <td class="lbl left">出库单号</td>
+        <td class="left" colspan="2">%(order_no)s</td>
+      </tr>
+      <tr class="meta-row">
+        <td class="lbl">企业名称</td>
+        <td class="left" colspan="3">%(customer)s</td>
+        <td class="lbl left">日期</td>
+        <td class="left" colspan="2">%(date_text)s</td>
       </tr>
       <tr class="head-row">
         <th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
@@ -1741,6 +1744,7 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
       </tr>
     </table>
   </div>
+  %(autoprint_script)s
 </body>
 </html>""" % {
         "order_no": escape(order["order_no"]),
@@ -1754,6 +1758,11 @@ def render_print_order(order, company_name="五常市志盈米业有限公司"):
         "total_amount": escape(general_num(order["total_amount"])),
         "handler": escape(order.get("handler") or ""),
         "keeper": escape(order.get("keeper") or ""),
+        "autoprint_script": (
+            '<script>window.addEventListener("load", function () {'
+            ' setTimeout(function () { window.print(); }, 300); });</script>'
+            if autoprint else ""
+        ),
     }
     return html
 

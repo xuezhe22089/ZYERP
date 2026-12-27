@@ -3094,14 +3094,14 @@ def export_full_data(user: Dict[str, Any] = Depends(get_current_user)):
 
 
 @app.get("/print/{order_id}", response_class=HTMLResponse)
-def print_order(order_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+def print_order(order_id: int, autoprint: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
     conn = database.connect()
     try:
         order = fetch_order_detail(conn, order_id)
         company = get_settings_dict(conn).get("company_name", "五常市志盈米业有限公司")
     finally:
         conn.close()
-    return HTMLResponse(excel_export.render_print_order(order, company))
+    return HTMLResponse(excel_export.render_print_order(order, company, autoprint=bool(autoprint)))
 
 
 def _load_inbound_print_data(conn, ticket_id):

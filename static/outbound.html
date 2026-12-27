@@ -286,7 +286,7 @@
         var status = voided ? '<span class="badge badge-muted">已作废</span>' : '<span class="badge">正常</span>';
         var actions = '<button type="button" class="btn btn-sm order-view" data-id="' + o.id + '">查看</button> ';
         if (!voided) {
-          actions += '<a class="btn btn-sm" href="/print/' + o.id + '" target="_blank">打印</a> ' +
+          actions += '<a class="btn btn-sm" href="/print/' + o.id + '?autoprint=1" target="_blank">打印</a> ' +
             '<a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a>';
           if (isAdmin) actions += ' <button type="button" class="btn btn-sm btn-danger order-void" data-id="' + o.id + '">作废</button>';
         }
@@ -316,7 +316,7 @@
         '<div class="table-wrap"><table><thead><tr><th>序号</th><th>品名</th><th>规格(斤)</th><th>批次</th><th>鹰标</th><th>执行标准</th><th>数量(斤)</th><th>袋数</th><th>单价</th><th>重量(吨)</th><th>金额</th><th>备注</th></tr></thead><tbody>' + rows + '</tbody>' +
         '<tfoot><tr><th colspan="7">合计</th><th>' + o.total_bags + '</th><th></th><th>' + ZY.tons(o.total_weight) + '</th><th>' + ZY.money(o.total_amount) + '</th><th></th></tr></tfoot></table></div>' +
         '<div class="modal-foot">' +
-          (mobile ? '' : '<a class="btn" href="/print/' + o.id + '" target="_blank">打印出库单</a>' +
+          (mobile ? '' : '<a class="btn" href="/print/' + o.id + '?autoprint=1" target="_blank">打印出库单</a>' +
           '<a class="btn" href="/api/orders/' + o.id + '/export">导出 .xlsm</a>') +
           '<button type="button" class="btn btn-primary" id="modalCloseBtn">关闭</button>' +
         '</div>';

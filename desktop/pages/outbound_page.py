@@ -169,6 +169,8 @@ class OutboundPage(BasePage):
             {"key": "total_weight", "title": "重量(吨)", "width": 100, "align": "right", "kind": "qty"},
             {"key": "total_amount", "title": "金额(元)", "width": 110, "align": "right", "kind": "money"},
             {"key": "void_status_text", "title": "状态", "width": 70, "align": "center"},
+            {"key": "print_action", "title": "打印", "width": 70, "align": "center",
+             "kind": "action", "action_label": "打印"},
             {"key": "void_action", "title": "作废", "width": 70, "align": "center",
              "kind": "action", "action_label": "作废"},
         ])
@@ -653,7 +655,15 @@ class OutboundPage(BasePage):
         self.sales_table.set_rows(rows)
 
     def _on_orders_action(self, row, key):
-        if key != "void_action" or not row:
+        if not row:
+            return
+        if key == "print_action":
+            if int(row.get("voided") or 0):
+                dialogs.warn(self, "该出库单已作废，不能打印")
+                return
+            self._print_order_by_id(row.get("id"))
+            return
+        if key != "void_action":
             return
         if (self.api.user or {}).get("role") != "管理员":
             dialogs.warn(self, "仅管理员可以作废出库单")
@@ -719,6 +729,17 @@ class OutboundPage(BasePage):
 
     # ---------------- 打印与导出 ----------------
 
+    def _print_order_by_id(self, order_id):
+        if not order_id:
+            dialogs.warn(self, "该出库单不存在")
+            return
+        try:
+            order = self.api.get("/api/orders/%d" % int(order_id))
+        except (ApiError, TypeError, ValueError) as exc:
+            dialogs.error(self, getattr(exc, "message", str(exc)))
+            return
+        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
+
     def build_print_html(self, order=None):
         """出库单 A4 纵向 HTML，对齐原表版式。"""
         if order is None:
@@ -749,15 +770,21 @@ class OutboundPage(BasePage):
                 )
 
         date_text = order.get("order_date") or ""
+        try:
+            from datetime import datetime
+            date_text = datetime.strptime(date_text, "%Y-%m-%d").strftime("%Y%m%d")
+        except (ValueError, TypeError):
+            pass
         title = "%s（出库单）" % company
         return """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title>
 <style>
-@page { size: A4 portrait; margin: 18mm 16mm; }
+@page { size: A4 portrait; margin: 6mm 10mm 12mm; }
 body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 11pt; }
 h1 { text-align: center; font-size: 16pt; margin: 0 0 8pt; }
 table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; }
-table.form td, table.form th { border: 1px solid #000; padding: 2px 4px; text-align: center; height: 24px; }
+table.form td, table.form th { border: 1px solid #000; padding: 2px 2px; text-align: center; height: 24px; }
+table.form tr.head-row th { font-weight: 700; font-size: 10pt; }
 table.form td.left, table.form th.left { text-align: left; }
 .meta td { border: 0; height: 24px; }
 .meta td.lbl { font-weight: 700; }
@@ -778,7 +805,8 @@ table.form td.left, table.form th.left { text-align: left; }
   </tr>
 </table>
 <table class="form">
-  <tr><th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
+  <colgroup><col style="width:17.5%%"><col style="width:11.0%%"><col style="width:11.5%%"><col style="width:13.0%%"><col style="width:15.0%%"><col style="width:12.5%%"><col style="width:19.5%%"></colgroup>
+  <tr class="head-row"><th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
   <th>单价（元/斤）</th><th>金额（元）</th><th>备注</th></tr>
   %s
   <tr><td>共计：</td><td></td><td></td><td>%s</td><td></td><td>%s</td><td></td></tr>
@@ -841,12 +869,7 @@ table.form td.left, table.form th.left { text-align: left; }
         if not order_id:
             dialogs.warn(self, "该销售记录没有关联出库单")
             return
-        try:
-            order = self.api.get("/api/orders/%d" % int(order_id))
-        except ApiError as exc:
-            dialogs.error(self, exc.message)
-            return
-        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
+        self._print_order_by_id(order_id)
 
     def export_order_to(self, order_id, path):
         result = self.api.download("/api/orders/%d/export" % order_id, save_path=path)
