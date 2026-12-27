@@ -634,6 +634,12 @@ def main():
     check(status == 200, "重置后的密码可登录")
 
     # ---------------- 手机端仅录入 ----------------
+    anon_mob = Client(user_agent=MOBILE_UA)
+    status, _, body = anon_mob.request("GET", "/", raw=True)
+    check(status == 200 and "loginForm" in body.decode("utf-8"), "未登录手机访问根地址进入登录页")
+    status, _, body = anon_mob.request("GET", "/entry", raw=True)
+    check(status == 200 and "loginForm" in body.decode("utf-8"), "未登录手机访问 /entry 进入登录页")
+
     mob = Client(user_agent=MOBILE_UA)
     status, _, data = mob.post("/api/login", {"username": "admin", "password": "admin123"})
     check(status == 200 and data["user"]["role"] == "管理员", "手机 UA 管理员登录成功")

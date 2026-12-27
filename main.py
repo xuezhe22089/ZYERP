@@ -86,10 +86,14 @@ def _request_role(request: Request):
     conn = database.connect()
     try:
         row = conn.execute(
-            "SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+            """SELECT u.role, u.enabled, s.expires_at
+               FROM sessions s JOIN users u ON u.id = s.user_id
+               WHERE s.token = ?""",
             (token,),
         ).fetchone()
-        return row["role"] if row is not None else None
+        if row is None or not row["enabled"] or row["expires_at"] < database.now_str():
+            return None
+        return row["role"]
     finally:
         conn.close()
 
@@ -106,16 +110,24 @@ async def mobile_entry_only(request: Request, call_next):
                     content={"detail": "手机端仅支持录入，查看列表、库存、报表、导出和系统管理请在电脑端操作"},
                 )
         elif request.method in ("GET", "HEAD"):
-            if path == "/":
+            if path in ("/", "/entry"):
+                role = _request_role(request)
+                if not role:
+                    return RedirectResponse("/login")
+                if path == "/entry":
+                    return RedirectResponse(mobile_entry_home(role))
                 return RedirectResponse("/entry")
             elif path != "/login":
                 if path.startswith("/print/"):
-                    return RedirectResponse("/entry")
+                    role = _request_role(request)
+                    return RedirectResponse(mobile_entry_home(role) if role else "/login")
                 name = path.lstrip("/").split("/")[0]
                 if name in MOBILE_PAGE_SET and name != "account":
                     role = _request_role(request)
-                    if name not in MOBILE_ENTRY_PAGES.get(role or "", []):
-                        return RedirectResponse(mobile_entry_home(role) if role else "/login")
+                    if not role:
+                        return RedirectResponse("/login")
+                    if name not in MOBILE_ENTRY_PAGES.get(role, []):
+                        return RedirectResponse(mobile_entry_home(role))
     response = await call_next(request)
     if not path.startswith("/api/") and not path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-store"
