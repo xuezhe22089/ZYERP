@@ -41,7 +41,7 @@ class MainWindow(QMainWindow):
         ("inbound", "原粮入库"),
         ("production", "生产管理"),
         ("outbound", "出库销售"),
-        ("inspection", "检验台账"),
+        ("inspection", "出厂检验中心"),
         ("inventory", "库存查询"),
         ("reports", "报表导出"),
         ("settings", "系统管理"),

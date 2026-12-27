@@ -95,7 +95,7 @@
       { key: 'production', href: '/production', label: '生产记录', roles: ['管理员', '生产员'] },
       { key: 'outbound', href: '/outbound', label: '出库单', roles: ['管理员', '出库员'] },
       { key: 'inventory', href: '/inventory', label: '库存查询', roles: ['管理员', '生产员', '出库员'] },
-      { key: 'inspection', href: '/inspection', label: '检验台账', roles: ['管理员', '生产员', '出库员'] },
+      { key: 'inspection', href: '/inspection', label: '出厂检验中心', roles: ['管理员', '生产员', '出库员'] },
       { key: 'records', href: '/records', label: '报表导出', roles: ['管理员', '生产员', '出库员'] },
       { key: 'admin', href: '/admin', label: '系统管理', roles: ['管理员'] }
     ];

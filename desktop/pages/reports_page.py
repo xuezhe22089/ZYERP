@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """报表导出页面（契约 5.3）：分组导出按钮 + 权限控制 + 结果条。
 
+导出核心方法与弹窗已抽到 `desktop/widgets/export_actions.py`，与
+「出厂检验中心 → 导出中心」共用，避免两处导出参数、文件名和权限漂移。
+
 类: ReportsPage(BasePage)
 构造: ReportsPage(api, main_window)
 """
@@ -8,199 +11,24 @@
 import os
 from datetime import datetime
 
-from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
-    QLineEdit, QGroupBox, QFrame, QScrollArea, QDialog, QDoubleSpinBox,
+    QLineEdit, QGroupBox, QFrame, QScrollArea,
 )
 
 from ..api_client import ApiError
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
+from ..widgets.export_actions import (
+    EXPORT_ROLES, ExportActionsMixin, ReportMarginsDialog,
+    RawInspectionExportDialog,
+)
 from .. import theme as T
 
 
-class ReportMarginsDialog(QDialog):
-    """报表导出页边距设置：按每种报表分别设置上、下、左、右，单位毫米。"""
-
-    def __init__(self, page):
-        super(ReportMarginsDialog, self).__init__(page)
-        self.page = page
-        self.spins = {}
-        self.items = []
-        self.setWindowTitle("报表导出页边距设置")
-        self.resize(760, 620)
-        layout = QVBoxLayout(self)
-        tip = QLabel("单位：毫米（mm）。按每种报表分别设置上、下、左、右页边距，保存后再次导出时生效。")
-        tip.setWordWrap(True)
-        layout.addWidget(tip)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        grid = QGridLayout(content)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
-        headers = ["报表 / 记录", "上", "下", "左", "右"]
-        for col, text in enumerate(headers):
-            label = QLabel(text)
-            label.setAlignment(Qt.AlignCenter)
-            grid.addWidget(label, 0, col)
-        items = self._load_items()
-        self.items = list(items or [])
-        for row, item in enumerate(self.items, start=1):
-            name_label = QLabel(str(item.get("label") or item.get("key") or ""))
-            grid.addWidget(name_label, row, 0)
-            for col, side in enumerate(("top", "bottom", "left", "right"), start=1):
-                spin = QDoubleSpinBox()
-                spin.setRange(0.0, 50.0)
-                spin.setDecimals(2)
-                spin.setSingleStep(0.5)
-                spin.setSuffix(" mm")
-                spin.setValue(float(item.get(side, 0.0)))
-                grid.addWidget(spin, row, col)
-                self.spins[(item["key"], side)] = spin
-        grid.setColumnStretch(0, 1)
-        scroll.setWidget(content)
-        layout.addWidget(scroll, 1)
-
-        actions = QHBoxLayout()
-        self.btn_reset = QPushButton("恢复默认值")
-        self.btn_reset.clicked.connect(self._reset_defaults)
-        self.btn_save = QPushButton("保存")
-        self.btn_save.clicked.connect(self._save)
-        self.btn_cancel = QPushButton("取消")
-        self.btn_cancel.clicked.connect(self.reject)
-        actions.addWidget(self.btn_reset)
-        actions.addStretch(1)
-        actions.addWidget(self.btn_save)
-        actions.addWidget(self.btn_cancel)
-        layout.addLayout(actions)
-
-    def _load_items(self):
-        try:
-            data = self.page.api.get("/api/report-margins")
-        except ApiError as exc:
-            dialogs.error(self, exc.message)
-            return []
-        items = data.get("items") if isinstance(data, dict) else []
-        return list(items or [])
-
-    def _reset_defaults(self):
-        for item in self.items:
-            key = item.get("key")
-            defaults = item.get("defaults") or {}
-            for side in ("top", "bottom", "left", "right"):
-                spin = self.spins.get((key, side))
-                if spin is not None and side in defaults:
-                    spin.setValue(float(defaults[side]))
-
-    def _save(self):
-        items = {}
-        for (key, side), spin in self.spins.items():
-            items.setdefault(key, {})[side] = round(float(spin.value()), 2)
-        if not items:
-            dialogs.warn(self, "没有可保存的页边距设置")
-            return
-        try:
-            self.page.api.put("/api/report-margins", {"items": items})
-        except ApiError as exc:
-            dialogs.error(self, exc.message)
-            return
-        dialogs.info(self, "页边距设置已保存，重新导出对应报表后生效")
-        self.accept()
-
-
-class RawInspectionExportDialog(QDialog):
-    """稻谷检验报告导出选择框：每条入库明细生成一份报告。"""
-
-    def __init__(self, page):
-        super(RawInspectionExportDialog, self).__init__(page)
-        self.page = page
-        self.setWindowTitle("导出稻谷检验报告")
-        self.resize(900, 560)
-        layout = QVBoxLayout(self)
-        tip = QLabel("每条入库明细生成一份报告，版式与模板一致。勾选后导出所选，或导出全部未作废入库明细。")
-        tip.setWordWrap(True)
-        layout.addWidget(tip)
-        self.table = DataTable(self, checkable=True)
-        self.table.set_columns([
-            {"key": "report_no", "title": "检验编号", "width": 150},
-            {"key": "inbound_date", "title": "入库日期", "width": 100},
-            {"key": "ticket_no", "title": "检斤单号", "width": 135},
-            {"key": "variety_name", "title": "品种", "width": 120},
-            {"key": "net_weight", "title": "净重(吨)", "width": 90, "align": "right", "kind": "qty"},
-            {"key": "farmer_name", "title": "农户", "width": 100},
-            {"key": "handler", "title": "经手人", "width": 90},
-        ])
-        layout.addWidget(self.table, 1)
-        actions = QHBoxLayout()
-        self.btn_check_all = QPushButton("全选")
-        self.btn_check_all.clicked.connect(self._check_all)
-        self.btn_export_selected = QPushButton("导出所选")
-        self.btn_export_selected.clicked.connect(self._export_selected)
-        self.btn_export_all = QPushButton("导出全部")
-        self.btn_export_all.clicked.connect(self._export_all)
-        self.btn_close = QPushButton("关闭")
-        self.btn_close.clicked.connect(self.reject)
-        actions.addWidget(self.btn_check_all)
-        actions.addStretch(1)
-        actions.addWidget(self.btn_export_selected)
-        actions.addWidget(self.btn_export_all)
-        actions.addWidget(self.btn_close)
-        layout.addLayout(actions)
-        self._load_rows()
-
-    def _load_rows(self):
-        try:
-            rows = self.page.api.get("/api/raw-grain-inspections")
-        except ApiError as exc:
-            dialogs.error(self, exc.message)
-            rows = []
-        if not isinstance(rows, list):
-            rows = []
-        self.table.set_rows(list(reversed(rows)))
-        has_rows = bool(rows)
-        self.btn_export_selected.setEnabled(has_rows)
-        self.btn_export_all.setEnabled(has_rows)
-
-    def _check_all(self):
-        for row in range(self.table._model.rowCount()):
-            item = self.table._model.item(row, 0)
-            if item is not None:
-                item.setCheckState(Qt.Checked)
-
-    def _save_selected(self, ticket_ids, default_name):
-        path = dialogs.choose_save_path(
-            self, default_name, "Excel 工作簿 (*.xlsx);;所有文件 (*.*)")
-        if not path:
-            return
-        try:
-            self.page.export_raw_grain_inspection_to(ticket_ids, path)
-        except ApiError as exc:
-            dialogs.error(self, exc.message)
-            return
-        self.accept()
-
-    def _export_selected(self):
-        rows = self.table.checked_rows()
-        ids = [int(r.get("id")) for r in rows if r.get("id")]
-        if not ids:
-            dialogs.warn(self, "请先勾选要导出的入库明细")
-            return
-        if len(ids) == 1:
-            name = "稻谷检验报告_%s.xlsx" % (rows[0].get("ticket_no") or rows[0].get("report_no") or ids[0])
-        else:
-            name = "稻谷检验报告_%s.xlsx" % datetime.now().strftime("%Y%m%d")
-        self._save_selected(ids, name)
-
-    def _export_all(self):
-        self._save_selected(None, "稻谷检验报告_全部_%s.xlsx" % datetime.now().strftime("%Y%m%d"))
-
-
-class ReportsPage(BasePage):
-    """报表与台账导出中心。"""
+class ReportsPage(ExportActionsMixin, BasePage):
+    """报表与台账导出页面。"""
 
     module_key = "reports"
 
@@ -342,25 +170,11 @@ class ReportsPage(BasePage):
 
     def _apply_permissions(self):
         role = self._role()
-        # 各按钮可见角色；管理员全量
-        visible = {
-            "raw_ledger": ["管理员"],
-            "inspection": ["管理员"],
-            "regulatory": ["管理员"],
-            "inbound": ["管理员"],
-            "raw_grain_inspection": ["管理员"],
-            "full_data": ["管理员"],
-            "production": ["管理员", "生产员"],
-            "sales": ["管理员", "生产员", "出库员"],
-            "workbook": ["管理员", "出库员"],
-            "combined": ["管理员", "出库员"],
-            "trace": ["管理员", "生产员", "出库员"],
-        }
         for key, btn in self.btn_map.items():
-            btn.setEnabled(role in visible.get(key, ["管理员"]))
+            btn.setEnabled(role in EXPORT_ROLES.get(key, ["管理员"]))
         self.btn_report_margins.setEnabled(role == "管理员")
-        self.btn_trace_export.setEnabled(role in visible["trace"])
-        self.trace_keyword_edit.setEnabled(role in visible["trace"])
+        self.btn_trace_export.setEnabled(role in EXPORT_ROLES["trace"])
+        self.trace_keyword_edit.setEnabled(role in EXPORT_ROLES["trace"])
 
     # ---------------- 数据 ----------------
 
@@ -374,66 +188,16 @@ class ReportsPage(BasePage):
         self.orders_table.set_rows(self._order_rows)
         self._apply_permissions()
 
-    # ---------------- 导出核心方法（不弹框，直接落盘） ----------------
+    # ---------------- 结果条 ----------------
 
-    def export_raw_ledger_to(self, path):
-        result = self.api.download("/api/export/raw-ledger", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_inspection_to(self, path):
-        result = self.api.download("/api/export/inspection", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_regulatory_to(self, path):
-        result = self.api.download("/api/export/regulatory", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_inbound_to(self, path):
-        result = self.api.download("/api/export/inbound", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_raw_grain_inspection_to(self, ticket_ids, path):
-        params = {}
-        if ticket_ids:
-            params["ids"] = ",".join(str(int(i)) for i in ticket_ids)
-        result = self.api.download(
-            "/api/export/raw-grain-inspection", params=params, save_path=path)
-        out = {"path": result.get("path") or path, "size": result.get("size", 0)}
-        self._last_result = out
-        self.result_label.setText("已导出：%s（%d 字节）" % (out["path"], out["size"]))
+    def _record_export_result(self, result):
+        if not result:
+            return
+        self._last_result = result
+        path = result.get("path") or ""
+        size = int(result.get("size") or 0)
+        self.result_label.setText("已导出：%s（%d 字节）" % (path, size))
         self.result_frame.show()
-        return out
-
-    def export_full_data_to(self, path):
-        result = self.api.download("/api/export/full-data", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_production_to(self, path):
-        result = self.api.download("/api/export/production", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_sales_to(self, path):
-        result = self.api.download("/api/export/sales", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_workbook_to(self, path):
-        result = self.api.download("/api/export/workbook", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_combined_to(self, order_ids, path):
-        ids = list(order_ids or [])
-        if not ids:
-            raise ApiError("请先勾选要合并导出的出库单")
-        raw_body, _ = self.api._request_raw(
-            "POST", "/api/export/combined", data={"order_ids": ids})
-        with open(path, "wb") as fh:
-            fh.write(raw_body)
-        return {"path": path, "size": len(raw_body)}
-
-    def export_trace_to(self, keyword, path):
-        result = self.api.download(
-            "/api/trace/export", params={"q": keyword or ""}, save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
 
     # ---------------- 交互入口 ----------------
 
@@ -447,9 +211,7 @@ class ReportsPage(BasePage):
         except ApiError as exc:
             dialogs.error(self, exc.message)
             return
-        self._last_result = result
-        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
-        self.result_frame.show()
+        self._record_export_result(result)
 
     def _export_raw_ledger(self):
         self._run_export("原粮收购记录.xlsm", self.export_raw_ledger_to)
@@ -496,9 +258,7 @@ class ReportsPage(BasePage):
         except ApiError as exc:
             dialogs.error(self, exc.message)
             return
-        self._last_result = result
-        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
-        self.result_frame.show()
+        self._record_export_result(result)
 
     def _export_trace(self):
         keyword = self.trace_keyword_edit.text().strip()
@@ -511,9 +271,7 @@ class ReportsPage(BasePage):
         except ApiError as exc:
             dialogs.error(self, exc.message)
             return
-        self._last_result = result
-        self.result_label.setText("已导出：%s（%d 字节）" % (result["path"], result["size"]))
-        self.result_frame.show()
+        self._record_export_result(result)
 
     def on_export(self):
         """Ctrl+E：按角色默认导出生产明细或销售记录。"""

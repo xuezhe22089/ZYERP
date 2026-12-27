@@ -449,7 +449,7 @@ def main():
               and product_combo.current_product() is None,
               "出库页产品/批次候选中不放出待检批次")
 
-        # ---------------- 检验台账：出厂检验报告 ----------------
+        # ---------------- 出厂检验中心：出厂检验报告 ----------------
         insp = pages["inspection"]
         win.switch_module("inspection", force=True)
         tpl = insp.select_lot(lot_id)
@@ -510,6 +510,22 @@ def main():
               "单击报告列表行即可加载为当前报告")
         check(hasattr(insp, "btn_export_checked_reports") and hasattr(insp, "btn_export_all_reports"),
               "电脑端报告列表提供导出勾选和导出全部入口")
+        check(dict(win.MODULES).get("inspection") == "出厂检验中心",
+              "导航模块名称更新为出厂检验中心")
+        check(insp.tabs.count() == 3 and insp.tabs.tabText(2) == "导出中心",
+              "出厂检验中心包含导出中心页签")
+        export_panel = insp.export_center_panel
+        expected_exports = {
+            "inspection_reports", "inspection", "raw_grain_inspection",
+            "raw_ledger", "inbound", "regulatory", "production", "sales",
+            "full_data", "trace", "order_single", "combined", "workbook",
+        }
+        check(expected_exports.issubset(set(export_panel.btn_map.keys())),
+              "导出中心聚合全部现有导出入口")
+        check(export_panel.btn_report_margins.text() == "页边距设置",
+              "导出中心包含页边距设置入口")
+        check(export_panel.orders_table.checkable is True,
+              "导出中心保留出库单勾选能力")
 
         # ---------------- 检验页右侧栏独立性回归：切走再切回 ----------------
         insp_internal = insp.upstream_panel
@@ -753,8 +769,14 @@ def main():
             check(token in inbound_html, "入库网页含计算器元素 %s" % token)
         inspection_html = read_source("static/inspection.html")
         for token in ["exportSelectedReportsBtn", "exportAllReportsBtn", "reportCheckAll",
-                      "report-check", "downloadReportExport"]:
-            check(token in inspection_html, "检验报告网页含选择与批量导出元素 %s" % token)
+                      "report-check", "downloadReportExport", "panel-export",
+                      "expReportsSelectedBtn", "expInspectionLedgerBtn",
+                      "expOrderCombinedBtn", "expInboundBtn", "expTraceBtn"]:
+            check(token in inspection_html, "出厂检验中心网页含导出中心元素 %s" % token)
+        check("出厂检验中心 · 志盈米业 ERP" in inspection_html,
+              "网页标题更新为出厂检验中心")
+        check("label: '出厂检验中心'" in read_source("static/js/common.js"),
+              "网页导航名称更新为出厂检验中心")
         records_html = read_source("static/records.html")
         for token in ["rawInspectionCard", "rawInspectionTab", "/api/export/raw-grain-inspection",
                       "exportRawInspectionSelectedBtn", "rawInspectionCheckAll"]:

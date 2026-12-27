@@ -92,7 +92,7 @@ def pick_finished_lot(parent, api, product_id=None, require_qualified=True,
                       only_uninspected=False):
     """拉取成品批次并弹窗选择，返回 dict 或 None。
 
-    only_uninspected=True 时只列待检/不合格批次（检验台账默认用，
+    only_uninspected=True 时只列待检/不合格批次（出厂检验中心默认用，
     已检验合格的批次不再出现，避免重复检验）。
     """
     try:

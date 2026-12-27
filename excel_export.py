@@ -32,7 +32,7 @@ REPORT_MARGIN_SPECS = (
     {"key": "sales", "label": "销售记录", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "workbook", "label": "出库单（单张 / 合并导出）", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
     {"key": "trace", "label": "批次追溯报告", "top": 19.05, "bottom": 19.05, "left": 17.78, "right": 17.78},
-    {"key": "inspection_report", "label": "出厂检验报告（检验台账导出）", "top": 12.7, "bottom": 12.7, "left": 11.43, "right": 11.43},
+    {"key": "inspection_report", "label": "出厂检验报告（出厂检验中心导出）", "top": 12.7, "bottom": 12.7, "left": 11.43, "right": 11.43},
 )
 REPORT_MARGIN_SIDES = ("top", "bottom", "left", "right")
 
@@ -1922,7 +1922,7 @@ table.sign td.sig-lbl { font-weight: 700; }
     )
 
 
-# ----------------------------- 检验台账网页打印 -----------------------------
+# ----------------------------- 出厂检验中心网页打印 -----------------------------
 
 _PRINT_INSPECTION_COMMON_CSS = """
 @page { size: A4 portrait; margin: 18mm 16mm; }

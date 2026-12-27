@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>检验台账 · 志盈米业 ERP</title>
+<title>出厂检验中心 · 志盈米业 ERP</title>
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
@@ -12,6 +12,7 @@
   <div class="tabs">
     <button type="button" class="tab-btn active" data-tab="records">进货查验记录</button>
     <button type="button" class="tab-btn" data-tab="reports">出厂检验报告</button>
+    <button type="button" class="tab-btn" data-tab="export">导出中心</button>
   </div>
 
   <!-- 进货查验记录 -->
@@ -130,6 +131,94 @@
       </div>
     </div>
   </div>
+
+  <!-- 导出中心：只聚合现有导出接口，不新增打印入口 -->
+  <div class="tab-panel" id="panel-export">
+    <div class="card" data-roles="管理员">
+      <div class="card-head"><h2>页面设置</h2></div>
+      <div class="hint">页边距设置请到电脑端「出厂检验中心 → 导出中心」或「报表导出」页修改；网页端只聚合现有导出入口。</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>出厂检验报告</h2>
+        <span class="hint" id="expReportHint">加载中...</span>
+      </div>
+      <div class="form-actions" style="margin-top:0;">
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" id="expReportCheckAll"> 全选当前有效报告</label>
+        <button type="button" class="btn" id="expReportsSelectedBtn" disabled>导出所选 .xlsm</button>
+        <button type="button" class="btn" id="expReportsAllBtn" disabled>导出全部 .xlsm</button>
+      </div>
+      <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto;">
+        <table>
+          <thead><tr><th style="width:36px;"></th><th>报告编号</th><th>产品</th><th>批次号</th><th>状态</th><th>结果</th><th>签发日期</th></tr></thead>
+          <tbody id="expReportBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" data-roles="管理员">
+      <div class="card-head">
+        <h2>稻谷检验报告</h2>
+        <span class="hint" id="expRawHint">加载中...</span>
+      </div>
+      <div class="form-actions" style="margin-top:0;">
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" id="expRawCheckAll"> 全选入库明细</label>
+        <button type="button" class="btn" id="expRawSelectedBtn" disabled>导出所选 .xlsx</button>
+        <button type="button" class="btn" id="expRawAllBtn" disabled>导出全部 .xlsx</button>
+      </div>
+      <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto;">
+        <table>
+          <thead><tr><th style="width:36px;"></th><th>检验编号</th><th>入库日期</th><th>检斤单号</th><th>品种</th><th class="num">净重(吨)</th><th>农户</th></tr></thead>
+          <tbody id="expRawBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>业务台账</h2></div>
+      <div class="form-actions" style="margin-top:0;">
+        <button type="button" class="btn" id="expRawLedgerBtn" data-roles="管理员">原粮收购记录 .xlsm</button>
+        <button type="button" class="btn" id="expRegulatoryBtn" data-roles="管理员">监管台账合并 .xlsm</button>
+        <button type="button" class="btn" id="expProductionBtn" data-roles="管理员,生产员">生产明细 .xlsm</button>
+        <button type="button" class="btn" id="expSalesBtn">销售记录 .xlsm</button>
+        <button type="button" class="btn" id="expFullDataBtn" data-roles="管理员">全量数据完整导出 .xlsm</button>
+        <button type="button" class="btn" id="expInspectionLedgerBtn" data-roles="管理员">进货查验记录 .xlsm</button>
+      </div>
+      <div class="form-actions" data-roles="管理员" style="margin-top:8px;">
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" id="expInboundDateCheck"> 按日期</label>
+        <input type="date" id="expInboundStart" style="max-width:150px;" disabled>
+        <input type="date" id="expInboundEnd" style="max-width:150px;" disabled>
+        <select id="expInboundVariety" style="max-width:150px;"><option value="">全部品种</option></select>
+        <input type="text" id="expInboundFarmer" placeholder="农户（可留空）" style="max-width:150px;">
+        <button type="button" class="btn" id="expInboundBtn">按筛选导出入库明细 14 列 .xlsm</button>
+        <button type="button" class="btn" id="expInboundAllBtn">导出全部入库明细 .xlsm</button>
+      </div>
+      <div class="form-actions" style="margin-top:8px;">
+        <input type="text" id="expTraceKeyword" placeholder="检斤单号 / 批次号 / 报告编号 / 出库单号 / 客户名称" style="max-width:360px;">
+        <button type="button" class="btn" id="expTraceBtn">按关键词导出批次追溯报告 .xlsm</button>
+      </div>
+    </div>
+
+    <div class="card" data-roles="管理员,出库员">
+      <div class="card-head">
+        <h2>出库单</h2>
+        <span class="hint" id="expOrderHint">加载中...</span>
+      </div>
+      <div class="form-actions" style="margin-top:0;">
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;"><input type="checkbox" id="expOrderCheckAll"> 全选</label>
+        <button type="button" class="btn" id="expOrderSingleBtn" disabled>导出单张</button>
+        <button type="button" class="btn" id="expOrderCombinedBtn" disabled>合并导出所选</button>
+        <button type="button" class="btn" id="expOrderAllBtn">合并导出全部</button>
+      </div>
+      <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto;">
+        <table>
+          <thead><tr><th style="width:36px;"></th><th>出库单号</th><th>日期</th><th>销售地区</th><th>企业名称</th><th class="num">重量(吨)</th><th class="num">金额(元)</th></tr></thead>
+          <tbody id="expOrderBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </main>
 <script src="/static/js/common.js"></script>
 <script>
@@ -168,6 +257,7 @@
       Array.prototype.forEach.call(document.querySelectorAll('.tab-panel'), function (p) { p.classList.remove('active'); });
       btn.classList.add('active');
       document.getElementById('panel-' + btn.getAttribute('data-tab')).classList.add('active');
+      if (btn.getAttribute('data-tab') === 'export') loadExportCenter();
     });
   });
 
@@ -760,6 +850,311 @@
 
   document.getElementById('voidBtn').addEventListener('click', openVoidModal);
 
+  // ----------------------------- 导出中心 -----------------------------
+  function localDateStr(offsetDays) {
+    var d = new Date();
+    if (offsetDays) d.setDate(d.getDate() + offsetDays);
+    var m = String(d.getMonth() + 1).padStart(2, '0');
+    var day = String(d.getDate()).padStart(2, '0');
+    return d.getFullYear() + '-' + m + '-' + day;
+  }
+
+  function applyExportPermissions(role) {
+    Array.prototype.forEach.call(document.querySelectorAll('#panel-export [data-roles]'), function (el) {
+      var roles = (el.getAttribute('data-roles') || '').split(',');
+      el.style.display = roles.indexOf(role) >= 0 ? '' : 'none';
+    });
+  }
+
+  function initExportDefaults() {
+    document.getElementById('expInboundStart').value = localDateStr(-30);
+    document.getElementById('expInboundEnd').value = localDateStr(0);
+    document.getElementById('expInboundDateCheck').addEventListener('change', function () {
+      var on = this.checked;
+      document.getElementById('expInboundStart').disabled = !on;
+      document.getElementById('expInboundEnd').disabled = !on;
+    });
+  }
+
+  function expChecked(selector) {
+    return Array.prototype.slice.call(document.querySelectorAll(selector + ':checked'));
+  }
+
+  function refreshExportButtonStates() {
+    var hasRep = document.querySelectorAll('.exp-report-check').length > 0;
+    var selRep = expChecked('.exp-report-check').length;
+    document.getElementById('expReportsSelectedBtn').disabled = selRep === 0;
+    document.getElementById('expReportsAllBtn').disabled = !hasRep;
+
+    var hasRaw = document.querySelectorAll('.exp-raw-check').length > 0;
+    var selRaw = expChecked('.exp-raw-check').length;
+    document.getElementById('expRawSelectedBtn').disabled = selRaw === 0;
+    document.getElementById('expRawAllBtn').disabled = !hasRaw;
+
+    var hasOrder = document.querySelectorAll('.exp-order-check').length > 0;
+    var selOrder = expChecked('.exp-order-check').length;
+    document.getElementById('expOrderSingleBtn').disabled = !hasOrder;
+    document.getElementById('expOrderCombinedBtn').disabled = selOrder === 0;
+  }
+
+  function renderExportReports(rows) {
+    rows = rows || [];
+    document.getElementById('expReportHint').textContent = '共 ' + rows.length + ' 份有效报告（不含已作废）';
+    var html = '';
+    rows.forEach(function (r) {
+      html += '<tr>' +
+        '<td class="center"><input type="checkbox" class="exp-report-check" value="' + r.id + '"></td>' +
+        '<td>' + esc(r.report_no || '') + '</td>' +
+        '<td>' + esc(r.product_name || '') + '</td>' +
+        '<td>' + esc(r.batch_no || '') + '</td>' +
+        '<td>' + esc(r.report_status || '') + '</td>' +
+        '<td>' + esc(r.result || '') + '</td>' +
+        '<td>' + esc(r.issue_date || '') + '</td>' +
+        '</tr>';
+    });
+    document.getElementById('expReportBody').innerHTML = html ||
+      '<tr><td colspan="7" class="empty">没有可导出的出厂检验报告</td></tr>';
+    document.getElementById('expReportCheckAll').checked = false;
+    refreshExportButtonStates();
+  }
+
+  async function loadExportReports() {
+    try {
+      var rows = await ZY.api('/api/inspection-reports?limit=500');
+      rows = (rows || []).filter(function (r) { return r.report_status !== '已作废'; });
+      renderExportReports(rows);
+    } catch (e) {
+      document.getElementById('expReportHint').textContent = '加载失败';
+      renderExportReports([]);
+    }
+  }
+
+  function renderExportRaw(rows) {
+    rows = rows || [];
+    document.getElementById('expRawHint').textContent = '共 ' + rows.length + ' 条入库明细';
+    var html = '';
+    rows.forEach(function (r) {
+      html += '<tr>' +
+        '<td class="center"><input type="checkbox" class="exp-raw-check" value="' + r.id + '" data-ticket="' + esc(r.ticket_no || r.report_no || r.id) + '"></td>' +
+        '<td>' + esc(r.report_no || '') + '</td>' +
+        '<td>' + esc(r.inbound_date || '') + '</td>' +
+        '<td>' + esc(r.ticket_no || '') + '</td>' +
+        '<td>' + esc(r.variety_name || '') + '</td>' +
+        '<td class="num">' + fmtTons(r.net_weight) + '</td>' +
+        '<td>' + esc(r.farmer_name || '') + '</td>' +
+        '</tr>';
+    });
+    document.getElementById('expRawBody').innerHTML = html ||
+      '<tr><td colspan="7" class="empty">没有可导出的入库明细</td></tr>';
+    document.getElementById('expRawCheckAll').checked = false;
+    refreshExportButtonStates();
+  }
+
+  async function loadExportRaw() {
+    try {
+      var rows = await ZY.api('/api/raw-grain-inspections');
+      rows = (rows || []).slice().reverse();
+      renderExportRaw(rows);
+    } catch (e) {
+      document.getElementById('expRawHint').textContent = '加载失败';
+      renderExportRaw([]);
+    }
+  }
+
+  async function loadInboundVarieties() {
+    try {
+      var rows = await ZY.api('/api/raw-varieties') || [];
+      var sel = document.getElementById('expInboundVariety');
+      var current = sel.value;
+      sel.innerHTML = '<option value="">全部品种</option>';
+      rows.forEach(function (v) {
+        var opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.name || '';
+        sel.appendChild(opt);
+      });
+      sel.value = current;
+    } catch (e) {}
+  }
+
+  function renderExportOrders(rows) {
+    rows = rows || [];
+    document.getElementById('expOrderHint').textContent = '共 ' + rows.length + ' 张出库单';
+    var html = '';
+    rows.forEach(function (o) {
+      html += '<tr>' +
+        '<td class="center"><input type="checkbox" class="exp-order-check" value="' + o.id + '" data-order-no="' + esc(o.order_no || o.id) + '"></td>' +
+        '<td>' + esc(o.order_no || '') + '</td>' +
+        '<td>' + esc(o.order_date || '') + '</td>' +
+        '<td>' + esc(o.sales_region || '') + '</td>' +
+        '<td>' + esc(o.customer_name || '') + '</td>' +
+        '<td class="num">' + fmtTons(o.total_weight) + '</td>' +
+        '<td class="num">' + ZY.money(o.total_amount) + '</td>' +
+        '</tr>';
+    });
+    document.getElementById('expOrderBody').innerHTML = html ||
+      '<tr><td colspan="7" class="empty">没有可导出的出库单</td></tr>';
+    document.getElementById('expOrderCheckAll').checked = false;
+    refreshExportButtonStates();
+  }
+
+  async function loadExportOrders() {
+    try {
+      var rows = await ZY.api('/api/orders');
+      renderExportOrders(rows || []);
+    } catch (e) {
+      document.getElementById('expOrderHint').textContent = '加载失败';
+      renderExportOrders([]);
+    }
+  }
+
+  function loadExportCenter() {
+    loadExportReports();
+    if (state.isAdmin) {
+      loadExportRaw();
+      loadInboundVarieties();
+    }
+    if (state.isAdmin || (state.me && state.me.role === '出库员')) {
+      loadExportOrders();
+    }
+  }
+
+  async function downloadCombinedOrders(ids) {
+    try {
+      var res = await fetch('/api/export/combined', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_ids: ids })
+      });
+      if (res.status === 401) { location.href = '/login'; return; }
+      if (!res.ok) {
+        var msg = '导出失败';
+        try { var payload = await res.json(); if (payload && payload.detail) msg = payload.detail; } catch (e) {}
+        throw new Error(msg);
+      }
+      var blob = await res.blob();
+      var name = filenameFromDisposition(res.headers.get('Content-Disposition') || '', '合并导出_所选.xlsm');
+      ZY.downloadBlob(blob, name);
+    } catch (e) {
+      ZY.toast(e.message || '导出失败');
+    }
+  }
+
+  function exportSelectedExpReports() {
+    var ids = expChecked('.exp-report-check').map(function (el) { return el.value; });
+    if (!ids.length) { ZY.toast('请先勾选要导出的报告'); return; }
+    downloadReportExport('/api/export/inspection-reports?ids=' + encodeURIComponent(ids.join(',')),
+      '出厂检验报告汇总.xlsm');
+  }
+
+  function exportAllExpReports() {
+    downloadReportExport('/api/export/inspection-reports?limit=2000', '出厂检验报告汇总_全部.xlsm');
+  }
+
+  function exportSelectedRawReports() {
+    var els = expChecked('.exp-raw-check');
+    if (!els.length) { ZY.toast('请先勾选要导出的入库明细'); return; }
+    var ids = els.map(function (el) { return el.value; });
+    var name = els.length === 1
+      ? ('稻谷检验报告_' + (els[0].getAttribute('data-ticket') || ids[0]) + '.xlsx')
+      : ('稻谷检验报告_' + localDateStr(0).replace(/-/g, '') + '.xlsx');
+    downloadReportExport('/api/export/raw-grain-inspection?ids=' + encodeURIComponent(ids.join(',')), name);
+  }
+
+  function exportAllRawReports() {
+    downloadReportExport('/api/export/raw-grain-inspection',
+      '稻谷检验报告_全部_' + localDateStr(0).replace(/-/g, '') + '.xlsx');
+  }
+
+  function exportInboundByFilter() {
+    var params = [];
+    if (document.getElementById('expInboundDateCheck').checked) {
+      var s = document.getElementById('expInboundStart').value;
+      var e = document.getElementById('expInboundEnd').value;
+      if (s) params.push('start_date=' + encodeURIComponent(s));
+      if (e) params.push('end_date=' + encodeURIComponent(e));
+    }
+    var variety = document.getElementById('expInboundVariety').value;
+    if (variety) params.push('variety_id=' + encodeURIComponent(variety));
+    var farmer = document.getElementById('expInboundFarmer').value.trim();
+    if (farmer) params.push('farmer=' + encodeURIComponent(farmer));
+    var url = '/api/export/inbound' + (params.length ? ('?' + params.join('&')) : '');
+    downloadReportExport(url, '入库明细_' + localDateStr(0).replace(/-/g, '') + '.xlsm');
+  }
+
+  function exportTraceReport() {
+    var q = document.getElementById('expTraceKeyword').value.trim();
+    downloadReportExport('/api/trace/export?q=' + encodeURIComponent(q), '批次追溯报告.xlsm');
+  }
+
+  function exportSingleOrder() {
+    var els = expChecked('.exp-order-check');
+    if (els.length !== 1) { ZY.toast('请勾选一张要导出的出库单'); return; }
+    var el = els[0];
+    downloadReportExport('/api/orders/' + el.value + '/export',
+      '出库单_' + (el.getAttribute('data-order-no') || el.value) + '.xlsm');
+  }
+
+  function exportCombinedOrder() {
+    var ids = expChecked('.exp-order-check').map(function (el) { return Number(el.value); });
+    if (!ids.length) { ZY.toast('请先勾选要合并导出的出库单'); return; }
+    downloadCombinedOrders(ids);
+  }
+
+  document.getElementById('expReportCheckAll').addEventListener('change', function () {
+    var on = this.checked;
+    Array.prototype.forEach.call(document.querySelectorAll('.exp-report-check'), function (el) { el.checked = on; });
+    refreshExportButtonStates();
+  });
+  document.getElementById('expRawCheckAll').addEventListener('change', function () {
+    var on = this.checked;
+    Array.prototype.forEach.call(document.querySelectorAll('.exp-raw-check'), function (el) { el.checked = on; });
+    refreshExportButtonStates();
+  });
+  document.getElementById('expOrderCheckAll').addEventListener('change', function () {
+    var on = this.checked;
+    Array.prototype.forEach.call(document.querySelectorAll('.exp-order-check'), function (el) { el.checked = on; });
+    refreshExportButtonStates();
+  });
+  document.getElementById('panel-export').addEventListener('change', function (e) {
+    if (e.target && /exp-(report|raw|order)-check/.test(e.target.className || '')) {
+      refreshExportButtonStates();
+    }
+  });
+  document.getElementById('expReportsSelectedBtn').addEventListener('click', exportSelectedExpReports);
+  document.getElementById('expReportsAllBtn').addEventListener('click', exportAllExpReports);
+  document.getElementById('expRawSelectedBtn').addEventListener('click', exportSelectedRawReports);
+  document.getElementById('expRawAllBtn').addEventListener('click', exportAllRawReports);
+  document.getElementById('expRawLedgerBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/raw-ledger', '原粮收购记录.xlsm');
+  });
+  document.getElementById('expInspectionLedgerBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/inspection', '进货查验记录.xlsm');
+  });
+  document.getElementById('expRegulatoryBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/regulatory', '监管台账.xlsm');
+  });
+  document.getElementById('expProductionBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/production', '生产明细.xlsm');
+  });
+  document.getElementById('expSalesBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/sales', '销售记录.xlsm');
+  });
+  document.getElementById('expFullDataBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/full-data', '全量数据_' + localDateStr(0).replace(/-/g, '') + '.xlsm');
+  });
+  document.getElementById('expInboundBtn').addEventListener('click', exportInboundByFilter);
+  document.getElementById('expInboundAllBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/inbound', '入库明细_' + localDateStr(0).replace(/-/g, '') + '.xlsm');
+  });
+  document.getElementById('expTraceBtn').addEventListener('click', exportTraceReport);
+  document.getElementById('expOrderSingleBtn').addEventListener('click', exportSingleOrder);
+  document.getElementById('expOrderCombinedBtn').addEventListener('click', exportCombinedOrder);
+  document.getElementById('expOrderAllBtn').addEventListener('click', function () {
+    downloadReportExport('/api/export/workbook', '合并导出_全部.xlsm');
+  });
+
   // ----------------------------- 初始化 -----------------------------
   (async function () {
     try {
@@ -768,6 +1163,8 @@
       state.me = me;
       state.isEditor = EDITOR_ROLES.indexOf(me.role) >= 0;
       state.isAdmin = me.role === '管理员';
+      applyExportPermissions(me.role);
+      initExportDefaults();
 
       if (!state.isAdmin) {
         document.getElementById('recordExportBtn').style.display = 'none';

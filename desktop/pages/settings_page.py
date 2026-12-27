@@ -165,7 +165,7 @@ class SettingsPage(BasePage):
         bar.addWidget(self.btn_edit_standard)
         bar.addStretch(1)
         vbox.addLayout(bar)
-        hint = QLabel("执行标准和质量等级统一在这里维护，产品资料、生产管理、检验台账、库存、出库及打印导出全部读取这里；修改执行标准或质量等级会全局同步所有产品和单据。")
+        hint = QLabel("执行标准和质量等级统一在这里维护，产品资料、生产管理、出厂检验中心、库存、出库及打印导出全部读取这里；修改执行标准或质量等级会全局同步所有产品和单据。")
         hint.setWordWrap(True)
         vbox.addWidget(hint)
         self.standards_table = DataTable(page)

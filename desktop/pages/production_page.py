@@ -751,7 +751,7 @@ class ProductionPage(BasePage):
             report_no = result.get("inspection_report_no", "")
             tip = "已生成成品批次 %s，出厂检验报告 %s 已签发合格。" % (batch_no, report_no)
         else:
-            tip = "已生成成品批次 %s，当前状态为待检，请到检验台账填写出厂检验报告。" % batch_no
+            tip = "已生成成品批次 %s，当前状态为待检，请到出厂检验中心填写出厂检验报告。" % batch_no
         self.status_message.emit(tip)
         dialogs.info(self, tip, "保存成功")
         return result
