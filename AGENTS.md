@@ -8,6 +8,7 @@
 - 源码目录：`D:\ALL_project\ZYERP`，所有源码、网页、桌面端、测试、模板和文档都在这里修改并提交 Git。
 - 便携版目录：`D:\ALL_project\ZYERP\dist\ZYERP绿色便携版`，是同步产物和运行目录，内含实际数据库与启动脚本，不当源码目录改。
 - Git 只管理源码目录，`dist` 不进入源码版本管理；测试通过后再同步源码到便携版并重启，且不要覆盖 `data\zyerp.db`。
+- 便携版同步统一运行 `python tools\sync_portable.py`；只检查不写入运行 `python tools\sync_portable.py --check`，不要手工复制源码到便携版。
 ## 常见改动位置
 - 后端接口、库存、生产、出库、报废申请审批：`main.py`
 - 数据库表结构、迁移、备份、清空：`database.py`
@@ -32,5 +33,6 @@ cd D:\ALL_project\ZYERP
 .\.venv38\Scripts\python.exe tests\test_split_calculator.py
 .\.venv38\Scripts\python.exe tests\test_split_acceptance.py
 $env:QT_QPA_PLATFORM='offscreen'; .\.venv38\Scripts\python.exe tests\test_desktop_smoke.py
+.\.venv38\Scripts\python.exe tools\sync_portable.py --check
 ```
 `tests\test_e2e.py` 会清空业务数据，只能在隔离临时副本服务上运行，禁止直接指向正式库。
