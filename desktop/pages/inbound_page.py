@@ -22,6 +22,7 @@ from .. import printing
 from .. import theme
 from .. import split_calc
 from ..api_client import ApiError
+import excel_export
 
 
 def _to_float(value):
@@ -1177,42 +1178,7 @@ class InboundPage(BasePage):
     def build_print_html(self, ticket=None):
         ticket = ticket or self._selected_ticket() or {}
         company = self.settings.get("company_name", "五常市志盈米业有限公司")
-        rows = [
-            ("检斤单号", ticket.get("ticket_no", "")),
-            ("日期", ticket.get("inbound_date", "")),
-            ("品种", ticket.get("variety_name", "")),
-            ("农户", ticket.get("farmer_name", "")),
-            ("身份证号", ticket.get("id_card", "")),
-            ("电话", ticket.get("phone", "")),
-            ("地址", ticket.get("address", "")),
-            ("毛重（吨）", _fmt_qty(ticket.get("gross_weight", 0))),
-            ("皮重（吨）", _fmt_qty(ticket.get("tare_weight", 0))),
-            ("净重（吨）", _fmt_qty(ticket.get("net_weight", 0))),
-            ("单价（元/吨）", _fmt_money(ticket.get("unit_price", 0))),
-            ("金额（元）", _fmt_money(ticket.get("amount", 0))),
-            ("负责人", ticket.get("manager", "")),
-            ("经手人", ticket.get("handler", "")),
-            ("采购员", ticket.get("buyer", "")),
-        ]
-        body = "".join(
-            "<tr><td class='k'>%s</td><td class='v'>%s</td></tr>" % (k, v) for k, v in rows
-        )
-        return """
-<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>
-body{{font-family:"Microsoft YaHei",sans-serif;font-size:13px;color:#222;}}
-h1{{text-align:center;font-size:18px;margin:6px 0;}}
-.company{{text-align:center;font-size:13px;margin-bottom:12px;}}
-table{{width:100%;border-collapse:collapse;}}
-td{{border:1px solid #555;padding:6px 10px;}}
-.k{{width:38%;background:#F2F2F7;font-weight:bold;}}
-.v{{width:62%;}}
-</style></head><body>
-<div class="company">{company}</div>
-<h1>原粮检斤单</h1>
-<table>{body}</table>
-</body></html>
-""".format(company=company, body=body)
+        return excel_export.render_print_ticket(ticket, company, for_web=False)
 
     def on_print_preview(self):
         html = self.build_print_html()
