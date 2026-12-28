@@ -1,43 +1,12 @@
 # -*- coding: utf-8 -*-
-"""桌面端单实例：Windows 命名互斥体保证只允许一个实例，本地命名管道负责唤醒。"""
-import getpass
-import hashlib
+"""桌面端单实例：Windows 命名互斥体锁单实例，本地命名管道通知已有实例显示窗口。"""
 import os
 import time
 
 from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 
-
-def instance_server_name():
-    """按 Windows 用户和会话生成名称，不同用户或远程会话互不干扰。"""
-    user = ""
-    try:
-        user = getpass.getuser() or ""
-    except Exception:
-        pass
-    session = ""
-    if os.name == "nt":
-        try:
-            import ctypes
-            sid = ctypes.c_ulong()
-            if ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
-                session = str(sid.value)
-        except Exception:
-            pass
-    raw = "zyerp-desktop|%s|%s" % (user, session)
-    digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
-    return "ZYERP_Desktop_" + digest
-
-
-def _allow_foreground():
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-        ctypes.windll.user32.AllowSetForegroundWindow(-1)
-    except Exception:
-        pass
+INSTANCE_NAME = "ZYERP_Desktop_SingleInstance"
 
 
 class SingleInstanceGuard(QObject):
@@ -47,33 +16,21 @@ class SingleInstanceGuard(QObject):
 
     def __init__(self, name=None, parent=None):
         super(SingleInstanceGuard, self).__init__(parent)
-        self.name = name or instance_server_name()
-        self.ping_name = self.name + "_ping"
+        self.name = name or INSTANCE_NAME
         self.mutex_name = "Local\\" + self.name + "_Mutex"
         self._mutex_handle = None
-        self.mutex_primary = False
         self.pending_activate = False
-        self.show_server = QLocalServer(self)
-        self.ping_server = QLocalServer(self)
-        for server in (self.show_server, self.ping_server):
-            try:
-                if hasattr(QLocalServer, "UserAccessOption"):
-                    server.setSocketOptions(QLocalServer.UserAccessOption)
-            except Exception:
-                pass
-        self.show_server.newConnection.connect(self._on_show_connection)
-        self.ping_server.newConnection.connect(self._drain_ping_connections)
-
-    # ---------------- 跨进程互斥 ----------------
+        self.server = QLocalServer(self)
+        try:
+            if hasattr(QLocalServer, "UserAccessOption"):
+                self.server.setSocketOptions(QLocalServer.UserAccessOption)
+        except Exception:
+            pass
+        self.server.newConnection.connect(self._on_connection)
 
     def acquire_mutex(self):
-        """尝试成为唯一主实例。
-
-        Windows 下以命名互斥体兜底：即使命名管道连接失败、旧版本残留或
-        启动竞态，也绝不允许第二个界面进程继续启动。
-        """
+        """尝试成为唯一主实例，返回 False 表示已有实例在运行。"""
         if os.name != "nt":
-            self.mutex_primary = True
             return True
         try:
             import ctypes
@@ -86,85 +43,62 @@ class SingleInstanceGuard(QObject):
             handle = kernel32.CreateMutexW(None, False, self.mutex_name)
             error = ctypes.get_last_error()
             if not handle:
-                # ERROR_ACCESS_DENIED：已有更高权限实例持有同名互斥体，视为已存在实例。
-                self.mutex_primary = False
+                # 错误码 5 为拒绝访问，按已有高权限实例处理。
                 return error != 5
             if error == 183:  # ERROR_ALREADY_EXISTS
                 kernel32.CloseHandle(handle)
-                self.mutex_primary = False
                 return False
             self._mutex_handle = handle
-            self.mutex_primary = True
             return True
         except Exception:
-            # 系统接口异常时退回命名管道判断，不直接阻断启动。
-            self.mutex_primary = False
             return True
 
-    # ---------------- 本地管道唤醒 ----------------
-
-    @staticmethod
-    def _connect_to(name):
-        socket = QLocalSocket()
-        socket.connectToServer(name)
-        if not socket.waitForConnected(250):
+    def notify_existing(self, wait_ms=2500):
+        """连接已有实例的显示管道；返回 True 表示已通知成功，应直接退出。"""
+        if os.name == "nt":
             try:
-                socket.abort()
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+                user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+                # 第二次双击由用户发起，把前台激活权限交给已有窗口。
+                user32.AllowSetForegroundWindow(0xFFFFFFFF)
             except Exception:
                 pass
-            return None
-        return socket
-
-    def notify_existing(self, show=True, wait_ms=0):
-        """连接已运行的实例；返回 True 表示已有实例，本次启动应直接退出。"""
-        if os.environ.get("ZYERP_DISABLE_SINGLE_INSTANCE") == "1":
-            return False
-        target = self.name if show else self.ping_name
-        deadline = time.time() + max(0, int(wait_ms)) / 1000.0
+        deadline = time.time() + wait_ms / 1000.0
         while True:
-            socket = self._connect_to(target)
-            if socket is not None:
-                if show:
-                    _allow_foreground()
+            socket = QLocalSocket()
+            socket.connectToServer(self.name)
+            if socket.waitForConnected(250):
                 try:
                     socket.disconnectFromServer()
                 except Exception:
                     pass
-                try:
-                    socket.deleteLater()
-                except Exception:
-                    pass
+                # 稍等已有实例处理通知并置前，避免本进程退出时激活权限被收回。
+                time.sleep(0.25)
                 return True
+            try:
+                socket.abort()
+            except Exception:
+                pass
             if time.time() >= deadline:
                 return False
             time.sleep(0.08)
 
-    @staticmethod
-    def _listen_one(server, name):
-        if server.isListening():
-            return True
-        if server.listen(name):
-            return True
-        if os.name != "nt":
-            QLocalServer.removeServer(name)
-            return bool(server.listen(name))
-        # Windows 命名管道随进程退出自动释放；不要在失败时删除其他实例的管道。
-        return False
-
     def listen(self):
-        if not self._listen_one(self.show_server, self.name):
-            return False
-        self._listen_one(self.ping_server, self.ping_name)
-        return True
+        if self.server.isListening():
+            return True
+        return bool(self.server.listen(self.name))
 
     def take_pending_activate(self):
         pending = self.pending_activate
         self.pending_activate = False
         return pending
 
-    def _on_show_connection(self):
-        while self.show_server.hasPendingConnections():
-            socket = self.show_server.nextPendingConnection()
+    def _on_connection(self):
+        while self.server.hasPendingConnections():
+            socket = self.server.nextPendingConnection()
             if socket is None:
                 continue
             try:
@@ -175,25 +109,10 @@ class SingleInstanceGuard(QObject):
         self.pending_activate = True
         self.activate_requested.emit()
 
-    def _drain_ping_connections(self):
-        while self.ping_server.hasPendingConnections():
-            socket = self.ping_server.nextPendingConnection()
-            if socket is None:
-                continue
-            try:
-                socket.disconnectFromServer()
-            except Exception:
-                pass
-            socket.deleteLater()
-
     def close(self):
-        try:
-            self.show_server.close()
-            self.ping_server.close()
+        if self.server.isListening():
+            self.server.close()
             QLocalServer.removeServer(self.name)
-            QLocalServer.removeServer(self.ping_name)
-        except Exception:
-            pass
         if self._mutex_handle:
             try:
                 import ctypes
@@ -205,4 +124,3 @@ class SingleInstanceGuard(QObject):
             except Exception:
                 pass
             self._mutex_handle = None
-        self.mutex_primary = False

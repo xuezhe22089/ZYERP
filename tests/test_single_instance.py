@@ -45,14 +45,13 @@ def main():
         if os.name == "nt":
             assert second.acquire_mutex() is False, "第二次实例不应再次取得互斥体"
         assert first.listen() is True, "第一次实例监听失败"
-        assert second.notify_existing(show=False) is True, "第二次后台启动应识别已有实例"
-        pump(app, 0.2)
-        assert first.take_pending_activate() is False, "后台重复启动不应弹窗"
-        assert second.notify_existing(show=True) is True, "第二次双击应识别已有实例"
+        assert second.notify_existing(wait_ms=200) is True, "第二次启动应识别已有实例"
         pump(app, 0.3)
-        assert first.take_pending_activate() is True, "第二次双击没有触发唤醒"
+        assert first.take_pending_activate() is True, "第二次启动没有触发唤醒"
+        second.close()
+        assert second.notify_existing(wait_ms=0) is True, "未监听实例关闭不应破坏主实例管道"
         first.close()
-        assert second.notify_existing(show=True) is False, "关闭监听后不应再识别到实例"
+        assert second.notify_existing(wait_ms=0) is False, "关闭监听后不应再识别到实例"
         if os.name == "nt":
             assert second.acquire_mutex() is True, "主实例关闭后应能取得互斥体"
         assert first.listen() is True, "关闭后应能重新监听"
