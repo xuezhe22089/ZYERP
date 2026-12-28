@@ -44,7 +44,7 @@ def login_page():
 def serve_page(page_name: str, request: Request):
     if page_name in PAGES:
         role = _request_role(request)
-        allowed_page = {"生产员": "production", "出库员": "outbound"}.get(role)
+        allowed_page = {"生产员": "production", "出库员": "outbound", "入库员": "inbound"}.get(role)
         if allowed_page and page_name not in (allowed_page, "account"):
             return RedirectResponse(role_home_page(role))
         target = STATIC_DIR / (page_name + ".html")

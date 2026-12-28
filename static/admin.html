@@ -52,7 +52,7 @@
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>用户与角色</h2><span class="hint">角色：管理员（全部）、生产员（生产记录）、出库员（出库单）</span></div>
+    <div class="card-head"><h2>用户与角色</h2><span class="hint">角色：管理员（全部）、入库员（原粮入库）、生产员（生产记录）、出库员（出库单）</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>ID</th><th>账号</th><th>姓名</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody id="userBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
@@ -62,7 +62,7 @@
       <div class="field"><label>账号</label><input type="text" id="uName" placeholder="登录账号"></div>
       <div class="field"><label>姓名</label><input type="text" id="uDisplay" placeholder="显示名称"></div>
       <div class="field"><label>初始密码</label><input type="password" id="uPwd" placeholder="至少 6 位"></div>
-      <div class="field"><label>角色</label><select id="uRole"><option value="出库员">出库员</option><option value="生产员">生产员</option><option value="管理员">管理员</option></select></div>
+      <div class="field"><label>角色</label><select id="uRole"><option value="出库员">出库员</option><option value="生产员">生产员</option><option value="入库员">入库员</option><option value="管理员">管理员</option></select></div>
       <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="addUserBtn">新增用户</button></div>
     </div>
   </div>

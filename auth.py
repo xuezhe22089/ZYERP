@@ -19,6 +19,7 @@ MOBILE_ENTRY_PAGES = {
     "管理员": ["inbound", "production", "outbound"],
     "生产员": ["production"],
     "出库员": ["outbound"],
+    "入库员": ["inbound"],
 }
 
 
@@ -54,11 +55,21 @@ ROLE_API_ALLOWLIST = {
         re.compile(r"^/api/orders(/\d+(/export)?)?$"),
         re.compile(r"^/api/scrap-requests(/mine)?$"),
     ],
+    "入库员": [
+        re.compile(r"^/api/(login|logout|me|health|change-password|settings|raw-varieties|raw/inbound|raw/lots|raw/scraps)$"),
+        re.compile(r"^/api/raw/inbound/used-tares$"),
+        re.compile(r"^/api/raw/inbound/\d+/screenshot$"),
+    ],
 }
 
 
 def role_home_page(role) -> str:
-    return {"管理员": "/dashboard", "生产员": "/production", "出库员": "/outbound"}.get(role or "", "/dashboard")
+    return {
+        "管理员": "/dashboard",
+        "生产员": "/production",
+        "出库员": "/outbound",
+        "入库员": "/inbound",
+    }.get(role or "", "/dashboard")
 
 
 def role_api_allowed(role, path) -> bool:

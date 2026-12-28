@@ -78,7 +78,7 @@
 (async function () {
   try {
     await ZY.initShell('inbound');
-    if (!ZY.requireRole(['管理员'])) return;
+    if (!ZY.requireRole(['管理员', '入库员'])) return;
     var mobile = ZY.isMobile();
     if (mobile) document.getElementById('listCard').style.display = 'none';
     var today = ZY.today();
@@ -556,6 +556,7 @@
     // ----------------------------- 最近入库记录 -----------------------------
     async function loadList() {
       var rows = await ZY.api('/api/raw/inbound');
+      var isAdmin = window.currentUser && window.currentUser.role === '管理员';
       var html = '';
       rows.slice(0, 100).forEach(function (r) {
         var voided = Number(r.voided || 0) === 1;
@@ -563,8 +564,10 @@
         var actions = '';
         if (!voided) {
           actions = '<a class="btn btn-sm" href="/print/inbound/' + r.id + '" target="_blank">打印</a> ' +
-            '<button type="button" class="btn btn-sm" data-shot-id="' + r.id + '">截图</button> ' +
-            '<button type="button" class="btn btn-sm btn-danger" data-void-id="' + r.id + '">作废</button>';
+            '<button type="button" class="btn btn-sm" data-shot-id="' + r.id + '">截图</button>';
+          if (isAdmin) {
+            actions += ' <button type="button" class="btn btn-sm btn-danger" data-void-id="' + r.id + '">作废</button>';
+          }
         }
         html += '<tr' + (voided ? ' style="opacity:0.65;"' : '') + '><td>' + ZY.esc(r.ticket_no) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
           '<td class="num">' + Number(r.gross_weight).toFixed(2) + '</td><td class="num">' + Number(r.tare_weight).toFixed(2) + '</td><td class="num"><b>' + Number(r.net_weight).toFixed(2) + '</b></td>' +
@@ -578,6 +581,10 @@
     document.getElementById('listBody').addEventListener('click', async function (event) {
       var voidBtn = event.target.closest ? event.target.closest('[data-void-id]') : null;
       if (voidBtn) {
+        if (!window.currentUser || window.currentUser.role !== '管理员') {
+          ZY.toast('仅管理员可以作废检斤单');
+          return;
+        }
         var voidId = voidBtn.getAttribute('data-void-id');
         var reason = window.prompt('请输入作废原因（必填）：\n拆车批次会整组作废并冲回库存。', '');
         if (reason === null) return;

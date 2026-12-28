@@ -102,8 +102,8 @@ def create_user(payload: UserIn, user: Dict[str, Any] = Depends(get_current_user
         raise HTTPException(status_code=400, detail="请填写账号")
     if len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="密码至少 6 位")
-    if payload.role not in ("管理员", "生产员", "出库员"):
-        raise HTTPException(status_code=400, detail="角色只能是管理员、生产员或出库员")
+    if payload.role not in ("管理员", "生产员", "出库员", "入库员"):
+        raise HTTPException(status_code=400, detail="角色只能是管理员、生产员、出库员或入库员")
     salt, password_hash = security.hash_password(payload.password)
     with database.tx() as conn:
         exists = conn.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
@@ -141,8 +141,8 @@ def update_user(user_id: int, payload: UserUpdateIn, user: Dict[str, Any] = Depe
         if target is None:
             raise HTTPException(status_code=404, detail="用户不存在")
         new_role = payload.role if payload.role is not None else target["role"]
-        if payload.role is not None and new_role not in ("管理员", "生产员", "出库员"):
-            raise HTTPException(status_code=400, detail="角色只能是管理员、生产员或出库员")
+        if payload.role is not None and new_role not in ("管理员", "生产员", "出库员", "入库员"):
+            raise HTTPException(status_code=400, detail="角色只能是管理员、生产员、出库员或入库员")
         new_enabled = payload.enabled if payload.enabled is not None else bool(target["enabled"])
         new_display = (payload.display_name.strip() if payload.display_name is not None else target["display_name"]) or target["username"]
 

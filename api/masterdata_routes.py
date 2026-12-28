@@ -12,7 +12,7 @@ router = APIRouter()
 
 @router.get("/api/raw-varieties")
 def list_raw_varieties(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
+    require_roles(user, ["管理员", "生产员", "入库员"])
     conn = database.connect()
     try:
         sql = "SELECT * FROM raw_varieties"

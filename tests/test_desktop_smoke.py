@@ -756,10 +756,22 @@ def main():
         check("dashboard" not in win_out._visible_keys, "出库员可见模块不含工作台")
         check(win_out._visible_keys == ["outbound"], "出库员仅可见出库销售模块")
 
+        ctx.api.post("/api/users", {"username": "smoke_in", "display_name": "冒烟入库员",
+                                     "password": "123456", "role": "入库员"})
+        probe_in = ApiClient(ctx.api.base_url)
+        check(probe_in.login("smoke_in", "123456").get("role") == "入库员", "入库员账号登录成功")
+        win_in = MainWindow(probe_in)
+        ctx.app.processEvents()
+        check(win_in.current_key == "inbound", "入库员默认进入原粮入库")
+        check("dashboard" not in win_in._visible_keys, "入库员可见模块不含工作台")
+        check(win_in._visible_keys == ["inbound"], "入库员仅可见原粮入库模块")
+        check(win_in.page_title_label.text() == "原粮入库", "入库员页面标题为原粮入库")
+
         check("dashboard" in win._visible_keys and len(win._nav_buttons) == 8, "管理员可见工作台且导航按钮共 8 个")
 
         win_prod.close()
         win_out.close()
+        win_in.close()
         ctx.app.processEvents()
 
         sres = st.save_settings({

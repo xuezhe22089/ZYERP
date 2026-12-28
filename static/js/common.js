@@ -136,7 +136,7 @@
     if (mobile) document.body.classList.add('mobile-entry');
     var items = [
       { key: 'dashboard', href: '/dashboard', label: '看板', roles: ['管理员'] },
-      { key: 'inbound', href: '/inbound', label: '原粮入库', roles: ['管理员'] },
+      { key: 'inbound', href: '/inbound', label: '原粮入库', roles: ['管理员', '入库员'] },
       { key: 'production', href: '/production', label: '生产记录', roles: ['管理员', '生产员'] },
       { key: 'outbound', href: '/outbound', label: '出库单', roles: ['管理员', '出库员'] },
       { key: 'inventory', href: '/inventory', label: '库存查询', roles: ['管理员'] },
@@ -175,6 +175,7 @@
   ZY.homeForRole = function (role) {
     if (role === '生产员') return '/production';
     if (role === '出库员') return '/outbound';
+    if (role === '入库员') return '/inbound';
     return '/dashboard';
   };
 

@@ -2,7 +2,7 @@
 """主窗口：左侧导航 + 页面头部 + 工具条 + 中间页面 + 可选右侧提示栏 + 底部标签 + 状态栏。
 
 界面风格：方案 A 清爽风（参数全部来自 desktop/theme.py）。
-权限：管理员查看全部模块；生产员仅生产记录；出库员仅出库单。
+权限：管理员查看全部模块；生产员仅生产记录；出库员仅出库单；入库员仅原粮入库。
 """
 
 import datetime
@@ -52,12 +52,14 @@ class MainWindow(QMainWindow):
                    "inventory", "reports", "settings"],
         "生产员": ["production"],
         "出库员": ["outbound"],
+        "入库员": ["inbound"],
     }
     # 登录后默认进入的模块
     DEFAULT_MODULES = {
         "管理员": "dashboard",
         "生产员": "production",
         "出库员": "outbound",
+        "入库员": "inbound",
     }
     DATA_DEPENDENTS = {
         "settings": ("production", "inbound", "outbound", "inspection", "inventory"),

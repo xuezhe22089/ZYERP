@@ -31,6 +31,7 @@ def list_raw_inbound(
     include_voided: int = 1,
     user: Dict[str, Any] = Depends(get_current_user),
 ):
+    require_roles(user, ["管理员", "入库员"])
     conn = database.connect()
     try:
         sql = """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no,
@@ -67,6 +68,7 @@ def list_raw_inbound(
 @router.get("/api/raw/inbound/used-tares")
 def raw_inbound_used_tares(date: str = "", user: Dict[str, Any] = Depends(get_current_user)):
     """只返回某日已用皮重清单，供手机端拆车计算器避开同日重复皮重。"""
+    require_roles(user, ["管理员", "入库员"])
     day = parse_business_date_or_400(date, "入库日期")
     conn = database.connect()
     try:
@@ -86,7 +88,7 @@ def raw_inbound_used_tares(date: str = "", user: Dict[str, Any] = Depends(get_cu
 
 @router.post("/api/raw/inbound")
 def create_raw_inbound(payload: RawInboundIn, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
+    require_roles(user, ["管理员", "入库员"])
     inbound_date = parse_business_date_or_400(payload.inbound_date, "入库日期")
     if payload.unit_price <= 0:
         raise HTTPException(status_code=400, detail="入库单价必须大于 0")
@@ -414,7 +416,7 @@ def void_raw_inbound(
 
 @router.get("/api/raw/lots")
 def list_raw_lots(only_available: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员", "生产员"])
+    require_roles(user, ["管理员", "生产员", "入库员"])
     conn = database.connect()
     try:
         sql = """SELECT l.*, v.name AS variety_name, v.yield_rate
@@ -429,6 +431,7 @@ def list_raw_lots(only_available: int = 0, user: Dict[str, Any] = Depends(get_cu
 
 @router.get("/api/raw/scraps")
 def list_raw_scraps(user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员", "入库员"])
     conn = database.connect()
     try:
         rows = conn.execute(

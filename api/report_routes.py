@@ -808,7 +808,7 @@ def _load_inbound_print_data(conn, ticket_id):
 
 @router.get("/print/inbound/{ticket_id}", response_class=HTMLResponse)
 def print_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
-    require_roles(user, ["管理员"])
+    require_roles(user, ["管理员", "入库员"])
     conn = database.connect()
     try:
         ticket, company = _load_inbound_print_data(conn, ticket_id)
@@ -819,6 +819,7 @@ def print_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_curr
 
 @router.get("/api/raw/inbound/{ticket_id}/screenshot")
 def screenshot_inbound_ticket(ticket_id: int, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员", "入库员"])
     conn = database.connect()
     try:
         ticket, company = _load_inbound_print_data(conn, ticket_id)
