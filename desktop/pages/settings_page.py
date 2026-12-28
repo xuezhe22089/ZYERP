@@ -23,6 +23,7 @@ from ..net_utils import get_lan_ips
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
+from .. import autostart
 from .. import theme as T
 
 DEFAULT_QUALITY_GRADE = "优质一等"
@@ -338,9 +339,18 @@ class SettingsPage(BasePage):
         grid.setColumnStretch(1, 1)
 
         vbox.addLayout(grid)
-        note = QLabel("当前电脑端启动的服务端口会随程序自动选择；这里显示的是本次实际使用的链接。")
+        note = QLabel("当前电脑端启动的服务端口会随程序自动选择；这里显示的是本次实际使用的链接。关闭主窗口后程序会留在系统托盘，服务继续在后台运行。")
         note.setWordWrap(True)
         vbox.addWidget(note)
+
+        self.autostart_check = QCheckBox("开机自动启动（登录 Windows 后自动在后台运行服务）")
+        self.autostart_check.setToolTip("写入当前用户启动项，无需管理员权限；登录 Windows 后自动在系统托盘运行，不自动弹出登录窗口。")
+        self.autostart_check.toggled.connect(self._on_autostart_toggled)
+        vbox.addWidget(self.autostart_check)
+        self.autostart_hint = QLabel("")
+        self.autostart_hint.setProperty("typ", "caption")
+        self.autostart_hint.setWordWrap(True)
+        vbox.addWidget(self.autostart_hint)
         vbox.addStretch(1)
         self.tabs.addTab(page, "当前服务链接")
 
@@ -444,6 +454,32 @@ class SettingsPage(BasePage):
             self._service_lan_url = ""
             self.service_lan_edit.setText("未检测到局域网地址，请检查本机网络连接")
             self.btn_copy_lan.setEnabled(False)
+        try:
+            enabled = autostart.is_autostart_enabled(autostart.build_autostart_command())
+        except Exception:
+            enabled = False
+        self.autostart_check.blockSignals(True)
+        self.autostart_check.setChecked(bool(enabled))
+        self.autostart_check.blockSignals(False)
+        self.autostart_hint.setText(
+            "已开启：登录 Windows 后自动在后台运行。" if enabled else "未开启：需要手动启动程序。"
+        )
+
+    def _on_autostart_toggled(self, checked):
+        if checked:
+            ok, message = autostart.enable_autostart()
+        else:
+            ok, message = autostart.disable_autostart()
+        if ok:
+            self.autostart_hint.setText(
+                "已开启：登录 Windows 后自动在后台运行。" if checked else "未开启：需要手动启动程序。"
+            )
+            return
+        dialogs.error(self, "设置开机自启动失败：%s" % message)
+        self.autostart_check.blockSignals(True)
+        self.autostart_check.setChecked(not checked)
+        self.autostart_check.blockSignals(False)
+        self.autostart_hint.setText("设置失败：%s" % message)
 
     def _copy_service_link(self, edit, button):
         text = edit.text().strip()

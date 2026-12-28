@@ -78,6 +78,11 @@ class MainWindow(QMainWindow):
         self.stop_backend = None
         self._panel_collapsed = False
         self._dirty_pages = set()
+        self._hide_to_tray = False
+        self._allow_close = False
+        self.notify_hidden = None
+        self.relogin_callback = None
+        self.quit_callback = None
 
         user = self.api.user or {}
         self.role = user.get("role", "管理员")
@@ -255,9 +260,13 @@ class MainWindow(QMainWindow):
         act_switch.triggered.connect(self._switch_account)
         act_logout = QAction("退出登录", menu)
         act_logout.triggered.connect(self._logout)
+        act_quit = QAction("完全退出程序", menu)
+        act_quit.triggered.connect(self._quit_application)
         menu.addAction(act_password)
         menu.addAction(act_switch)
         menu.addAction(act_logout)
+        menu.addSeparator()
+        menu.addAction(act_quit)
         self.user_button.setMenu(menu)
         header_layout.addWidget(self.user_button, 0, Qt.AlignVCenter)
         body_layout.addWidget(header)
@@ -694,14 +703,23 @@ class MainWindow(QMainWindow):
 
     def _switch_account(self):
         self._logout()
-        self.close()
 
     def _logout(self):
         try:
             self.api.logout()
         except ApiError:
             pass
-        self.close()
+        if self.relogin_callback is not None:
+            self.relogin_callback()
+        else:
+            self.close()
+
+    def _quit_application(self):
+        if self.quit_callback is not None:
+            self.quit_callback()
+        else:
+            self._allow_close = True
+            self.close()
 
     def _ask_unsaved(self):
         box = QMessageBox(self)
@@ -745,9 +763,13 @@ class MainWindow(QMainWindow):
     # ---------------- 关闭 ----------------
 
     def closeEvent(self, event):
-        if self.stop_backend is not None:
-            try:
-                self.stop_backend()
-            except Exception:
-                pass
+        if self._hide_to_tray and not self._allow_close:
+            event.ignore()
+            self.hide()
+            if callable(self.notify_hidden):
+                try:
+                    self.notify_hidden()
+                except Exception:
+                    pass
+            return
         super(MainWindow, self).closeEvent(event)

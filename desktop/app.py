@@ -107,13 +107,15 @@ def _ensure_qt_plugin_path():
 _ensure_qt_plugin_path()
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QDialog
+from PyQt5.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
 from desktop.api_client import ApiClient
 from desktop.backend_server import BackendServer
 from desktop.theme import apply_theme
 from desktop.login_dialog import LoginDialog
 from desktop.main_window import MainWindow
+from desktop.tray import TrayController
+from version import APP_VERSION
 
 
 class DesktopContext(object):
@@ -124,6 +126,8 @@ class DesktopContext(object):
         api: ApiClient
         stop_backend: callable 或 None（停止本进程启动的后台服务）
         window: MainWindow | None
+        login_dialog: LoginDialog | None
+        tray: TrayController | None
         server_owned: bool 本进程是否启动并拥有后台服务
     """
 
@@ -132,7 +136,12 @@ class DesktopContext(object):
         self.api = None
         self.stop_backend = None
         self.window = None
+        self.login_dialog = None
+        self.tray = None
         self.server_owned = False
+        self.port = None
+        self.background = False
+        self.quitting = False
 
 
 def build_context(argv=None, start_server=True, port=None):
@@ -161,6 +170,7 @@ def build_context(argv=None, start_server=True, port=None):
     ctx.api = api
     ctx.window = None
     ctx.server_owned = bool(server and server.owned)
+    ctx.port = server.port if server is not None else port
     ctx.stop_backend = server.stop if server is not None else None
     return ctx
 
@@ -170,21 +180,159 @@ def open_main_window(ctx):
     window = MainWindow(ctx.api)
     ctx.window = window
     window.stop_backend = ctx.stop_backend
+    if ctx.tray is not None:
+        window._hide_to_tray = True
+        window.notify_hidden = ctx.tray.notify_hidden
+        window.relogin_callback = lambda: _show_login(ctx)
+        window.quit_callback = lambda: _request_quit(ctx)
     return window
 
 
-def run(argv=None):
-    ctx = build_context(argv)
+def _stop_backend_once(ctx):
+    stop = getattr(ctx, "stop_backend", None)
+    if stop is not None:
+        ctx.stop_backend = None
+        try:
+            stop()
+        except Exception:
+            pass
+
+
+def _show_login(ctx):
+    """显示登录窗口；托盘模式下非阻塞，关闭登录窗口也不会停止服务。"""
+    existing = getattr(ctx, "login_dialog", None)
+    if existing is not None:
+        try:
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return
+        except Exception:
+            ctx.login_dialog = None
+    if ctx.window is not None:
+        old = ctx.window
+        ctx.window = None
+        old._allow_close = True
+        try:
+            old.close()
+            old.deleteLater()
+        except Exception:
+            pass
+    login = LoginDialog(ctx.api)
+    ctx.login_dialog = login
+    login.accepted.connect(lambda d=login: _on_login_accepted(ctx, d))
+
+    def _finished(result, d=login):
+        if ctx.login_dialog is d:
+            ctx.login_dialog = None
+        if result != QDialog.Accepted and ctx.tray is not None and not ctx.quitting:
+            ctx.tray.notify_hidden("登录窗口已关闭，服务继续在后台运行。")
+        try:
+            d.deleteLater()
+        except Exception:
+            pass
+
+    login.finished.connect(_finished)
+    login.setModal(False)
+    login.show()
+    login.raise_()
+    login.activateWindow()
+
+
+def _on_login_accepted(ctx, login):
+    if ctx.login_dialog is login:
+        ctx.login_dialog = None
     try:
-        login = LoginDialog(ctx.api)
-        if login.exec_() != QDialog.Accepted:
-            return 0
-        open_main_window(ctx)
-        ctx.window.show()
+        login.hide()
+    except Exception:
+        pass
+    win = open_main_window(ctx)
+    win.show()
+    win.raise_()
+    win.activateWindow()
+
+
+def _open_from_tray(ctx):
+    if ctx.window is not None:
+        win = ctx.window
+        win.showNormal()
+        win.show()
+        win.raise_()
+        win.activateWindow()
+    else:
+        _show_login(ctx)
+
+
+def _request_quit(ctx):
+    """托盘“完全退出”或菜单“完全退出程序”：真正停止服务并退出。"""
+    if ctx.quitting:
+        return
+    ctx.quitting = True
+    if ctx.login_dialog is not None:
+        try:
+            ctx.login_dialog.hide()
+            ctx.login_dialog.close()
+        except Exception:
+            pass
+        ctx.login_dialog = None
+    if ctx.window is not None:
+        win = ctx.window
+        ctx.window = None
+        win._allow_close = True
+        try:
+            win.close()
+        except Exception:
+            pass
+    if ctx.tray is not None:
+        ctx.tray.hide()
+    _stop_backend_once(ctx)
+    ctx.app.quit()
+
+
+def _setup_tray(ctx):
+    if os.environ.get("ZYERP_DISABLE_TRAY"):
+        return None
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        return None
+    try:
+        tray = TrayController()
+        ctx.tray = tray
+        ctx.app.setQuitOnLastWindowClosed(False)
+        tray.open_requested.connect(lambda: _open_from_tray(ctx))
+        tray.quit_requested.connect(lambda: _request_quit(ctx))
+        tray.show(port=getattr(ctx, "port", None), version=APP_VERSION)
+        return tray
+    except Exception:
+        try:
+            ctx.app.setQuitOnLastWindowClosed(True)
+        except Exception:
+            pass
+        ctx.tray = None
+        return None
+
+
+def run(argv=None):
+    raw_argv = list(sys.argv if argv is None else [sys.argv[0]] + list(argv))
+    background = "--background" in raw_argv
+    qt_argv = [item for item in raw_argv if item != "--background"]
+    ctx = build_context(qt_argv)
+    ctx.background = background
+    tray = _setup_tray(ctx)
+    try:
+        if tray is None:
+            login = LoginDialog(ctx.api)
+            if login.exec_() != QDialog.Accepted:
+                return 0
+            window = open_main_window(ctx)
+            window.show()
+            return ctx.app.exec_()
+        if not background:
+            _show_login(ctx)
         return ctx.app.exec_()
     finally:
-        if ctx.stop_backend is not None:
-            ctx.stop_backend()
+        if ctx.tray is not None:
+            ctx.tray.hide()
+        _stop_backend_once(ctx)
 
 
 if __name__ == "__main__":
