@@ -336,7 +336,7 @@ def run(argv=None):
     configure_windows_app_id()
     guard = None
     if os.environ.get("ZYERP_DISABLE_SINGLE_INSTANCE") != "1":
-        ensure_application(qt_argv)
+        app = ensure_application(qt_argv)
         guard = SingleInstanceGuard()
         if not guard.acquire_mutex():
             if not background:
