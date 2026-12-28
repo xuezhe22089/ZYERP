@@ -11,6 +11,7 @@ import os
 from urllib.parse import urlparse
 
 from PyQt5.QtCore import Qt, QDate, QTimer, pyqtSignal
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QCheckBox, QTabWidget, QDialog, QDialogButtonBox,
@@ -20,6 +21,7 @@ from PyQt5.QtWidgets import (
 import database
 from ..api_client import ApiError
 from ..net_utils import get_lan_ips
+from ..qr_render import build_qr_pixmap
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
@@ -27,6 +29,9 @@ from .. import autostart
 from .. import theme as T
 
 DEFAULT_QUALITY_GRADE = "优质一等"
+SERVICE_QR_SIZE = 200
+SERVICE_QR_BOX = 220
+SERVICE_REFRESH_MS = 3000
 
 
 def _grade_for_standard(standards, standard, fallback=""):
@@ -78,8 +83,21 @@ class SettingsPage(BasePage):
         self._settings = {}
         self._service_lan_url = ""
         self._service_local_url = ""
+        self._service_qr_url = None
+        self._service_qr_pixmap = None
         self._build_ui()
+        self._service_refresh_timer = QTimer(self)
+        self._service_refresh_timer.setInterval(SERVICE_REFRESH_MS)
+        self._service_refresh_timer.timeout.connect(self._refresh_service_urls)
         self.refresh()
+
+    def on_show(self):
+        self._refresh_service_links()
+        self._service_refresh_timer.start()
+
+    def hideEvent(self, event):
+        self._service_refresh_timer.stop()
+        super(SettingsPage, self).hideEvent(event)
 
     # ---------------- 界面 ----------------
 
@@ -351,6 +369,25 @@ class SettingsPage(BasePage):
         self.autostart_hint.setProperty("typ", "caption")
         self.autostart_hint.setWordWrap(True)
         vbox.addWidget(self.autostart_hint)
+
+        vbox.addSpacing(6)
+        qr_title = QLabel("手机局域网链接二维码")
+        qr_title.setProperty("typ", "sectionTitle")
+        vbox.addWidget(qr_title)
+        self.service_qr_label = QLabel("正在生成二维码…")
+        self.service_qr_label.setAlignment(Qt.AlignCenter)
+        self.service_qr_label.setFixedSize(SERVICE_QR_BOX, SERVICE_QR_BOX)
+        self.service_qr_label.setStyleSheet(
+            "QLabel { background-color: %s; border: 1px solid %s; border-radius: %dpx;"
+            " color: %s; font-size: %dpx; }"
+            % (T.COLOR_CARD, T.COLOR_SEPARATOR, T.RADIUS_INPUT,
+               T.COLOR_TEXT_SECONDARY, T.FONT_CAPTION)
+        )
+        vbox.addWidget(self.service_qr_label)
+        self.service_qr_hint = QLabel("手机连接与本电脑相同的 Wi-Fi 后，用相机或浏览器扫一扫即可直接打开系统。")
+        self.service_qr_hint.setProperty("typ", "caption")
+        self.service_qr_hint.setWordWrap(True)
+        vbox.addWidget(self.service_qr_hint)
         vbox.addStretch(1)
         self.tabs.addTab(page, "当前服务链接")
 
@@ -443,6 +480,10 @@ class SettingsPage(BasePage):
         )
 
     def _refresh_service_links(self):
+        self._refresh_service_urls()
+        self._refresh_autostart_state()
+
+    def _refresh_service_urls(self):
         local_url, lan_urls = _service_urls(getattr(self.api, "base_url", "") or "")
         self._service_local_url = local_url
         self.service_local_edit.setText(local_url)
@@ -454,26 +495,52 @@ class SettingsPage(BasePage):
             self._service_lan_url = ""
             self.service_lan_edit.setText("未检测到局域网地址，请检查本机网络连接")
             self.btn_copy_lan.setEnabled(False)
+        self._update_service_qr(self._service_lan_url)
+
+    def _update_service_qr(self, lan_url):
+        if lan_url == self._service_qr_url:
+            return
+        self._service_qr_url = lan_url
+        if not lan_url:
+            self._service_qr_pixmap = None
+            self.service_qr_label.setPixmap(QPixmap())
+            self.service_qr_label.setText("未检测到局域网地址\n无法生成二维码")
+            return
+        try:
+            pixmap = build_qr_pixmap(lan_url, SERVICE_QR_SIZE)
+        except Exception as exc:
+            self._service_qr_pixmap = None
+            self.service_qr_label.setPixmap(QPixmap())
+            self.service_qr_label.setText("二维码生成失败\n%s" % exc)
+            return
+        self._service_qr_pixmap = pixmap
+        self.service_qr_label.setText("")
+        self.service_qr_label.setPixmap(pixmap)
+
+    def _refresh_autostart_state(self):
         try:
             enabled = autostart.is_autostart_enabled(autostart.build_autostart_command())
         except Exception:
             enabled = False
+        try:
+            manually_off = autostart.is_manually_disabled()
+        except Exception:
+            manually_off = False
         self.autostart_check.blockSignals(True)
         self.autostart_check.setChecked(bool(enabled))
         self.autostart_check.blockSignals(False)
-        self.autostart_hint.setText(
-            "已开启：登录 Windows 后自动在后台运行。" if enabled else "未开启：需要手动启动程序。"
-        )
+        if enabled:
+            hint = "已开启：登录 Windows 后自动在后台运行。"
+        elif manually_off:
+            hint = "已手动关闭：登录 Windows 后不会自动运行，勾选可重新开启。"
+        else:
+            hint = "未开启：需要手动启动程序。"
+        self.autostart_hint.setText(hint)
 
     def _on_autostart_toggled(self, checked):
-        if checked:
-            ok, message = autostart.enable_autostart()
-        else:
-            ok, message = autostart.disable_autostart()
+        ok, message = autostart.set_autostart_enabled(checked)
         if ok:
-            self.autostart_hint.setText(
-                "已开启：登录 Windows 后自动在后台运行。" if checked else "未开启：需要手动启动程序。"
-            )
+            self._refresh_autostart_state()
             return
         dialogs.error(self, "设置开机自启动失败：%s" % message)
         self.autostart_check.blockSignals(True)

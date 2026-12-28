@@ -110,6 +110,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
 from desktop.api_client import ApiClient
+from desktop import autostart
 from desktop.app_identity import (
     activate_window,
     configure_application,
@@ -354,6 +355,10 @@ def run(argv=None):
             sys.stderr.flush()
         except Exception:
             pass
+    try:
+        autostart.ensure_autostart_default()
+    except Exception:
+        pass
     ctx = build_context(qt_argv)
     ctx.background = background
     if guard is not None:
