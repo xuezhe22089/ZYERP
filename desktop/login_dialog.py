@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
 
 from . import theme as T
 from .api_client import ApiError
+from .app_identity import set_widget_icon
 from version import APP_VERSION
 
 
@@ -17,6 +18,7 @@ class LoginDialog(QDialog):
         self.api = api
         self.setObjectName("LoginDialog")
         self.setWindowTitle("志盈米业 ERP 登录")
+        set_widget_icon(self)
         self.setFixedWidth(400)
 
         root = QVBoxLayout(self)

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.3"
+  #define MyAppVersion "1.3.4"
 #endif
 #ifndef StageDir
   #define StageDir "..\..\dist\installer_build\app"
@@ -66,9 +66,9 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Source: "{#IconFile}"; DestDir: "{app}"; DestName: "ZYERP.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ZYERP.ico"
+Name: "{group}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ZYERP.ico"; AppUserModelID: "GuangHuiLongXin.ZYERP.Desktop"
 Name: "{group}\卸载志盈米业 ERP"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ZYERP.ico"; Tasks: desktopicon
+Name: "{autodesktop}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ZYERP.ico"; AppUserModelID: "GuangHuiLongXin.ZYERP.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; Description: "立即启动志盈米业 ERP"; Flags: nowait postinstall skipifsilent

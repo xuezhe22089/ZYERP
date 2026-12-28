@@ -91,6 +91,8 @@ class MainWindow(QMainWindow):
         self._visible_keys = list(self.ROLE_MODULES[self.role])
 
         self.setWindowTitle("志盈米业 ERP")
+        from desktop.app_identity import set_widget_icon
+        set_widget_icon(self)
         self.resize(T.WINDOW_WIDTH, T.WINDOW_HEIGHT)
         self.setMinimumSize(T.WINDOW_MIN_WIDTH, T.WINDOW_MIN_HEIGHT)
 

@@ -5,6 +5,8 @@ from PyQt5.QtCore import QObject, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import QAction, QMenu, QSystemTrayIcon
 
+from desktop.app_identity import app_icon
+
 
 def make_tray_icon():
     pixmap = QPixmap(32, 32)
@@ -32,7 +34,10 @@ class TrayController(QObject):
 
     def __init__(self, parent=None):
         super(TrayController, self).__init__(parent)
-        self.tray = QSystemTrayIcon(make_tray_icon(), self)
+        icon = app_icon()
+        if icon is None or icon.isNull():
+            icon = make_tray_icon()
+        self.tray = QSystemTrayIcon(icon, self)
         menu = QMenu()
         self.status_action = QAction("志盈米业 ERP 后台服务运行中", menu)
         self.status_action.setEnabled(False)

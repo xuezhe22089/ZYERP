@@ -110,7 +110,13 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
 from desktop.api_client import ApiClient
+from desktop.app_identity import (
+    activate_window,
+    configure_application,
+    configure_windows_app_id,
+)
 from desktop.backend_server import BackendServer
+from desktop.single_instance import SingleInstanceGuard
 from desktop.theme import apply_theme
 from desktop.login_dialog import LoginDialog
 from desktop.main_window import MainWindow
@@ -144,17 +150,24 @@ class DesktopContext(object):
         self.quitting = False
 
 
+def ensure_application(argv=None):
+    install_error_hook()
+    app = QApplication.instance()
+    if app is None:
+        # 高分屏缩放必须在 QApplication 创建之前开启
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+        app = QApplication(argv if argv is not None else [])
+    configure_application(app)
+    return app
+
+
 def build_context(argv=None, start_server=True, port=None):
     """构建桌面上下文：创建 QApplication、应用主题、启动后台服务。
 
     start_server=False 时不启动后端（自测用），也不调用 webbrowser。
     """
-    install_error_hook()
-    if QApplication.instance() is None:
-        # 高分屏缩放必须在 QApplication 创建之前开启
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    app = QApplication(argv if argv is not None else [])
+    app = ensure_application(argv)
     apply_theme(app)
 
     api = ApiClient()
@@ -203,9 +216,7 @@ def _show_login(ctx):
     existing = getattr(ctx, "login_dialog", None)
     if existing is not None:
         try:
-            existing.show()
-            existing.raise_()
-            existing.activateWindow()
+            activate_window(existing)
             return
         except Exception:
             ctx.login_dialog = None
@@ -235,8 +246,7 @@ def _show_login(ctx):
     login.finished.connect(_finished)
     login.setModal(False)
     login.show()
-    login.raise_()
-    login.activateWindow()
+    activate_window(login)
 
 
 def _on_login_accepted(ctx, login):
@@ -248,19 +258,27 @@ def _on_login_accepted(ctx, login):
         pass
     win = open_main_window(ctx)
     win.show()
-    win.raise_()
-    win.activateWindow()
+    activate_window(win)
 
 
 def _open_from_tray(ctx):
     if ctx.window is not None:
-        win = ctx.window
-        win.showNormal()
-        win.show()
-        win.raise_()
-        win.activateWindow()
+        activate_window(ctx.window)
     else:
         _show_login(ctx)
+
+
+def _activate_existing(ctx):
+    """第二次启动时唤起已有登录窗口或主窗口。"""
+    if ctx.window is not None:
+        activate_window(ctx.window)
+        return
+    if ctx.login_dialog is not None:
+        activate_window(ctx.login_dialog)
+        return
+    _show_login(ctx)
+    if ctx.login_dialog is not None:
+        activate_window(ctx.login_dialog)
 
 
 def _request_quit(ctx):
@@ -318,21 +336,53 @@ def run(argv=None):
     raw_argv = list(sys.argv if argv is None else [sys.argv[0]] + list(argv))
     background = "--background" in raw_argv
     qt_argv = [item for item in raw_argv if item != "--background"]
+    configure_windows_app_id()
+    guard = None
+    if os.environ.get("ZYERP_DISABLE_SINGLE_INSTANCE") != "1":
+        ensure_application(qt_argv)
+        guard = SingleInstanceGuard()
+        if guard.notify_existing(show=not background):
+            return 0
+        if not guard.listen():
+            try:
+                sys.stderr.write("单实例监听失败，继续启动\n")
+            except Exception:
+                pass
+            guard = None
     ctx = build_context(qt_argv)
     ctx.background = background
+    if guard is not None:
+        def _on_activate_request():
+            guard.pending_activate = False
+            try:
+                _activate_existing(ctx)
+            except Exception:
+                pass
+        guard.activate_requested.connect(_on_activate_request)
     tray = _setup_tray(ctx)
     try:
         if tray is None:
             login = LoginDialog(ctx.api)
-            if login.exec_() != QDialog.Accepted:
+            ctx.login_dialog = login
+            if guard is not None:
+                guard.take_pending_activate()
+            result = login.exec_()
+            if ctx.login_dialog is login:
+                ctx.login_dialog = None
+            if result != QDialog.Accepted:
                 return 0
             window = open_main_window(ctx)
             window.show()
+            activate_window(window)
             return ctx.app.exec_()
         if not background:
             _show_login(ctx)
+        if guard is not None and guard.take_pending_activate():
+            _activate_existing(ctx)
         return ctx.app.exec_()
     finally:
+        if guard is not None:
+            guard.close()
         if ctx.tray is not None:
             ctx.tray.hide()
         _stop_backend_once(ctx)
