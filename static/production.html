@@ -10,16 +10,6 @@
 <div id="app-header"></div>
 <main class="container">
   <div class="card">
-    <div class="card-head"><h2>搜索产品</h2><span class="hint">按名称或规格筛选下方产品下拉框</span></div>
-    <div class="form-grid cols-3">
-      <div class="field"><label>产品名称关键词</label><input type="text" id="prodSearchName" placeholder="例如：稻花香"></div>
-      <div class="field"><label>规格（kg）</label><input type="text" id="prodSearchSpec" placeholder="例如：10 或 5"></div>
-      <div class="field"><label>&nbsp;</label><div class="form-actions" style="margin-top:0;"><button type="button" class="btn btn-primary" id="prodSearchBtn">搜索产品</button><button type="button" class="btn" id="prodSearchReset">重置</button></div></div>
-    </div>
-    <div class="form-actions" style="margin-top:8px;"><span class="hint" id="prodCountHint"></span></div>
-  </div>
-
-  <div class="card">
     <div class="card-head"><h2>生产记录录入</h2><span class="hint">原粮批次默认按品种先进先出自动跨批次匹配，也可在下拉中手动指定单一批次；比例合计自动保持 100%</span></div>
     <form id="prodForm" novalidate>
       <div class="form-grid">
@@ -87,34 +77,6 @@
     pSel.innerHTML = '<option value="">请选择产品</option>' + products.map(function (p) {
       return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
     }).join('');
-
-    function escapeReg(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-    function filterProducts() {
-      var name = document.getElementById('prodSearchName').value.trim();
-      var spec = document.getElementById('prodSearchSpec').value.trim();
-      var re = name ? new RegExp(escapeReg(name), 'i') : null;
-      var cur = pSel.value;
-      var matched = products.filter(function (p) {
-        if (re && !re.test(p.name)) return false;
-        if (spec && String(p.spec_kg) !== String(parseFloat(spec))) return false;
-        return true;
-      });
-      pSel.innerHTML = '<option value="">请选择产品</option>' + matched.map(function (p) {
-        return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
-      }).join('');
-      if (matched.some(function (p) { return String(p.id) === cur; })) pSel.value = cur;
-      document.getElementById('prodCountHint').textContent = '匹配 ' + matched.length + ' 个产品';
-      updateProductInfo();
-    }
-    document.getElementById('prodSearchBtn').addEventListener('click', function () { filterProducts(); });
-    document.getElementById('prodSearchReset').addEventListener('click', function () {
-      document.getElementById('prodSearchName').value = '';
-      document.getElementById('prodSearchSpec').value = '';
-      filterProducts();
-    });
-    document.getElementById('prodSearchSpec').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); } });
-    document.getElementById('prodSearchName').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); } });
-    filterProducts();
 
     function updateProductInfo() {
       var info = document.getElementById('productInfo');

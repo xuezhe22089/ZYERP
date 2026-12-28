@@ -143,10 +143,7 @@ async function main() {
   // 生产记录
   await nav('/production');
   await waitFor("document.getElementById('product_id').options.length >= 2", '生产页产品下拉加载');
-  await fill('#prodSearchName', '稻花香');
-  await ev("document.getElementById('prodSearchBtn').click(); true");
-  await waitFor("document.getElementById('product_id').options.length >= 2", '产品搜索匹配');
-  check((await ev("document.getElementById('prodCountHint').textContent")).includes('1'), '产品搜索匹配到 1 个产品');
+  check((await ev("document.getElementById('prodSearchName') === null && document.getElementById('prodSearchBtn') === null && document.getElementById('prodCountHint') === null")), '生产页已移除搜索产品入口');
   await fill('#product_id', '1');
   await fill('#finished_tons', '2');
   await fill('#v1', '1');

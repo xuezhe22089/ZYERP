@@ -295,18 +295,13 @@ async function main() {
     name: '手机同步测试大米', spec_kg: 10, standard: 'GB/T19266', eagle_mark: true, quality_grade: '一等'
   });
 
-  // ---------------- 生产记录：产品筛选、产品信息、原粮品种/批次下拉、清空、第一组校验 ----------------
+  // ---------------- 生产记录：产品信息、原粮品种/批次下拉、清空、第一组校验 ----------------
   await nav('/production');
   await waitFor("document.getElementById('product_id').options.length >= 2", '生产页产品加载');
-  check((await ev("document.getElementById('favoriteProducts') === null")), '生产页不再显示不存在的常用产品收藏区');
-  await fill('#prodSearchName', '手机同步测试');
-  await click('#prodSearchBtn');
-  await waitFor("document.getElementById('prodCountHint').textContent.indexOf('匹配 1 个产品') >= 0 && document.getElementById('product_id').options.length === 2", '生产页产品关键字筛选命中一个产品');
-  check((await ev("document.getElementById('product_id').options[1].textContent")).indexOf('手机同步测试大米') >= 0, '产品筛选结果包含新建测试产品');
+  check((await ev("document.getElementById('favoriteProducts') === null && document.getElementById('prodSearchName') === null && document.getElementById('prodSearchSpec') === null && document.getElementById('prodSearchBtn') === null && document.getElementById('prodCountHint') === null")), '生产页不显示产品搜索和收藏入口');
+  check((await ev("document.getElementById('product_id').options[1].textContent")).indexOf('手机同步测试大米') >= 0, '产品下拉包含新建测试产品');
   await fill('#product_id', await ev("document.getElementById('product_id').options[1].value"));
   check((await ev("document.getElementById('productInfo').textContent")).indexOf('规格：') >= 0, '选择产品后显示产品信息');
-  await click('#prodSearchReset');
-  await waitFor("document.getElementById('product_id').options.length >= 2 && document.getElementById('product_id').value !== ''", '产品重置后保留当前选择');
   await fill('#finished_tons', '1.5');
   const pickedVariety = await ev(`(function(){
     var v = document.getElementById('v1');
