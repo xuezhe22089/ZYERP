@@ -133,6 +133,10 @@ def main():
     except Exception:
         pass
 
+    from security import require_certificate
+    if not require_certificate(message_box=False):
+        sys.exit(1)
+
     DATA_DIR.mkdir(exist_ok=True)
     no_browser = "--no-browser" in sys.argv
 

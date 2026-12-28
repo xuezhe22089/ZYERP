@@ -22,7 +22,7 @@ AppId={{7B2F4E2A-9D3C-4C6E-9A1B-3E5F6A7B8C9D}
 AppName=志盈米业 ERP
 AppVersion={#MyAppVersion}
 AppVerName=志盈米业 ERP {#MyAppVersion}
-AppPublisher=五常市志盈米业有限公司
+AppPublisher=光辉龙鑫电脑
 AppPublisherURL=http://192.168.5.120:8000/login
 DefaultDirName={localappdata}\Programs\ZYERP
 DefaultGroupName=志盈米业 ERP
@@ -49,7 +49,7 @@ SignedUninstaller=yes
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 VersionInfoVersion={#MyAppVersion}.0
-VersionInfoCompany=五常市志盈米业有限公司
+VersionInfoCompany=光辉龙鑫电脑
 VersionInfoDescription=志盈米业进销存 ERP 安装程序
 VersionInfoProductName=志盈米业 ERP
 VersionInfoProductVersion={#MyAppVersion}
@@ -84,9 +84,7 @@ begin
   begin
     if not RegKeyExists(HKCU, 'Software\Microsoft\SystemCertificates\Root\Certificates\' + Thumb) then
     begin
-      SuppressibleMsgBox('本安装包需要先导入 ZYERP 公钥证书。' + #13#10 + #13#10 +
-             '请先退出安装，运行随附的“导入证书.bat”，弹出安全警告时点击“是”，然后再重新运行安装程序。' + #13#10 +
-             '每台电脑只需导入一次。', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('没有安装证书', mbError, MB_OK, IDOK);
       Result := False;
     end;
   end;

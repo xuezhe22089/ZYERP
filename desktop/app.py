@@ -312,6 +312,9 @@ def _setup_tray(ctx):
 
 
 def run(argv=None):
+    from security import require_certificate
+    if not require_certificate(message_box=True):
+        return 1
     raw_argv = list(sys.argv if argv is None else [sys.argv[0]] + list(argv))
     background = "--background" in raw_argv
     qt_argv = [item for item in raw_argv if item != "--background"]

@@ -277,6 +277,7 @@ def start_server():
     env["PYTHONUTF8"] = "1"
     env["ZYERP_PORT"] = str(port)
     env["QT_QPA_PLATFORM"] = "offscreen"
+    env["ZYERP_SKIP_CERT_CHECK"] = "1"
     SERVER_LOG = open(os.path.join(EVID_DIR, "server.log"), "wb")
     SERVER_PROC = subprocess.Popen(
         [sys.executable, "run_server.py", "--no-browser"],
