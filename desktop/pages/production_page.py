@@ -13,24 +13,15 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.product_combo import ProductCombo
 from ..widgets.right_panel import RightPanel
+from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
 from .. import theme as T
 from ..api_client import ApiError
+from ..formatting import fmt_qty2 as _fmt_qty, to_float as _to_float
 
 
-def _to_float(value):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _fmt_qty(value):
-    return "%.2f" % _to_float(value)
-
-
-class ProductionPage(BasePage):
+class ProductionPage(ExportActionsMixin, BasePage):
     module_key = "production"
 
     def __init__(self, api, main_window):
@@ -873,9 +864,6 @@ class ProductionPage(BasePage):
             dialogs.error(self, e.message, "导出失败")
             return
         dialogs.info(self, "已导出：%s" % result.get("path", path), "导出完成")
-
-    def export_production_to(self, path):
-        return self.api.download("/api/export/production", save_path=path)
 
     def toolbar_buttons(self):
         return [("打印预览", self.on_print_preview), ("导出生产明细", self.on_export)]

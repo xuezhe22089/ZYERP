@@ -73,6 +73,51 @@
     return data;
   };
 
+  ZY.filenameFromDisposition = function (disposition, fallback) {
+    if (!disposition) return fallback;
+    var m = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch (e) {}
+    }
+    m = /filename="?([^";]+)"?/i.exec(disposition);
+    return m ? m[1] : fallback;
+  };
+
+  ZY.downloadExport = async function (url, fallbackName, options) {
+    options = options || {};
+    try {
+      var fetchOpts = { method: options.method || 'GET', credentials: 'same-origin', headers: {} };
+      if (options.json !== undefined) {
+        fetchOpts.headers['Content-Type'] = 'application/json';
+        fetchOpts.body = JSON.stringify(options.json);
+      }
+      var res = await fetch(url, fetchOpts);
+      if (res.status === 401) {
+        location.href = '/login';
+        return null;
+      }
+      if (!res.ok) {
+        var msg = '导出失败';
+        try {
+          var payload = await res.json();
+          if (payload && payload.detail) msg = payload.detail;
+        } catch (e) {}
+        throw new Error(msg);
+      }
+      var blob = await res.blob();
+      var name = ZY.filenameFromDisposition(res.headers.get('Content-Disposition') || '', fallbackName);
+      ZY.downloadBlob(blob, name);
+      if (options.successMessage) {
+        ZY.toast(typeof options.successMessage === 'function'
+          ? options.successMessage(name) : options.successMessage);
+      }
+      return { blob: blob, name: name };
+    } catch (e) {
+      ZY.toast(e.message || '导出失败');
+      return null;
+    }
+  };
+
   ZY.downloadBlob = function (blob, filename) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');

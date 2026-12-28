@@ -8,7 +8,6 @@
 
 import csv
 import os
-import socket
 from urllib.parse import urlparse
 
 from PyQt5.QtCore import Qt, QDate, QTimer, pyqtSignal
@@ -18,7 +17,9 @@ from PyQt5.QtWidgets import (
     QGroupBox, QDateEdit, QApplication,
 )
 
+import database
 from ..api_client import ApiError
+from ..net_utils import get_lan_ips
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
@@ -42,31 +43,6 @@ def _grade_for_standard(standards, standard, fallback=""):
     return fallback
 
 
-def _local_lan_ips():
-    """返回本机局域网 IPv4，优先返回默认出网网卡地址，去重且过滤回环/链路本地。"""
-    ips = []
-
-    def add(ip):
-        if ip and ip not in ips and not ip.startswith("127.") and not ip.startswith("169.254."):
-            ips.append(ip)
-
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect(("10.255.255.255", 1))
-            add(sock.getsockname()[0])
-        finally:
-            sock.close()
-    except Exception:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            add(info[4][0])
-    except Exception:
-        pass
-    return ips
-
-
 def _service_urls(base_url):
     """根据桌面端当前 ApiClient 地址推导本机地址与手机/局域网地址。"""
     local_url = (base_url or "http://127.0.0.1:8000").rstrip("/")
@@ -76,7 +52,7 @@ def _service_urls(base_url):
     port = parsed.port or (443 if scheme == "https" else 80)
     lan_urls = []
     if host in ("127.0.0.1", "localhost"):
-        for ip in _local_lan_ips():
+        for ip in get_lan_ips(default_route_first=True):
             lan_urls.append("%s://%s:%d" % (scheme, ip, port))
     else:
         lan_urls.append(local_url)
@@ -243,21 +219,9 @@ class SettingsPage(BasePage):
         grid = QGridLayout(page)
         grid.setSpacing(8)
         self.setting_edits = {}
-        fields = [
-            ("company_name", "公司名称"),
-            ("default_quality_manager", "默认质量负责人"),
-            ("default_buyer", "默认采购员"),
-            ("default_handler", "默认经手人"),
-            ("default_keeper", "默认保管员"),
-            ("inspection_verifier", "进货查验验证人员"),
-            ("inspection_inspector", "检验人员"),
-            ("inspection_approver", "出厂检验批准人"),
-            ("default_sampling_place", "默认抽样地点"),
-            ("retention_sampler", "留样人（产品留样台账）"),
-            ("retention_keeper", "保管人（产品留样台账）"),
-            ("stock_warn_raw_tons", "原粮预警阈值（吨，空为不启用）"),
-            ("stock_warn_finished_tons", "成品预警阈值（吨，空为不启用）"),
-        ]
+        # 字段顺序与标签统一来自 database.SETTINGS_FIELDS，
+        # 包含 retention_sampler、retention_keeper 等留样台账字段。
+        fields = [(item[0], item[1]) for item in database.SETTINGS_FIELDS]
         for idx, (key, label) in enumerate(fields):
             edit = QLineEdit()
             self.setting_edits[key] = edit

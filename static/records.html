@@ -142,9 +142,6 @@
 (async function () {
   'use strict';
 
-  function esc(v) { return ZY.esc(v); }
-  function fmtTons(v) { return Number(v || 0).toFixed(2); }
-
   function localDateStr(offsetDays) {
     var d = new Date();
     if (offsetDays) d.setDate(d.getDate() + offsetDays);
@@ -153,47 +150,10 @@
     return d.getFullYear() + '-' + m + '-' + day;
   }
 
-  function filenameFromDisposition(disposition, fallback) {
-    if (!disposition) return fallback;
-    var m = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    if (m) {
-      try { return decodeURIComponent(m[1]); } catch (e) {}
-    }
-    m = /filename="?([^";]+)"?/i.exec(disposition);
-    return m ? m[1] : fallback;
-  }
-
-  async function downloadReportExport(url, fallbackName) {
-    try {
-      var res = await fetch(url, { credentials: 'same-origin' });
-      if (res.status === 401) {
-        location.href = '/login';
-        return;
-      }
-      if (!res.ok) {
-        var msg = '导出失败';
-        try {
-          var payload = await res.json();
-          if (payload && payload.detail) msg = payload.detail;
-        } catch (e) {}
-        throw new Error(msg);
-      }
-      var blob = await res.blob();
-      var name = filenameFromDisposition(res.headers.get('Content-Disposition') || '', fallbackName);
-      if (ZY.downloadBlob) {
-        ZY.downloadBlob(blob, name);
-      } else {
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-      ZY.toast('已导出：' + name);
-    } catch (e) {
-      ZY.toast(e.message || '导出失败');
-    }
+  function downloadReportExport(url, fallbackName) {
+    return ZY.downloadExport(url, fallbackName, {
+      successMessage: function (name) { return '已导出：' + name; }
+    });
   }
 
   function applyRoles(role) {
@@ -241,12 +201,12 @@
       rows.forEach(function (r) {
         html += '<tr>' +
           '<td class="center"><input type="checkbox" class="exp-report-check" value="' + r.id + '"></td>' +
-          '<td>' + esc(r.report_no || '') + '</td>' +
-          '<td>' + esc(r.product_name || '') + '</td>' +
-          '<td>' + esc(r.batch_no || '') + '</td>' +
-          '<td>' + esc(r.report_status || '') + '</td>' +
-          '<td>' + esc(r.result || '') + '</td>' +
-          '<td>' + esc(r.issue_date || '') + '</td>' +
+          '<td>' + ZY.esc(r.report_no || '') + '</td>' +
+          '<td>' + ZY.esc(r.product_name || '') + '</td>' +
+          '<td>' + ZY.esc(r.batch_no || '') + '</td>' +
+          '<td>' + ZY.esc(r.report_status || '') + '</td>' +
+          '<td>' + ZY.esc(r.result || '') + '</td>' +
+          '<td>' + ZY.esc(r.issue_date || '') + '</td>' +
           '</tr>';
       });
       document.getElementById('expReportBody').innerHTML = html ||
@@ -269,13 +229,13 @@
       var html = '';
       rows.forEach(function (r) {
         html += '<tr>' +
-          '<td class="center"><input type="checkbox" class="raw-inspection-check" value="' + r.id + '" data-ticket="' + esc(r.ticket_no || r.report_no || r.id) + '"></td>' +
-          '<td>' + esc(r.report_no || '') + '</td>' +
-          '<td>' + esc(r.inbound_date || '') + '</td>' +
-          '<td>' + esc(r.ticket_no || '') + '</td>' +
-          '<td>' + esc(r.variety_name || '') + '</td>' +
-          '<td class="num">' + fmtTons(r.net_weight) + '</td>' +
-          '<td>' + esc(r.farmer_name || '') + '</td>' +
+          '<td class="center"><input type="checkbox" class="raw-inspection-check" value="' + r.id + '" data-ticket="' + ZY.esc(r.ticket_no || r.report_no || r.id) + '"></td>' +
+          '<td>' + ZY.esc(r.report_no || '') + '</td>' +
+          '<td>' + ZY.esc(r.inbound_date || '') + '</td>' +
+          '<td>' + ZY.esc(r.ticket_no || '') + '</td>' +
+          '<td>' + ZY.esc(r.variety_name || '') + '</td>' +
+          '<td class="num">' + ZY.tons(r.net_weight) + '</td>' +
+          '<td>' + ZY.esc(r.farmer_name || '') + '</td>' +
           '</tr>';
       });
       document.getElementById('rawInspectionBody').innerHTML = html ||
@@ -313,12 +273,12 @@
       var html = '';
       rows.forEach(function (o) {
         html += '<tr>' +
-          '<td class="center"><input type="checkbox" class="exp-order-check" value="' + o.id + '" data-order-no="' + esc(o.order_no || o.id) + '"></td>' +
-          '<td><b>' + esc(o.order_no || '') + '</b></td>' +
-          '<td>' + esc(o.order_date || '') + '</td>' +
-          '<td>' + esc(o.sales_region || '') + '</td>' +
-          '<td>' + esc(o.customer_name || '') + '</td>' +
-          '<td class="num">' + fmtTons(o.total_weight) + '</td>' +
+          '<td class="center"><input type="checkbox" class="exp-order-check" value="' + o.id + '" data-order-no="' + ZY.esc(o.order_no || o.id) + '"></td>' +
+          '<td><b>' + ZY.esc(o.order_no || '') + '</b></td>' +
+          '<td>' + ZY.esc(o.order_date || '') + '</td>' +
+          '<td>' + ZY.esc(o.sales_region || '') + '</td>' +
+          '<td>' + ZY.esc(o.customer_name || '') + '</td>' +
+          '<td class="num">' + ZY.tons(o.total_weight) + '</td>' +
           '<td class="num">' + ZY.money(o.total_amount) + '</td>' +
           '<td class="actions"><a class="btn btn-sm" href="/print/' + o.id + '" target="_blank">打印</a> <a class="btn btn-sm" href="/api/orders/' + o.id + '/export">导出</a></td>' +
           '</tr>';
@@ -391,26 +351,11 @@
   }
 
   async function downloadCombinedOrders(ids) {
-    try {
-      var res = await fetch('/api/export/combined', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order_ids: ids })
-      });
-      if (res.status === 401) { location.href = '/login'; return; }
-      if (!res.ok) {
-        var msg = '导出失败';
-        try { var payload = await res.json(); if (payload && payload.detail) msg = payload.detail; } catch (e) {}
-        throw new Error(msg);
-      }
-      var blob = await res.blob();
-      var name = filenameFromDisposition(res.headers.get('Content-Disposition') || '', '合并导出_所选.xlsm');
-      ZY.downloadBlob(blob, name);
-      ZY.toast('已导出 ' + ids.length + ' 张出库单，并附带生产明细和销售记录');
-    } catch (e) {
-      ZY.toast(e.message || '导出失败');
-    }
+    return ZY.downloadExport('/api/export/combined', '合并导出_所选.xlsm', {
+      method: 'POST',
+      json: { order_ids: ids },
+      successMessage: '已导出 ' + ids.length + ' 张出库单，并附带生产明细和销售记录'
+    });
   }
 
   function exportCombinedOrder() {
@@ -515,9 +460,9 @@
     document.getElementById('salesCount').textContent = '共 ' + sales.length + ' 条';
     var shtml = '';
     sales.forEach(function (r) {
-      shtml += '<tr><td>' + r.seq + '</td><td>' + esc(r.order_no) + '</td><td>' + esc(r.product_name) + '</td><td>' + esc(r.batch_no) + '</td>' +
-        '<td class="center">' + esc(r.eagle_mark) + '</td><td>' + esc(r.standard) + '</td><td class="num">' + r.spec_jin + '</td><td class="num">' + r.bags + '</td>' +
-        '<td>' + esc(r.sales_region) + '</td><td>' + esc(r.customer_name) + '</td><td>' + esc(r.contact || '') + '</td><td>' + esc(r.phone || '') + '</td><td>' + esc(r.remark || '') + '</td></tr>';
+      shtml += '<tr><td>' + r.seq + '</td><td>' + ZY.esc(r.order_no) + '</td><td>' + ZY.esc(r.product_name) + '</td><td>' + ZY.esc(r.batch_no) + '</td>' +
+        '<td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.standard) + '</td><td class="num">' + r.spec_jin + '</td><td class="num">' + r.bags + '</td>' +
+        '<td>' + ZY.esc(r.sales_region) + '</td><td>' + ZY.esc(r.customer_name) + '</td><td>' + ZY.esc(r.contact || '') + '</td><td>' + ZY.esc(r.phone || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
     });
     document.getElementById('salesBody').innerHTML = shtml || '<tr><td colspan="13" class="empty">还没有销售记录</td></tr>';
 
@@ -525,11 +470,11 @@
     document.getElementById('prodCount').textContent = '共 ' + prods.length + ' 条';
     var phtml = '';
     prods.forEach(function (r) {
-      var u1 = r.raw_variety1 ? esc(r.raw_variety1) + ' / ' + esc(r.raw_batch1) + ' / ' + Number(r.raw_used1 || 0).toFixed(2) + '吨' : '-';
-      var u2 = r.raw_variety2 ? esc(r.raw_variety2) + ' / ' + esc(r.raw_batch2) + ' / ' + Number(r.raw_used2 || 0).toFixed(2) + '吨' : '-';
-      phtml += '<tr><td>' + r.seq + '</td><td>' + esc(r.batch_no) + '</td><td>' + esc(r.production_date) + '</td><td>' + esc(r.product_name) + '</td>' +
-        '<td class="num">' + r.spec_kg + '</td><td>' + esc(r.standard) + '</td><td class="center">' + esc(r.eagle_mark) + '</td><td>' + esc(r.quality_grade) + '</td>' +
-        '<td class="num">' + ZY.tons(r.finished_tons) + '</td><td>' + u1 + '</td><td>' + u2 + '</td><td>' + esc(r.quality_manager || '') + '</td><td>' + esc(r.remark || '') + '</td></tr>';
+      var u1 = r.raw_variety1 ? ZY.esc(r.raw_variety1) + ' / ' + ZY.esc(r.raw_batch1) + ' / ' + Number(r.raw_used1 || 0).toFixed(2) + '吨' : '-';
+      var u2 = r.raw_variety2 ? ZY.esc(r.raw_variety2) + ' / ' + ZY.esc(r.raw_batch2) + ' / ' + Number(r.raw_used2 || 0).toFixed(2) + '吨' : '-';
+      phtml += '<tr><td>' + r.seq + '</td><td>' + ZY.esc(r.batch_no) + '</td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
+        '<td class="num">' + r.spec_kg + '</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
+        '<td class="num">' + ZY.tons(r.finished_tons) + '</td><td>' + u1 + '</td><td>' + u2 + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
     });
     document.getElementById('prodBody').innerHTML = phtml || '<tr><td colspan="13" class="empty">还没有生产记录</td></tr>';
 
@@ -539,9 +484,9 @@
       document.getElementById('rawLedgerCount').textContent = '共 ' + tickets.length + ' 条' + (tickets.length >= 300 ? '（预览为最近 300 条，导出文件包含全部记录）' : '');
       var rhtml = '';
       rawRows.forEach(function (r, i) {
-        rhtml += '<tr><td>' + (i + 1) + '</td><td>' + esc(r.variety_name) + '</td><td>' + esc(r.inbound_date) + '</td><td>' + esc(r.farmer_name) + '</td>' +
-          '<td>' + esc(r.address || '') + '</td><td>' + esc(r.id_card || '') + '</td><td>' + esc(r.phone || '') + '</td>' +
-          '<td class="num">' + Number(r.net_weight).toFixed(2) + '</td><td>' + esc(r.handler || '') + '</td><td>' + esc(r.remark || '') + '</td></tr>';
+        rhtml += '<tr><td>' + (i + 1) + '</td><td>' + ZY.esc(r.variety_name) + '</td><td>' + ZY.esc(r.inbound_date) + '</td><td>' + ZY.esc(r.farmer_name) + '</td>' +
+          '<td>' + ZY.esc(r.address || '') + '</td><td>' + ZY.esc(r.id_card || '') + '</td><td>' + ZY.esc(r.phone || '') + '</td>' +
+          '<td class="num">' + Number(r.net_weight).toFixed(2) + '</td><td>' + ZY.esc(r.handler || '') + '</td><td>' + ZY.esc(r.remark || '') + '</td></tr>';
       });
       document.getElementById('rawLedgerBody').innerHTML = rhtml || '<tr><td colspan="10" class="empty">还没有原粮入库记录</td></tr>';
     }

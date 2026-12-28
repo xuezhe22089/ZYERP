@@ -1,7 +1,6 @@
 import atexit
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -11,34 +10,13 @@ from pathlib import Path
 
 import uvicorn
 
+from desktop.net_utils import get_lan_ips, port_free, port_open
+
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 PID_FILE = DATA_DIR / "server.pid"
 PORT_FILE = DATA_DIR / "server.port"
 DEFAULT_PORT = 8000
-
-
-def port_open(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(0.4)
-    try:
-        s.connect(("127.0.0.1", port))
-        return True
-    except Exception:
-        return False
-    finally:
-        s.close()
-
-
-def port_free(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("0.0.0.0", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
 
 
 def pid_alive(pid):
@@ -77,28 +55,6 @@ def choose_port():
         if not port_open(port) and port_free(port):
             return port
     raise RuntimeError("8000 到 8020 端口都被占用，无法启动")
-
-
-def get_lan_ips():
-    ips = []
-
-    def add(ip):
-        if ip and ip not in ips and not ip.startswith("127.") and not ip.startswith("169.254."):
-            ips.append(ip)
-
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            add(info[4][0])
-    except Exception:
-        pass
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))
-        add(s.getsockname()[0])
-        s.close()
-    except Exception:
-        pass
-    return ips
 
 
 def find_browser():

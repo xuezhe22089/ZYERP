@@ -17,18 +17,13 @@ from PyQt5.QtWidgets import (
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
+from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
 from .. import theme
 from .. import split_calc
 from ..api_client import ApiError
-
-
-def _to_float(value):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
+from ..formatting import fmt_qty2 as _fmt_qty, fmt_two as _fmt_money, to_float as _to_float
 
 
 def _parse_num(text):
@@ -52,15 +47,7 @@ def _trim_number(value, decimals):
     return s
 
 
-def _fmt_qty(value):
-    return "%.2f" % _to_float(value)
-
-
-def _fmt_money(value):
-    return "%.2f" % _to_float(value)
-
-
-class InboundPage(BasePage):
+class InboundPage(ExportActionsMixin, BasePage):
     module_key = "inbound"
 
     def __init__(self, api, main_window):
@@ -1487,7 +1474,7 @@ class InboundPage(BasePage):
         farmer = self.filter_farmer.text().strip()
         if farmer:
             params["farmer"] = farmer
-        return self.api.download("/api/export/inbound", params=params, save_path=path)
+        return self.export_inbound_to(path, params)
 
     def toolbar_buttons(self):
         return []

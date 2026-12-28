@@ -26,9 +26,15 @@ def parse_date_or_400(value, field_name):
     return text
 
 
-def parse_business_date_or_400(value, field_name):
-    """业务单据日期（入库/生产/出库）：格式合法且不允许填未来日期。"""
-    text = parse_date_or_400(value, field_name)
+def parse_business_date_or_400(value, field_name, fallback=""):
+    """业务单据日期（入库/生产/出库/检验）：格式合法且不允许填未来日期。"""
+    raw = (value or "").strip()
+    if raw:
+        text = parse_date_or_400(raw, field_name)
+    elif (fallback or "").strip():
+        text = parse_date_or_400(fallback, field_name)
+    else:
+        text = parse_date_or_400("", field_name)
     if text > database.today_str():
         raise HTTPException(status_code=400, detail="%s不能为未来日期" % field_name)
     return text

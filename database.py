@@ -225,19 +225,28 @@ def _unify_stands_and_grades(conn):
         )
 
 
-DEFAULT_SETTINGS = {
-    "company_name": "五常市志盈米业有限公司",
-    "default_quality_manager": "许国庆",
-    "default_buyer": "李明",
-    "default_handler": "许国庆",
-    "default_keeper": "李顺志",
-    "inspection_verifier": "许国庆",
-    "inspection_inspector": "李顺志",
-    "inspection_approver": "许国庆",
-    "default_sampling_place": "成品库",
-    "stock_warn_raw_tons": "",
-    "stock_warn_finished_tons": "",
+# 系统配置字段唯一维护位置：key、界面显示名、默认值。
+# 默认值为 None 表示首次建库不预置该键，仅在用户保存后写入数据库。
+SETTINGS_FIELDS = [
+    ("company_name", "公司名称", "五常市志盈米业有限公司"),
+    ("default_quality_manager", "默认质量负责人", "许国庆"),
+    ("default_buyer", "默认采购员", "李明"),
+    ("default_handler", "默认经手人", "许国庆"),
+    ("default_keeper", "默认保管员", "李顺志"),
+    ("inspection_verifier", "进货查验验证人员", "许国庆"),
+    ("inspection_inspector", "检验人员", "李顺志"),
+    ("inspection_approver", "出厂检验批准人", "许国庆"),
+    ("default_sampling_place", "默认抽样地点", "成品库"),
+    ("retention_sampler", "留样人（产品留样台账）", None),
+    ("retention_keeper", "保管人（产品留样台账）", None),
+    ("stock_warn_raw_tons", "原粮预警阈值（吨，空为不启用）", ""),
+    ("stock_warn_finished_tons", "成品预警阈值（吨，空为不启用）", ""),
+]
+SETTINGS_EDITABLE_KEYS = tuple(item[0] for item in SETTINGS_FIELDS)
+SETTINGS_DEFAULTS = {
+    key: default for key, _label, default in SETTINGS_FIELDS if default is not None
 }
+DEFAULT_SETTINGS = dict(SETTINGS_DEFAULTS)
 
 
 def now_str():

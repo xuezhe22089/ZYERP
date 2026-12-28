@@ -159,8 +159,6 @@
     readonly: false
   };
 
-  function fmtTons(v) { return Number(v || 0).toFixed(2); }
-  function esc(v) { return ZY.esc(v); }
   function rndInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
 
   function setHint(text) {
@@ -198,12 +196,12 @@
     var html = '';
     rows.forEach(function (r) {
       html += '<tr>' +
-        '<td>' + esc(r.ticket_no) + '</td>' +
-        '<td>' + esc(r.inbound_date) + '</td>' +
-        '<td>' + esc(r.variety_name) + '</td>' +
-        '<td>' + esc(r.farmer_name) + '</td>' +
-        '<td class="num">' + fmtTons(r.net_weight) + '</td>' +
-        '<td>' + esc(r.buyer) + '</td>' +
+        '<td>' + ZY.esc(r.ticket_no) + '</td>' +
+        '<td>' + ZY.esc(r.inbound_date) + '</td>' +
+        '<td>' + ZY.esc(r.variety_name) + '</td>' +
+        '<td>' + ZY.esc(r.farmer_name) + '</td>' +
+        '<td class="num">' + ZY.tons(r.net_weight) + '</td>' +
+        '<td>' + ZY.esc(r.buyer) + '</td>' +
         '<td class="num">' + ZY.money(r.amount) + '</td>' +
         '<td class="actions"><a class="btn btn-sm" href="/print/inspection-record/' + r.id + '" target="_blank">打印</a></td>' +
         '</tr>';
@@ -237,8 +235,8 @@
     var sel = document.getElementById('lotSelect');
     var html = '<option value="">请选择成品批次</option>';
     state.lotList.forEach(function (l) {
-      html += '<option value="' + l.id + '">' + esc(l.batch_no) + ' · ' + esc(l.product_name) +
-        ' · 余 ' + fmtTons(l.qty_remaining) + ' 吨 · ' + esc(l.inspection_status || '待检') + '</option>';
+      html += '<option value="' + l.id + '">' + ZY.esc(l.batch_no) + ' · ' + ZY.esc(l.product_name) +
+        ' · 余 ' + ZY.tons(l.qty_remaining) + ' 吨 · ' + ZY.esc(l.inspection_status || '待检') + '</option>';
     });
     sel.innerHTML = html;
   }
@@ -309,11 +307,11 @@
     var html = '';
     state.items.forEach(function (it) {
       html += '<tr>' +
-        '<td class="center">' + esc(it.line_no) + '</td>' +
-        '<td>' + esc(it.item_name) + '</td>' +
-        '<td class="center">' + esc(it.unit) + '</td>' +
-        '<td>' + esc(it.requirement) + '</td>' +
-        '<td><input type="text" class="item-measured" data-line="' + it.line_no + '" value="' + esc(it.measured_value) + '"></td>' +
+        '<td class="center">' + ZY.esc(it.line_no) + '</td>' +
+        '<td>' + ZY.esc(it.item_name) + '</td>' +
+        '<td class="center">' + ZY.esc(it.unit) + '</td>' +
+        '<td>' + ZY.esc(it.requirement) + '</td>' +
+        '<td><input type="text" class="item-measured" data-line="' + it.line_no + '" value="' + ZY.esc(it.measured_value) + '"></td>' +
         '<td><select class="item-conclusion" data-line="' + it.line_no + '">' +
           '<option value=""' + (it.conclusion === '' ? ' selected' : '') + '>空</option>' +
           '<option value="合格"' + (it.conclusion === '合格' ? ' selected' : '') + '>合格</option>' +
@@ -418,46 +416,8 @@
     return params;
   }
 
-  function filenameFromDisposition(disposition, fallback) {
-    if (!disposition) return fallback;
-    var m = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    if (m) {
-      try { return decodeURIComponent(m[1]); } catch (e) {}
-    }
-    m = /filename="?([^";]+)"?/i.exec(disposition);
-    return m ? m[1] : fallback;
-  }
-
-  async function downloadReportExport(url, fallbackName) {
-    try {
-      var res = await fetch(url, { credentials: 'same-origin' });
-      if (res.status === 401) {
-        location.href = '/login';
-        return;
-      }
-      if (!res.ok) {
-        var msg = '导出失败';
-        try {
-          var payload = await res.json();
-          if (payload && payload.detail) msg = payload.detail;
-        } catch (e) {}
-        throw new Error(msg);
-      }
-      var blob = await res.blob();
-      var name = filenameFromDisposition(res.headers.get('Content-Disposition') || '', fallbackName);
-      if (ZY.downloadBlob) {
-        ZY.downloadBlob(blob, name);
-      } else {
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-    } catch (e) {
-      ZY.toast(e.message || '导出失败');
-    }
+  function downloadReportExport(url, fallbackName) {
+    return ZY.downloadExport(url, fallbackName);
   }
 
   function exportSelectedReports() {
@@ -619,7 +579,7 @@
     if (s === '草稿') return '<span class="badge badge-warn">草稿</span>';
     if (s === '已作废') return '<span class="badge badge-muted">已作废</span>';
     if (s === '已签发') return '<span class="badge">已签发</span>';
-    return '<span class="badge badge-muted">' + esc(s || '') + '</span>';
+    return '<span class="badge badge-muted">' + ZY.esc(s || '') + '</span>';
   }
 
   function resultBadge(r) {
@@ -647,14 +607,14 @@
       html += '<tr>' +
         '<td class="center"><input type="checkbox" class="report-check" data-id="' + r.id + '"' +
           (state.selectedReportIds[r.id] ? ' checked' : '') + '></td>' +
-        '<td><b>' + esc(r.report_no) + '</b></td>' +
-        '<td>' + esc(r.product_name) + '</td>' +
-        '<td class="num">' + esc(r.spec_kg) + '</td>' +
-        '<td>' + esc(r.batch_no) + '</td>' +
+        '<td><b>' + ZY.esc(r.report_no) + '</b></td>' +
+        '<td>' + ZY.esc(r.product_name) + '</td>' +
+        '<td class="num">' + ZY.esc(r.spec_kg) + '</td>' +
+        '<td>' + ZY.esc(r.batch_no) + '</td>' +
         '<td>' + statusBadge(r.report_status) + '</td>' +
         '<td>' + resultBadge(r.result) + '</td>' +
-        '<td>' + esc(r.inspector) + '</td>' +
-        '<td>' + esc(r.issue_date) + '</td>' +
+        '<td>' + ZY.esc(r.inspector) + '</td>' +
+        '<td>' + ZY.esc(r.issue_date) + '</td>' +
         '<td class="center">' + (r.shipped ? '是' : '否') + '</td>' +
         '<td class="center">' + (r.locked ? '是' : '否') + '</td>' +
         '<td class="actions">' +
@@ -735,7 +695,7 @@
     if (rep.shipped || rep.locked) { ZY.toast('该报告已用于出库，已锁定，不能作废'); return; }
     if (rep.report_status === '已作废') { ZY.toast('该报告已作废'); return; }
 
-    var html = '<div class="modal-head"><h3>作废报告 ' + esc(rep.report_no || '') +
+    var html = '<div class="modal-head"><h3>作废报告 ' + ZY.esc(rep.report_no || '') +
       '</h3><button type="button" class="modal-close" id="voidCloseX">×</button></div>' +
       '<div class="field"><label>作废原因（必填）</label><textarea id="voidReason" rows="3" placeholder="如：检验结果有误，需新建更正报告"></textarea></div>' +
       '<div class="modal-foot">' +

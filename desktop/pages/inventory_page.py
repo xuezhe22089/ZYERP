@@ -12,22 +12,12 @@ from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
 from .. import theme as T
 from ..api_client import ApiError
+from ..formatting import fmt_qty2 as _fmt_qty, to_float as _to_float
 
 try:
     from .trace_page import TraceWidget
 except ImportError:  # D3 控件未到位时占位，避免本页构造崩溃
     TraceWidget = None
-
-
-def _to_float(value):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _fmt_qty(value):
-    return "%.2f" % _to_float(value)
 
 
 class InventoryPage(BasePage):

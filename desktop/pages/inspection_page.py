@@ -23,29 +23,17 @@ from ..api_client import ApiError
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
+from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
 from .. import theme as T
-
-
-def _fmt_qty(value):
-    try:
-        return ("%.3f" % float(value)).rstrip("0").rstrip(".")
-    except (TypeError, ValueError):
-        return str(value if value is not None else "")
-
-
-def _fmt_weight(value):
-    try:
-        return "%.2f" % float(value)
-    except (TypeError, ValueError):
-        return str(value if value is not None else "")
+from ..formatting import fmt_three_trim as _fmt_qty, fmt_two as _fmt_weight
 
 
 ITEM_COLUMNS = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
 
 
-class InspectionPage(BasePage):
+class InspectionPage(ExportActionsMixin, BasePage):
     """进货查验记录预览 + 出厂检验报告录入签发。"""
 
     module_key = "inspection"
@@ -998,10 +986,6 @@ class InspectionPage(BasePage):
             return
         self._open_record_preview(row)
 
-    def export_inspection_to(self, path):
-        result = self.api.download("/api/export/inspection", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
     def _export_record(self):
         path = dialogs.choose_save_path(
             self, "进货查验记录.xlsm", "Excel 工作簿 (*.xlsm);;所有文件 (*.*)")
@@ -1015,21 +999,6 @@ class InspectionPage(BasePage):
         dialogs.info(self, "已导出：%s（%d 字节）" % (result["path"], result["size"]))
 
     # ---------------- 出厂检验报告打印与导出 ----------------
-
-    def export_report_to(self, report_id, path):
-        result = self.api.download(
-            "/api/inspection-reports/%d/export" % report_id, save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_reports_to(self, report_ids, path):
-        params = {"ids": ",".join(str(x) for x in report_ids)}
-        result = self.api.download(
-            "/api/export/inspection-reports", params=params, save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
-    def export_all_reports_to(self, path):
-        result = self.api.download("/api/export/inspection-reports", save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
 
     def on_print_preview(self):
         report = self._current_report or {}

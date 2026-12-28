@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
 
 from ..api_client import ApiError
 from ..widgets.data_table import DataTable
+from ..widgets.export_actions import ExportActionsMixin
 from .. import theme as T
 
 
@@ -30,7 +31,7 @@ def _num(value, digits=3):
         return str(value)
 
 
-class TraceWidget(QWidget):
+class TraceWidget(ExportActionsMixin, QWidget):
     """批次全链路追溯：搜索框 + 链路树 + 明细表。"""
 
     def __init__(self, api, parent=None):
@@ -315,9 +316,7 @@ class TraceWidget(QWidget):
 
     def export_to(self, path):
         """导出追溯报告到指定路径，返回 {"path", "size"}。"""
-        params = {"q": self._last_keyword}
-        result = self.api.download("/api/trace/export", params=params, save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
+        return self.export_trace_to(self._last_keyword, path)
 
     def export_dialog(self):
         """弹保存框后导出。"""

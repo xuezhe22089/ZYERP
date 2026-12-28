@@ -22,8 +22,10 @@ from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
 from ..widgets.product_combo import ProductCombo
+from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
+from ..formatting import fmt_three_trim as _fmt_qty, fmt_two as _fmt_money, fmt_two as _fmt_weight
 
 
 DETAIL_COLUMNS = [
@@ -33,28 +35,7 @@ DETAIL_COLUMNS = [
 ROW_COUNT = 8
 
 
-def _fmt_qty(value):
-    try:
-        return ("%.3f" % float(value)).rstrip("0").rstrip(".")
-    except (TypeError, ValueError):
-        return str(value if value is not None else "")
-
-
-def _fmt_money(value):
-    try:
-        return "%.2f" % float(value)
-    except (TypeError, ValueError):
-        return str(value if value is not None else "")
-
-
-def _fmt_weight(value):
-    try:
-        return "%.2f" % float(value)
-    except (TypeError, ValueError):
-        return str(value if value is not None else "")
-
-
-class OutboundPage(BasePage):
+class OutboundPage(ExportActionsMixin, BasePage):
     """出库单录入、列表、销售记录与打印导出。"""
 
     module_key = "outbound"
@@ -822,20 +803,9 @@ class OutboundPage(BasePage):
             return
         self._print_order_by_id(order_id)
 
-    def export_order_to(self, order_id, path):
-        result = self.api.download("/api/orders/%d/export" % order_id, save_path=path)
-        return {"path": result.get("path"), "size": result.get("size", 0)}
-
     def export_selected_combined(self, path):
         ids = [r.get("id") for r in self.orders_table.checked_rows() if r.get("id")]
-        if not ids:
-            raise ApiError("请先勾选要合并导出的出库单")
-        raw_body, _ = self.api._request_raw(
-            "POST", "/api/export/combined", data={"order_ids": ids}
-        )
-        with open(path, "wb") as fh:
-            fh.write(raw_body)
-        return {"path": path, "size": len(raw_body)}
+        return self.export_combined_to(ids, path)
 
     def on_export(self):
         from ..widgets import dialogs as _dlg

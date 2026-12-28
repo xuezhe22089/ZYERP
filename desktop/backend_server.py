@@ -6,7 +6,6 @@
 
 import json
 import os
-import socket
 import sys
 import threading
 import time
@@ -23,6 +22,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 os.chdir(str(BASE_DIR))
 from version import APP_VERSION
+from .net_utils import port_free as _port_free, port_open as _port_open
 
 # pythonw / 无控制台启动时 sys.stdout、sys.stderr 为 None，uvicorn 的默认日志写 stdout 会崩溃，
 # 这里重定向到 data 目录下的日志文件。
@@ -36,29 +36,6 @@ try:
                           errors="replace", buffering=1)
 except Exception:
     pass
-
-
-def _port_open(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(0.4)
-    try:
-        s.connect(("127.0.0.1", port))
-        return True
-    except Exception:
-        return False
-    finally:
-        s.close()
-
-
-def _port_free(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("0.0.0.0", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
 
 
 def _probe_health(port, timeout=2.0):

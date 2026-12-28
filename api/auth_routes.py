@@ -248,21 +248,8 @@ def restore_backup(payload: RestoreIn, user: Dict[str, Any] = Depends(get_curren
     }
 
 
-EDITABLE_SETTINGS = (
-    "company_name",
-    "default_quality_manager",
-    "default_buyer",
-    "default_handler",
-    "default_keeper",
-    "inspection_verifier",
-    "inspection_inspector",
-    "inspection_approver",
-    "default_sampling_place",
-    "retention_sampler",
-    "retention_keeper",
-    "stock_warn_raw_tons",
-    "stock_warn_finished_tons",
-) + tuple(excel_export.report_margin_setting_keys())
+EDITABLE_SETTINGS = database.SETTINGS_EDITABLE_KEYS + tuple(
+    excel_export.report_margin_setting_keys())
 
 
 def _save_settings(payload: Dict[str, Any], user: Dict[str, Any]):
@@ -284,6 +271,8 @@ def _save_settings(payload: Dict[str, Any], user: Dict[str, Any]):
     return {"ok": True, "updated": updated, "settings": settings}
 
 
+# PUT /api/settings（桌面端及兼容调用）与 POST /api/admin/settings（网页端）共用保存逻辑，
+# 保留双入口兼容既有客户端。
 @router.put("/api/settings")
 def update_settings_put(payload: Dict[str, str], user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员"])

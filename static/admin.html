@@ -42,8 +42,11 @@
       <div class="field"><label>进货查验验证人员</label><input type="text" id="setVerifier"></div>
       <div class="field"><label>进货查验检验人员</label><input type="text" id="setInspector"></div>
       <div class="field"><label>台账质量负责人批准人</label><input type="text" id="setApprover"></div>
+      <div class="field"><label>默认抽样地点</label><input type="text" id="setSamplingPlace"></div>
       <div class="field"><label>留样人（产品留样台账）</label><input type="text" id="setRetentionSampler"></div>
       <div class="field"><label>保管人（产品留样台账）</label><input type="text" id="setRetentionKeeper"></div>
+      <div class="field"><label>原粮预警阈值（吨，空为不启用）</label><input type="text" id="setWarnRaw"></div>
+      <div class="field"><label>成品预警阈值（吨，空为不启用）</label><input type="text" id="setWarnFinished"></div>
       <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="saveSettingsBtn">保存设置</button></div>
     </div>
   </div>
@@ -156,8 +159,11 @@
       inspection_verifier: 'setVerifier',
       inspection_inspector: 'setInspector',
       inspection_approver: 'setApprover',
+      default_sampling_place: 'setSamplingPlace',
       retention_sampler: 'setRetentionSampler',
-      retention_keeper: 'setRetentionKeeper'
+      retention_keeper: 'setRetentionKeeper',
+      stock_warn_raw_tons: 'setWarnRaw',
+      stock_warn_finished_tons: 'setWarnFinished'
     };
     async function loadSettings() {
       var s = await ZY.api('/api/settings');

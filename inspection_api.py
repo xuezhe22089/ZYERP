@@ -1,23 +1,24 @@
 # -*- coding: utf-8 -*-
 """出厂检验报告、批次追溯相关路由与共享函数（BE1 实现）。
 
-鉴权直接读 sessions 表，避免与 main.py 循环导入；路由由 main.py 挂载：
-app.include_router(inspection_api.router)。
+鉴权、角色校验、配置读取和日期校验统一复用 auth.py 与 common.py；
+路由由 main.py 挂载：app.include_router(inspection_api.router)。
 """
 from datetime import datetime
 import random
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 import database
 import excel_export
+from auth import get_current_user, require_roles
+from common import (_require_reason, get_settings_dict,
+                    parse_business_date_or_400)
 
 router = APIRouter()
-
-COOKIE_NAME = "zyerp_session"
 
 ROLE_EDITOR = ["管理员"]
 ROLE_VIEWER = ["管理员"]
@@ -36,54 +37,6 @@ DEFAULT_REPORT_ITEMS = [
     {"line_no": 11, "item_name": "直链淀粉", "unit": "%", "requirement": "15-20"},
     {"line_no": 12, "item_name": "其他项目", "unit": "-", "requirement": ""},
 ]
-
-
-# ----------------------------- 鉴权（自读 sessions，避免循环导入） -----------------------------
-
-
-def _get_user(request: Request):
-    token = request.cookies.get(COOKIE_NAME)
-    if not token:
-        raise HTTPException(status_code=401, detail="请先登录")
-    conn = database.connect()
-    try:
-        row = conn.execute(
-            """SELECT u.id, u.username, u.display_name, u.role, u.enabled, s.expires_at
-               FROM sessions s JOIN users u ON u.id = s.user_id
-               WHERE s.token = ?""",
-            (token,),
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None or not row["enabled"] or row["expires_at"] < database.now_str():
-        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
-    return {
-        "id": row["id"],
-        "username": row["username"],
-        "display_name": row["display_name"],
-        "role": row["role"],
-    }
-
-
-def _require(user, roles):
-    if user["role"] not in roles:
-        raise HTTPException(status_code=403, detail="当前角色没有此操作权限")
-
-
-def _settings(conn):
-    return {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
-
-
-def _business_date_or_400(value, field_name, fallback=""):
-    """检验业务日期（抽样/签发）：空值用 fallback，格式合法且不允许未来日期。"""
-    text = (value or "").strip() or (fallback or "").strip() or database.today_str()
-    try:
-        datetime.strptime(text, "%Y-%m-%d")
-    except ValueError:
-        raise HTTPException(status_code=400, detail="%s 格式应为 YYYY-MM-DD" % field_name)
-    if text > database.today_str():
-        raise HTTPException(status_code=400, detail="%s不能为未来日期" % field_name)
-    return text
 
 
 # ----------------------------- 共享函数（契约 3.1） -----------------------------
@@ -407,7 +360,7 @@ def create_qualified_signed_report(conn, lot_row, user):
         raise HTTPException(status_code=404, detail="成品批次不存在")
     if (lot_row["lot_status"] or "正常") != "正常":
         raise HTTPException(status_code=400, detail="该成品批次%s，不能新建检验报告" % lot_row["lot_status"])
-    settings = _settings(conn)
+    settings = get_settings_dict(conn)
     today = database.today_str()
     report_no = _suggest_report_no(conn, today)
     base_standard = (lot_row["standard"] or "").strip()
@@ -487,9 +440,9 @@ def list_reports(
     end_date: str = "",
     q: str = "",
     limit: int = 500,
-    user: dict = Depends(_get_user),
+    user: dict = Depends(get_current_user),
 ):
-    _require(user, ROLE_VIEWER)
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         sql = "SELECT * FROM inspection_reports WHERE 1=1"
@@ -522,8 +475,8 @@ def list_reports(
 
 
 @router.get("/api/inspection-reports/template")
-def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_EDITOR)
+def report_template(finished_lot_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_EDITOR)
     conn = database.connect()
     try:
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (finished_lot_id,)).fetchone()
@@ -534,7 +487,7 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
         prod = conn.execute(
             "SELECT * FROM production_records WHERE id=?", (lot["production_id"],)
         ).fetchone()
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
         today = database.today_str()
         full_standard = default_basis_for_standard(lot["standard"], conn)
         standard_grade = database.standard_quality_grade(conn, full_standard)
@@ -616,8 +569,8 @@ def report_template(finished_lot_id: int, user: dict = Depends(_get_user)):
 
 
 @router.post("/api/inspection-reports")
-def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
-    _require(user, ROLE_EDITOR)
+def create_report(payload: ReportIn, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_EDITOR)
     action = payload.action if payload.action in ("draft", "sign") else "draft"
     with database.tx() as conn:
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (payload.finished_lot_id,)).fetchone()
@@ -625,7 +578,7 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
             raise HTTPException(status_code=404, detail="成品批次不存在")
         if (lot["lot_status"] or "正常") != "正常":
             raise HTTPException(status_code=400, detail="该成品批次%s，不能新建检验报告" % lot["lot_status"])
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
         items = _normalize_items(payload.items)
         report_no = (payload.report_no or "").strip()
         if not report_no:
@@ -636,8 +589,8 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
 
         result = "待定"
         conclusion = payload.conclusion.strip()
-        sampling_date = _business_date_or_400(payload.sampling_date, "抽样日期")
-        issue_date = _business_date_or_400(payload.issue_date, "签发日期")
+        sampling_date = parse_business_date_or_400(payload.sampling_date, "抽样日期")
+        issue_date = parse_business_date_or_400(payload.issue_date, "签发日期")
         approver = payload.approver.strip() or settings.get("inspection_approver", "")
         status = "草稿"
 
@@ -689,8 +642,8 @@ def create_report(payload: ReportIn, user: dict = Depends(_get_user)):
 
 
 @router.get("/api/inspection-reports/{report_id}")
-def get_report(report_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def get_report(report_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
@@ -713,8 +666,8 @@ def get_report(report_id: int, user: dict = Depends(_get_user)):
 
 
 @router.put("/api/inspection-reports/{report_id}")
-def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_user)):
-    _require(user, ROLE_EDITOR)
+def update_report(report_id: int, payload: ReportIn, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_EDITOR)
     with database.tx() as conn:
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
         if rep is None:
@@ -728,7 +681,7 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
         lot = conn.execute("SELECT * FROM finished_lots WHERE id=?", (rep["finished_lot_id"],)).fetchone()
         if lot is None or (lot["lot_status"] or "正常") != "正常":
             raise HTTPException(status_code=400, detail="该成品批次已停用，不能修改检验报告")
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
         items = _normalize_items(payload.items)
         report_no = (payload.report_no or "").strip() or rep["report_no"]
         if report_no != rep["report_no"]:
@@ -742,8 +695,8 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
         provided_conclusion = payload.conclusion.strip()
         conclusion = provided_conclusion or rep["conclusion"]
         status = "草稿"
-        sampling_date = _business_date_or_400(payload.sampling_date, "抽样日期", rep["sampling_date"])
-        issue_date = _business_date_or_400(payload.issue_date, "签发日期", rep["issue_date"])
+        sampling_date = parse_business_date_or_400(payload.sampling_date, "抽样日期", rep["sampling_date"])
+        issue_date = parse_business_date_or_400(payload.issue_date, "签发日期", rep["issue_date"])
         approver = payload.approver.strip() or rep["approver"] or settings.get("inspection_approver", "")
 
         if action == "sign":
@@ -790,8 +743,8 @@ def update_report(report_id: int, payload: ReportIn, user: dict = Depends(_get_u
 
 
 @router.post("/api/inspection-reports/{report_id}/sign")
-def sign_report(report_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_EDITOR)
+def sign_report(report_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_EDITOR)
     with database.tx() as conn:
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
         if rep is None:
@@ -805,10 +758,10 @@ def sign_report(report_id: int, user: dict = Depends(_get_user)):
         _validate_sign(items)
         result = compute_report_result(items)
         conclusion = _signing_conclusion(result, rep["conclusion"])
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
         approver = rep["approver"] or settings.get("inspection_approver", "")
-        _business_date_or_400(rep["sampling_date"], "抽样日期")
-        issue_date = _business_date_or_400(rep["issue_date"], "签发日期")
+        parse_business_date_or_400(rep["sampling_date"], "抽样日期")
+        issue_date = parse_business_date_or_400(rep["issue_date"], "签发日期")
         base_standard = (rep["standard"] or "").strip()
         full_standard = default_basis_for_standard(base_standard, conn)
         quality_grade = database.standard_quality_grade(conn, full_standard) or rep["quality_grade"]
@@ -826,8 +779,8 @@ def sign_report(report_id: int, user: dict = Depends(_get_user)):
 
 
 @router.post("/api/inspection-reports/{report_id}/void")
-def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict = Depends(_get_user)):
-    _require(user, ["管理员"])
+def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
     reason = (payload.reason if payload else "") or ""
     with database.tx() as conn:
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
@@ -835,8 +788,7 @@ def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict
             raise HTTPException(status_code=404, detail="报告不存在")
         if rep["report_status"] == "已作废":
             raise HTTPException(status_code=400, detail="该报告已作废，不能重复作废")
-        if not reason.strip():
-            raise HTTPException(status_code=400, detail="请填写作废原因")
+        reason = _require_reason(reason, "作废")
         if is_report_shipped(conn, report_id):
             raise HTTPException(
                 status_code=400,
@@ -846,7 +798,7 @@ def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict
         conn.execute(
             """UPDATE inspection_reports SET report_status='已作废', void_reason=?, voided_at=?,
                    voided_by_name=?, updated_at=? WHERE id=?""",
-            (reason.strip(), now, user.get("username", ""), now, report_id),
+            (reason, now, user.get("username", ""), now, report_id),
         )
         refresh_finished_lot_inspection(conn, rep["finished_lot_id"])
         database.log_action(conn, user, "出厂检验报告作废", "%s %s" % (rep["report_no"], reason))
@@ -856,8 +808,8 @@ def void_report(report_id: int, payload: VoidIn = Body(default=None), user: dict
 
 @router.get("/api/inspection-reports/{report_id}/export")
 @router.post("/api/inspection-reports/{report_id}/export")
-def export_report(report_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def export_report(report_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         rep = conn.execute("SELECT * FROM inspection_reports WHERE id=?", (report_id,)).fetchone()
@@ -865,7 +817,7 @@ def export_report(report_id: int, user: dict = Depends(_get_user)):
             raise HTTPException(status_code=404, detail="报告不存在")
         report = normalize_report_output(rep, conn)
         items = _read_items(conn, report_id)
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
     buf = excel_export.to_xlsm(excel_export.build_inspection_report_xlsx(
@@ -890,10 +842,10 @@ def export_inspection_reports(
     ids: str = "",
     include_void: int = 0,
     limit: int = 2000,
-    user: dict = Depends(_get_user),
+    user: dict = Depends(get_current_user),
 ):
     """导出出厂检验报告：传 ids 导出勾选，不传 ids 按筛选条件导出全部。"""
-    _require(user, ROLE_VIEWER)
+    require_roles(user, ROLE_VIEWER)
     id_text = (ids or "").strip()
     selected_ids = []
     if id_text:
@@ -962,7 +914,7 @@ def export_inspection_reports(
             report = normalize_report_output(row, conn)
             items = _read_items(conn, row["id"])
             pairs.append((report, items))
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
 
@@ -1260,8 +1212,8 @@ def _chains_by_order(conn, order_id):
 
 
 @router.get("/api/trace")
-def trace_search(q: str = "", user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def trace_search(q: str = "", user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         chains = []
@@ -1276,8 +1228,8 @@ def trace_search(q: str = "", user: dict = Depends(_get_user)):
 
 
 @router.get("/api/trace/finished-lot/{lot_id}")
-def trace_finished_lot(lot_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def trace_finished_lot(lot_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         chain = build_chain(conn, lot_id)
@@ -1289,8 +1241,8 @@ def trace_finished_lot(lot_id: int, user: dict = Depends(_get_user)):
 
 
 @router.get("/api/trace/raw-lot/{raw_lot_id}")
-def trace_raw_lot(raw_lot_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def trace_raw_lot(raw_lot_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         return {"chains": _chains_by_raw_lot(conn, raw_lot_id)}
@@ -1299,8 +1251,8 @@ def trace_raw_lot(raw_lot_id: int, user: dict = Depends(_get_user)):
 
 
 @router.get("/api/trace/order/{order_id}")
-def trace_order(order_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def trace_order(order_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         return {"chains": _chains_by_order(conn, order_id)}
@@ -1309,8 +1261,8 @@ def trace_order(order_id: int, user: dict = Depends(_get_user)):
 
 
 @router.get("/api/trace/report/{report_id}")
-def trace_report(report_id: int, user: dict = Depends(_get_user)):
-    _require(user, ROLE_VIEWER)
+def trace_report(report_id: int, user: dict = Depends(get_current_user)):
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         rep = conn.execute(
@@ -1332,9 +1284,9 @@ def trace_export(
     raw_lot_id: int = 0,
     order_id: int = 0,
     q: str = "",
-    user: dict = Depends(_get_user),
+    user: dict = Depends(get_current_user),
 ):
-    _require(user, ROLE_VIEWER)
+    require_roles(user, ROLE_VIEWER)
     conn = database.connect()
     try:
         chains = []
@@ -1353,7 +1305,7 @@ def trace_export(
                     chains.append(chain)
         if not chains:
             raise HTTPException(status_code=400, detail="没有匹配的追溯记录")
-        settings = _settings(conn)
+        settings = get_settings_dict(conn)
     finally:
         conn.close()
     buf = excel_export.to_xlsm(excel_export.build_trace_xlsx(
