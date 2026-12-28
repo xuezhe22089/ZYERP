@@ -13,6 +13,9 @@
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"
 #endif
+#ifndef SignThumbprint
+  #define SignThumbprint ""
+#endif
 
 [Setup]
 AppId={{7B2F4E2A-9D3C-4C6E-9A1B-3E5F6A7B8C9D}
@@ -39,6 +42,10 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
+#ifdef SignedBuild
+SignTool=zyerp
+SignedUninstaller=yes
+#endif
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 VersionInfoVersion={#MyAppVersion}.0
@@ -67,6 +74,24 @@ Name: "{autodesktop}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir:
 Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; Description: "立即启动志盈米业 ERP"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function InitializeSetup(): Boolean;
+var
+  Thumb: String;
+begin
+  Result := True;
+  Thumb := '{#SignThumbprint}';
+  if Thumb <> '' then
+  begin
+    if not RegKeyExists(HKCU, 'Software\Microsoft\SystemCertificates\Root\Certificates\' + Thumb) then
+    begin
+      SuppressibleMsgBox('本安装包需要先导入 ZYERP 公钥证书。' + #13#10 + #13#10 +
+             '请先退出安装，运行随附的“导入证书.bat”，弹出安全警告时点击“是”，然后再重新运行安装程序。' + #13#10 +
+             '每台电脑只需导入一次。', mbError, MB_OK, IDOK);
+      Result := False;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   PidFile, TmpFile, PidStr, OutStr: String;

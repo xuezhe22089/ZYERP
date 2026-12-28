@@ -9,7 +9,7 @@
 - 便携版目录：`D:\ALL_project\ZYERP\dist\ZYERP绿色便携版`，是同步产物和运行目录，内含实际数据库与启动脚本，不当源码目录改。
 - Git 只管理源码目录，`dist` 不进入源码版本管理；测试通过后再同步源码到便携版并重启，且不要覆盖 `data\zyerp.db`。
 - 便携版同步统一运行 `python tools\sync_portable.py`；只检查不写入运行 `python tools\sync_portable.py --check`，不要手工复制源码到便携版。
-- 正式版安装包：便携版同步后运行 `.\.venv38\Scripts\python.exe tools\build_installer.py --publish`，产物在 `dist\installer\ZYERP_Setup_<版本>.exe`，脚本与 Inno 配置在 `tools\installer\`；安装包不包含 `data`、`backups`，覆盖安装和卸载默认保留用户数据。
+- 正式版安装包：便携版同步后运行 `.\.venv38\Scripts\python.exe tools\build_installer.py --publish`，产物在 `dist\installer\ZYERP_Setup_<版本>.exe`，脚本与 Inno 配置在 `tools\installer\`；默认使用 `.signing\ZYERP-CodeSign.pfx` 自签名，`--unsigned` 可跳过签名；安装包不包含 `data`、`backups`，覆盖安装和卸载默认保留用户数据；私钥、PFX 和 `.signing\` 不提交 Git。
 ## 常见改动位置
 - 应用入口、路由注册、静态挂载与备份线程：`main.py`
 - 后端接口路由：`api\auth_routes.py`（登录/账号/日志）、`api\masterdata_routes.py`（品种/产品/标准）、`api\raw_routes.py`（原料入库/报废）、`api\production_routes.py`（生产）、`api\order_routes.py`（出库销售）、`api\scrap_request_routes.py`（报废申请审批）、`api\report_routes.py`（报表/导出/打印）、`api\pages_routes.py`（网页）

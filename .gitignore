@@ -13,6 +13,7 @@ dist/
 build/
 .spannercg/
 .claude/
+.signing/
 *.log
 *.db
 *.sqlite

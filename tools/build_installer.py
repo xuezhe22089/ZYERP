@@ -17,6 +17,9 @@ if ROOT not in sys.path:
 
 from version import APP_VERSION
 
+sys.path.insert(0, os.path.join(ROOT, "tools", "installer"))
+import sign_file as signing
+
 PORTABLE = os.path.join(ROOT, "dist", "ZYERP绿色便携版")
 STAGE_ROOT = os.path.join(ROOT, "dist", "installer_build")
 STAGE_APP = os.path.join(STAGE_ROOT, "app")
@@ -25,6 +28,7 @@ LANG_FILE = os.path.join(ROOT, "tools", "installer", "ChineseSimplified.isl")
 ICON_FILE = os.path.join(ROOT, "tools", "installer", "ZYERP.ico")
 ISS_FILE = os.path.join(ROOT, "tools", "installer", "ZYERP.iss")
 README_SRC = os.path.join(ROOT, "tools", "installer", "使用说明_正式版.txt")
+SIGN_CER = os.path.join(ROOT, "tools", "installer", "ZYERP-CodeSign.cer")
 DOWNLOADS_DIR = os.path.join(PORTABLE, "static", "downloads")
 
 
@@ -111,6 +115,7 @@ def main():
     parser.add_argument("--skip-sync-check", action="store_true", help="跳过便携版与源码一致性检查")
     parser.add_argument("--publish", action="store_true", help="复制到便携版 static\\downloads 供局域网下载")
     parser.add_argument("--keep-stage", action="store_true", help="构建后保留 installer_build 暂存目录")
+    parser.add_argument("--unsigned", action="store_true", help="跳过代码签名，生成未签名安装包")
     args = parser.parse_args()
 
     if not args.skip_sync_check:
@@ -119,8 +124,21 @@ def main():
         if not os.path.isfile(path):
             raise SystemExit("缺少安装包构建文件：" + path)
     iscc = _find_iscc()
+    signtool = None
+    if not args.unsigned:
+        signtool = signing.find_signtool()
+        signing.read_password()
+        if not os.path.isfile(signing.SIGN_PFX):
+            raise SystemExit("未找到签名证书私钥：" + signing.SIGN_PFX + "；如确需未签名包请加 --unsigned")
+        if not os.path.isfile(SIGN_CER):
+            raise SystemExit("未找到公钥证书：" + SIGN_CER)
+        with open(SIGN_CER, "rb") as fh:
+            thumbprint = hashlib.sha1(fh.read()).hexdigest().upper()
+        print("SIGN_TOOL=%s THUMBPRINT=%s" % (signtool, thumbprint))
     _prepare_stage()
     os.makedirs(OUT_DIR, exist_ok=True)
+    if signtool:
+        signing.sign_file(os.path.join(STAGE_APP, "ZYERP.exe"), "志盈米业 ERP")
     cmd = [
         iscc,
         "/DMyAppVersion=" + APP_VERSION,
@@ -128,9 +146,13 @@ def main():
         "/DOutputDir=" + OUT_DIR,
         "/DIconFile=" + ICON_FILE,
         "/DLanguageFile=" + LANG_FILE,
-        ISS_FILE,
     ]
-    print("COMPILE_START", " ".join(cmd))
+    if signtool:
+        sign_script = os.path.join(ROOT, "tools", "installer", "sign_file.py")
+        sign_arg = "/Szyerp=$q%s$q $q%s$q $f" % (sys.executable, sign_script)
+        cmd.extend(["/DSignedBuild=1", "/DSignThumbprint=" + thumbprint, sign_arg])
+    cmd.append(ISS_FILE)
+    print("COMPILE_START", "SIGNED" if signtool else "UNSIGNED", "OUTPUT=" + os.path.join(OUT_DIR, "ZYERP_Setup_%s.exe" % APP_VERSION))
     proc = subprocess.run(cmd, cwd=os.path.dirname(ISS_FILE))
     if proc.returncode != 0:
         raise SystemExit("Inno Setup 编译失败，退出码 %d" % proc.returncode)
