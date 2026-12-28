@@ -155,7 +155,7 @@ async function main() {
   await fill('#tare_weight', '0.5');
   await fill('#unit_price', '5200');
   check((await ev("document.getElementById('jin_price').value")) === '2.6', '吨价改后斤价自动换算 2.6');
-  check((await ev("document.getElementById('calcBox').textContent")).includes('9.500') &&
+  check((await ev("document.getElementById('calcBox').textContent")).includes('9.50') &&
         (await ev("document.getElementById('calcBox').textContent")).includes('49,400.00'), '主表单净重和金额实时计算正确');
   await fill('#jin_price', '1.5');
   check((await ev("document.getElementById('unit_price').value")) === '3000', '斤价改后吨价自动换算 3000');
@@ -219,8 +219,8 @@ async function main() {
   await fill('#split_tare_min_edit', '0.5');
   await fill('#split_tare_max_edit', '1.2');
   await waitFor("document.getElementById('split_section').style.display !== 'none' && document.querySelectorAll('#split_tbody tr').length === 2", '拆车清单生成 2 车');
-  check((await ev("document.getElementById('split_totals_label').textContent")).includes('53.190') &&
-        (await ev("document.getElementById('split_totals_label').textContent")).includes('150000.00'), '拆车合计车重 53.190、合计金额 150000.00');
+  check((await ev("document.getElementById('split_totals_label').textContent")).includes('合计车重：53.19 吨') &&
+        (await ev("document.getElementById('split_totals_label').textContent")).includes('150000.00'), '拆车合计车重 53.19、合计金额 150000.00');
   const carInfo = await ev(`(function(){
     var rows = Array.from(document.querySelectorAll('#split_tbody tr'));
     return rows.map(function(tr){
@@ -295,20 +295,33 @@ async function main() {
     name: '手机同步测试大米', spec_kg: 10, standard: 'GB/T19266', eagle_mark: true, quality_grade: '一等'
   });
 
-  // ---------------- 生产记录：产品信息、选批次弹窗、清空、第一组校验 ----------------
+  // ---------------- 生产记录：产品筛选、产品信息、原粮品种/批次下拉、清空、第一组校验 ----------------
   await nav('/production');
   await waitFor("document.getElementById('product_id').options.length >= 2", '生产页产品加载');
+  check((await ev("document.getElementById('favoriteProducts') === null")), '生产页不再显示不存在的常用产品收藏区');
+  await fill('#prodSearchName', '手机同步测试');
+  await click('#prodSearchBtn');
+  await waitFor("document.getElementById('prodCountHint').textContent.indexOf('匹配 1 个产品') >= 0 && document.getElementById('product_id').options.length === 2", '生产页产品关键字筛选命中一个产品');
+  check((await ev("document.getElementById('product_id').options[1].textContent")).indexOf('手机同步测试大米') >= 0, '产品筛选结果包含新建测试产品');
   await fill('#product_id', await ev("document.getElementById('product_id').options[1].value"));
   check((await ev("document.getElementById('productInfo').textContent")).indexOf('规格：') >= 0, '选择产品后显示产品信息');
-  await click('#pickLot1');
-  await waitFor("document.getElementById('zy-modal').classList.contains('open') && document.querySelectorAll('#lotPickerList .pick-item').length >= 1", '生产选择批次弹窗打开');
-  await fill('#lotPickerSearch', '稻花香');
-  await sleep(150);
-  check((await ev("document.querySelectorAll('#lotPickerList .pick-item').length")) >= 1, '批次弹窗搜索有结果');
-  await click('#lotPickerList .pick-item');
-  await sleep(150);
-  check((await ev("document.getElementById('lot1').value")) !== '' && (await ev("document.getElementById('v1').value")) !== '', '点选批次自动回填品种和批次');
+  await click('#prodSearchReset');
+  await waitFor("document.getElementById('product_id').options.length >= 2 && document.getElementById('product_id').value !== ''", '产品重置后保留当前选择');
   await fill('#finished_tons', '1.5');
+  const pickedVariety = await ev(`(function(){
+    var v = document.getElementById('v1');
+    var lot = document.getElementById('lot1');
+    for (var i = 1; i < v.options.length; i++) {
+      v.value = v.options[i].value;
+      v.dispatchEvent(new Event('change', {bubbles:true}));
+      if (lot.options.length >= 2) return v.value;
+    }
+    return '';
+  })()`);
+  check(pickedVariety !== '', '生产页原粮品种下拉有可用批次');
+  await waitFor("document.getElementById('lot1').options.length >= 2", '生产页原粮批次下拉加载');
+  await fill('#lot1', await ev("document.getElementById('lot1').options[1].value"));
+  check((await ev("document.getElementById('lot1').value")) !== '' && (await ev("document.getElementById('v1').value")) !== '', '原粮品种和批次下拉可手动指定');
   check((await ev("document.getElementById('input1').value")) === '100' && (await ev("document.getElementById('used1').value")).indexOf('吨') >= 0, '单品种投放比例固定100%并自动计算扣减原粮');
   await checkNoOverflow('生产记录页');
   await shot('05_production_picked');
@@ -319,16 +332,29 @@ async function main() {
   check((await ev("document.getElementById('useSecond').checked")) === false, '生产页清空后第二组关闭');
 
   await fill('#finished_tons', '1');
+  await ev("(function(){var v=document.getElementById('v1'); v.value=''; v.dispatchEvent(new Event('change',{bubbles:true})); return true;})()");
   await click('#saveBtn');
   await waitToast('请完整填写第一组原粮领用', '生产第一组完整性校验');
-  check((await ev("document.getElementById('zy-modal').classList.contains('open')")) === false, '校验失败不保存');
+  check((await ev("!document.getElementById('zy-modal') || !document.getElementById('zy-modal').classList.contains('open')")) === true, '校验失败不保存');
 
-  await click('#pickLot1');
-  await waitFor("document.getElementById('zy-modal').classList.contains('open') && document.querySelectorAll('#lotPickerList .pick-item').length >= 1", '重新选择原粮批次');
-  await click('#lotPickerList .pick-item');
-  await sleep(150);
+  const pickedVariety2 = await ev(`(function(){
+    var v = document.getElementById('v1');
+    var lot = document.getElementById('lot1');
+    for (var i = 1; i < v.options.length; i++) {
+      v.value = v.options[i].value;
+      v.dispatchEvent(new Event('change', {bubbles:true}));
+      if (lot.options.length >= 2) return v.value;
+    }
+    return '';
+  })()`);
+  check(pickedVariety2 !== '', '重新选择有可用批次的品种');
+  await waitFor("document.getElementById('lot1').options.length >= 2", '重新加载原粮批次下拉');
+  await fill('#lot1', await ev("document.getElementById('lot1').options[1].value"));
   await fill('#finished_tons', '1');
   await click('#saveBtn');
+  await waitFor("document.getElementById('zy-modal').classList.contains('open') && document.getElementById('saveConfirmOk')", '生产保存确认弹窗');
+  check((await ev("document.getElementById('autoReportCheck') !== null")), '生产保存弹窗包含自动生成检验报告选项');
+  await click('#saveConfirmOk');
   await waitToast('生产记录已保存', '生产记录保存');
   check((await ev("document.getElementById('input1').value")) === '100' && (await ev("document.getElementById('batch_no').value")) === '', '生产保存后重置投放比例和自动批次号');
   check((await ev("document.getElementById('useSecond').checked")) === false && (await ev("document.getElementById('usage2').style.display")) === 'none', '生产保存后第二组关闭');
@@ -380,7 +406,7 @@ async function main() {
   await fill('.line-price', '12.5');
   await sleep(150);
   check((await ev("document.getElementById('summaryBox').textContent")).includes('2,500.00') &&
-        (await ev("document.getElementById('summaryBox').textContent")).includes('0.100'), '出库行重量和汇总金额更新正确');
+        (await ev("document.getElementById('summaryBox').textContent")).includes('0.10 吨'), '出库行重量和汇总金额更新正确');
   await click('#saveOrderBtn');
   await waitFor("document.getElementById('zy-modal').classList.contains('open') && document.getElementById('zy-modal-body').textContent.indexOf('出库单') >= 0", '出库保存成功弹出预览');
   const modalText = await ev("document.getElementById('zy-modal-body').textContent");

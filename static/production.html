@@ -10,14 +10,13 @@
 <div id="app-header"></div>
 <main class="container">
   <div class="card">
-    <div class="card-head"><h2>搜索产品</h2><span class="hint">按名称或规格筛选，用过的产品会自动记住，点一下按钮即可回填</span></div>
+    <div class="card-head"><h2>搜索产品</h2><span class="hint">按名称或规格筛选下方产品下拉框</span></div>
     <div class="form-grid cols-3">
       <div class="field"><label>产品名称关键词</label><input type="text" id="prodSearchName" placeholder="例如：稻花香"></div>
       <div class="field"><label>规格（kg）</label><input type="text" id="prodSearchSpec" placeholder="例如：10 或 5"></div>
       <div class="field"><label>&nbsp;</label><div class="form-actions" style="margin-top:0;"><button type="button" class="btn btn-primary" id="prodSearchBtn">搜索产品</button><button type="button" class="btn" id="prodSearchReset">重置</button></div></div>
     </div>
     <div class="form-actions" style="margin-top:8px;"><span class="hint" id="prodCountHint"></span></div>
-    <div class="form-actions" id="favoriteProducts" style="margin-top:4px;"></div>
   </div>
 
   <div class="card">
@@ -89,44 +88,7 @@
       return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
     }).join('');
 
-    var favoriteKey = 'zyerp_fav_' + currentUser.id;
-    function loadFavorites() {
-      try { return JSON.parse(localStorage.getItem(favoriteKey) || '[]') || []; } catch (e) { return []; }
-    }
-    function saveFavorites(list) {
-      try { localStorage.setItem(favoriteKey, JSON.stringify(list)); } catch (e) {}
-    }
     function escapeReg(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-    function syncFavoriteProducts() {
-      var name = document.getElementById('prodSearchName').value.trim();
-      var spec = document.getElementById('prodSearchSpec').value.trim();
-      if (!name && !spec) return;
-      var list = loadFavorites();
-      if (!list.some(function (f) { return f.name === name && f.spec === spec; })) {
-        list.unshift({ name: name, spec: spec });
-        saveFavorites(list.slice(0, 12));
-        renderFavoriteButtons();
-      }
-    }
-    function renderFavoriteButtons() {
-      var box = document.getElementById('favoriteProducts');
-      var list = loadFavorites();
-      if (!list.length) {
-        box.innerHTML = '<span class="hint">搜索框下方会自动记住用过的产品名和规格，点一下即可回填。</span>';
-        return;
-      }
-      box.innerHTML = list.map(function (f, i) {
-        return '<button type="button" class="btn btn-sm btn-ghost fav-prod" data-i="' + i + '">' + ZY.esc(f.name || '（不限名称）') + (f.spec ? ' ' + ZY.esc(f.spec) + 'kg' : '') + '</button>';
-      }).join(' ');
-      Array.prototype.forEach.call(box.querySelectorAll('.fav-prod'), function (btn) {
-        btn.addEventListener('click', function () {
-          var f = list[parseInt(btn.getAttribute('data-i'), 10)];
-          document.getElementById('prodSearchName').value = f.name || '';
-          document.getElementById('prodSearchSpec').value = f.spec || '';
-          filterProducts();
-        });
-      });
-    }
     function filterProducts() {
       var name = document.getElementById('prodSearchName').value.trim();
       var spec = document.getElementById('prodSearchSpec').value.trim();
@@ -144,15 +106,14 @@
       document.getElementById('prodCountHint').textContent = '匹配 ' + matched.length + ' 个产品';
       updateProductInfo();
     }
-    document.getElementById('prodSearchBtn').addEventListener('click', function () { filterProducts(); syncFavoriteProducts(); });
+    document.getElementById('prodSearchBtn').addEventListener('click', function () { filterProducts(); });
     document.getElementById('prodSearchReset').addEventListener('click', function () {
       document.getElementById('prodSearchName').value = '';
       document.getElementById('prodSearchSpec').value = '';
       filterProducts();
     });
-    document.getElementById('prodSearchSpec').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); syncFavoriteProducts(); } });
-    document.getElementById('prodSearchName').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); syncFavoriteProducts(); } });
-    renderFavoriteButtons();
+    document.getElementById('prodSearchSpec').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); } });
+    document.getElementById('prodSearchName').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filterProducts(); } });
     filterProducts();
 
     function updateProductInfo() {
