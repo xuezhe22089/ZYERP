@@ -111,6 +111,7 @@ from PyQt5.QtWidgets import QApplication, QDialog, QSystemTrayIcon
 
 from desktop.api_client import ApiClient
 from desktop.app_identity import (
+    activate_existing_window,
     activate_window,
     configure_application,
     configure_windows_app_id,
@@ -330,9 +331,6 @@ def _setup_tray(ctx):
 
 
 def run(argv=None):
-    from security import require_certificate
-    if not require_certificate(message_box=True):
-        return 1
     raw_argv = list(sys.argv if argv is None else [sys.argv[0]] + list(argv))
     background = "--background" in raw_argv
     qt_argv = [item for item in raw_argv if item != "--background"]
@@ -341,14 +339,45 @@ def run(argv=None):
     if os.environ.get("ZYERP_DISABLE_SINGLE_INSTANCE") != "1":
         ensure_application(qt_argv)
         guard = SingleInstanceGuard()
-        if guard.notify_existing(show=not background):
+        primary = guard.acquire_mutex()
+        if not primary:
+            # 已有新版本实例持有互斥体：通知唤醒后立刻退出，绝不创建第二个窗口。
+            guard.notify_existing(show=not background, wait_ms=2500)
+            if not background:
+                try:
+                    activate_existing_window(show=True)
+                except Exception:
+                    pass
+            guard.close()
             return 0
-        if not guard.listen():
-            try:
-                sys.stderr.write("单实例监听失败，继续启动\n")
-            except Exception:
-                pass
-            guard = None
+        # 兼容 1.3.4 等只监听管道、没有互斥体的实例。
+        if guard.notify_existing(show=not background, wait_ms=0):
+            if not background:
+                try:
+                    activate_existing_window(show=True)
+                except Exception:
+                    pass
+            guard.close()
+            return 0
+        # 兼容更早版本或残留桌面窗口：直接恢复已有窗口并退出。
+        try:
+            legacy_found = activate_existing_window(show=not background)
+        except Exception:
+            legacy_found = False
+        if legacy_found:
+            guard.close()
+            return 0
+    from security import require_certificate
+    if not require_certificate(message_box=True):
+        if guard is not None:
+            guard.close()
+        return 1
+    if guard is not None and not guard.listen():
+        try:
+            sys.stderr.write("单实例监听失败，继续保留互斥体运行\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
     ctx = build_context(qt_argv)
     ctx.background = background
     if guard is not None:

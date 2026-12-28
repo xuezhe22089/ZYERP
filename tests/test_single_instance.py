@@ -41,6 +41,9 @@ def main():
     first = SingleInstanceGuard(name)
     second = SingleInstanceGuard(name)
     try:
+        assert first.acquire_mutex() is True, "第一次实例应取得互斥体"
+        if os.name == "nt":
+            assert second.acquire_mutex() is False, "第二次实例不应再次取得互斥体"
         assert first.listen() is True, "第一次实例监听失败"
         assert second.notify_existing(show=False) is True, "第二次后台启动应识别已有实例"
         pump(app, 0.2)
@@ -50,6 +53,8 @@ def main():
         assert first.take_pending_activate() is True, "第二次双击没有触发唤醒"
         first.close()
         assert second.notify_existing(show=True) is False, "关闭监听后不应再识别到实例"
+        if os.name == "nt":
+            assert second.acquire_mutex() is True, "主实例关闭后应能取得互斥体"
         assert first.listen() is True, "关闭后应能重新监听"
     finally:
         first.close()

@@ -29,7 +29,7 @@ ZYERP 自签名证书导入说明
 四、验证是否生效
 右键安装包，属性，数字签名，应显示发布者“光辉龙鑫电脑”，详细信息显示“此数字签名正常”。
 也可以在 PowerShell 执行：
-Get-AuthenticodeSignature "ZYERP_Setup_1.3.4.exe"
+Get-AuthenticodeSignature "ZYERP_Setup_1.3.5.exe"
 状态显示 Valid 表示已生效。
 
 五、清除证书
