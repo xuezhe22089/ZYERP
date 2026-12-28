@@ -28,6 +28,7 @@ LANG_FILE = os.path.join(ROOT, "tools", "installer", "ChineseSimplified.isl")
 ICON_FILE = os.path.join(ROOT, "tools", "installer", "ZYERP.ico")
 ISS_FILE = os.path.join(ROOT, "tools", "installer", "ZYERP.iss")
 README_SRC = os.path.join(ROOT, "tools", "installer", "使用说明_正式版.txt")
+VALIDATE_CERT_SCRIPT = os.path.join(ROOT, "tools", "installer", "validate_cert.ps1")
 SIGN_CER = os.path.join(ROOT, "tools", "installer", "ZYERP-CodeSign.cer")
 DOWNLOADS_DIR = os.path.join(PORTABLE, "static", "downloads")
 
@@ -120,7 +121,7 @@ def main():
 
     if not args.skip_sync_check:
         _check_sync()
-    for path in (LANG_FILE, ICON_FILE, ISS_FILE, README_SRC):
+    for path in (LANG_FILE, ICON_FILE, ISS_FILE, README_SRC, VALIDATE_CERT_SCRIPT):
         if not os.path.isfile(path):
             raise SystemExit("缺少安装包构建文件：" + path)
     iscc = _find_iscc()

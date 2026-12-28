@@ -62,6 +62,7 @@ Name: "chinesesimplified"; MessagesFile: "{#LanguageFile}"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: checkedonce
 
 [Files]
+Source: "validate_cert.ps1"; Flags: dontcopy noencryption
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#IconFile}"; DestDir: "{app}"; DestName: "ZYERP.ico"; Flags: ignoreversion
 
@@ -74,6 +75,26 @@ Name: "{autodesktop}\志盈米业 ERP"; Filename: "{app}\ZYERP.exe"; WorkingDir:
 Filename: "{app}\ZYERP.exe"; WorkingDir: "{app}"; Description: "立即启动志盈米业 ERP"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function CertificateIsValid(Thumb: String): Boolean;
+var
+  PowerShell, ScriptFile: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  try
+    ExtractTemporaryFile('validate_cert.ps1');
+  except
+    Exit;
+  end;
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  ScriptFile := ExpandConstant('{tmp}\validate_cert.ps1');
+  if not FileExists(PowerShell) then
+    Exit;
+  if not Exec(PowerShell, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptFile + '" -Thumbprint ' + Thumb, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Exit;
+  Result := (ResultCode = 0);
+end;
+
 function InitializeSetup(): Boolean;
 var
   Thumb: String;
@@ -82,7 +103,7 @@ begin
   Thumb := '{#SignThumbprint}';
   if Thumb <> '' then
   begin
-    if not RegKeyExists(HKCU, 'Software\Microsoft\SystemCertificates\Root\Certificates\' + Thumb) then
+    if not CertificateIsValid(Thumb) then
     begin
       SuppressibleMsgBox('没有安装证书', mbError, MB_OK, IDOK);
       Result := False;

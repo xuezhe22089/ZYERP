@@ -270,6 +270,9 @@ def free_port(start=8311, end=8399):
 
 def start_server():
     global BASE_URL, SERVER_PROC, SERVER_LOG
+    import security
+    if not security.certificate_installed():
+        raise RuntimeError("当前电脑没有安装有效的 ZYERP 证书，请先运行 tools\\installer\\导入证书.bat")
     port = free_port()
     BASE_URL = "http://127.0.0.1:%d" % port
     env = os.environ.copy()
@@ -277,7 +280,6 @@ def start_server():
     env["PYTHONUTF8"] = "1"
     env["ZYERP_PORT"] = str(port)
     env["QT_QPA_PLATFORM"] = "offscreen"
-    env["ZYERP_SKIP_CERT_CHECK"] = "1"
     SERVER_LOG = open(os.path.join(EVID_DIR, "server.log"), "wb")
     SERVER_PROC = subprocess.Popen(
         [sys.executable, "run_server.py", "--no-browser"],
