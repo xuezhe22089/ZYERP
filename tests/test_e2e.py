@@ -207,7 +207,7 @@ def main():
     ticket_html = content.decode("utf-8")
     check(
         status == 200 and "入库检斤单" in ticket_html and "测试农户" in ticket_html
-        and "/static/seal.png" in ticket_html and "window.print" in ticket_html
+        and "data:image/png;base64," in ticket_html and "window.print" in ticket_html
         and "地址：" not in ticket_html,
         "原粮入库检斤单网页打印页含原表版式和印章且不显示地址",
     )

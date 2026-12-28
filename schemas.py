@@ -104,9 +104,6 @@ class ProductionIn(BaseModel):
     production_date: str = ""
     batch_no: str = ""
     quality_manager: str = ""
-    eagle_mark: Optional[bool] = None
-    standard: Optional[str] = None
-    quality_grade: Optional[str] = None
     finished_tons: float = Field(gt=0)
     remark: str = ""
     usages: List[UsageIn] = Field(default_factory=list)

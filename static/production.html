@@ -28,9 +28,6 @@
         <div class="field"><label>产品名称</label><select id="product_id" required></select></div>
         <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动生成生产日期-1（同日期依次递增）"></div>
         <div class="field"><label>成品数量（吨）</label><input type="number" id="finished_tons" step="0.001" min="0" required></div>
-        <div class="field"><label>执行标准</label><select id="standard"></select></div>
-        <div class="field"><label>质量等级</label><input type="text" id="quality_grade" value="优质一等" readonly title="质量等级跟随执行标准，在系统管理→执行标准统一维护"></div>
-        <div class="field checkbox-line"><label><input type="checkbox" id="eagle_mark"> 使用鹰标</label></div>
         <div class="field"><label>质检员</label><input type="text" id="quality_manager"></div>
       </div>
       <div class="calc-box" id="productInfo">请选择产品</div>
@@ -87,13 +84,6 @@
     document.getElementById('quality_manager').value = settings.default_quality_manager || '';
 
     var products = await ZY.api('/api/products');
-    var standards = await ZY.api('/api/standards');
-    var stdSel = document.getElementById('standard');
-    stdSel.innerHTML = standards.map(function (s) {
-      return '<option value="' + ZY.esc(s.name) + '">' + ZY.esc(s.name) + '</option>';
-    }).join('');
-    var standardGradeMap = {};
-    standards.forEach(function (s) { standardGradeMap[s.name] = s.quality_grade || ''; });
     var pSel = document.getElementById('product_id');
     pSel.innerHTML = '<option value="">请选择产品</option>' + products.map(function (p) {
       return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
@@ -168,48 +158,12 @@
     function updateProductInfo() {
       var info = document.getElementById('productInfo');
       var p = products.find(function (x) { return String(x.id) === pSel.value; });
-      if (!p) { info.textContent = '请选择产品'; return; }
+      if (!p) { info.textContent = '请选择产品，执行标准、鹰标和质量等级将按产品资料自动带出'; return; }
       info.textContent = '当前产品：' + p.name + '　规格：' + p.spec_kg + ' kg（' + p.spec_jin + ' 斤）' +
         '　执行标准：' + (p.standard || '') + '　鹰标：' + (p.eagle_mark ? '是' : '否') +
         '　等级：' + (p.quality_grade || '');
     }
-    function gradeForStandard(std) {
-      if (standardGradeMap[std]) return standardGradeMap[std];
-      var text = String(std || '').toUpperCase().replace(/\s+/g, '');
-      if (text.indexOf('19266') >= 0) return '优质一等';
-      if (text.indexOf('1354') >= 0) return '一级';
-      return '';
-    }
-    stdSel.addEventListener('change', function () {
-      var grade = gradeForStandard(stdSel.value);
-      if (grade) document.getElementById('quality_grade').value = grade;
-    });
-    pSel.addEventListener('change', function () {
-      var p = products.find(function (x) { return String(x.id) === pSel.value; });
-      updateProductInfo();
-      if (!p) return;
-      if (p.standard && !Array.prototype.some.call(stdSel.options, function (o) { return o.value === p.standard; })) {
-        var matchedStd = '';
-        var pNorm = String(p.standard || '').toUpperCase().replace(/\s+/g, '');
-        Array.prototype.some.call(stdSel.options, function (o) {
-          var oNorm = String(o.value || '').toUpperCase().replace(/\s+/g, '');
-          if ((pNorm.indexOf('19266') >= 0 && oNorm.indexOf('19266') >= 0) ||
-              (pNorm.indexOf('1354') >= 0 && oNorm.indexOf('1354') >= 0)) {
-            matchedStd = o.value;
-            return true;
-          }
-          return false;
-        });
-        if (matchedStd) {
-          p.standard = matchedStd;
-        } else {
-          stdSel.insertAdjacentHTML('beforeend', '<option value="' + ZY.esc(p.standard) + '">' + ZY.esc(p.standard) + '</option>');
-        }
-      }
-      stdSel.value = p.standard || '';
-      document.getElementById('eagle_mark').checked = !!p.eagle_mark;
-      document.getElementById('quality_grade').value = gradeForStandard(stdSel.value) || p.quality_grade || '优质一等';
-    });
+    pSel.addEventListener('change', updateProductInfo);
 
     var varieties = await ZY.api('/api/raw-varieties');
     var lots = await ZY.api('/api/raw/lots?only_available=1');
@@ -348,11 +302,15 @@
         var bizStatus = r.business_status || '正常';
         var pending = pendingMap[String(r.id)];
         if (pending) bizStatus = '待审批冻结';
-        var opHtml = '-';
-        if (currentUser.role === '生产员') {
-          if (pending) opHtml = '<span class="badge badge-muted">待审批</span>';
-          else if (bizStatus === '正常') opHtml = '<button type="button" class="btn btn-sm btn-danger prod-scrap-apply" data-id="' + r.id + '">申请处理</button>';
+        var opParts = [];
+        if (bizStatus === '正常') {
+          opParts.push('<a class="btn btn-sm" href="/print/production/' + r.id + '" target="_blank">打印</a>');
         }
+        if (currentUser.role === '生产员') {
+          if (pending) opParts.push('<span class="badge badge-muted">待审批</span>');
+          else if (bizStatus === '正常') opParts.push('<button type="button" class="btn btn-sm btn-danger prod-scrap-apply" data-id="' + r.id + '">申请处理</button>');
+        }
+        var opHtml = opParts.join(' ') || '-';
         html += '<tr><td>' + r.seq + '</td><td><b>' + ZY.esc(r.batch_no) + '</b></td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
           '<td class="num">' + r.spec_kg + 'kg</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
           '<td class="num"><b>' + ZY.tons(r.finished_tons) + '</b></td><td>' + (rawText || '-') + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td class="hint">' + ZY.esc(r.created_at) + '</td>' +
@@ -420,7 +378,7 @@
         '产品：' + ZY.esc(product ? product.name : ''),
         '生产日期：' + ZY.esc(payload.production_date),
         '成品数量：' + ZY.tons(payload.finished_tons) + ' 吨',
-        '执行标准：' + ZY.esc(payload.standard) + '（' + ZY.esc(payload.quality_grade) + '）'
+        '执行标准：' + ZY.esc(product ? product.standard : '') + '（' + ZY.esc(product ? product.quality_grade : '') + '）'
       ];
       payload.usages.forEach(function (u, i) {
         var lotText = i === 0 ? selectedLotText(lot1) : selectedLotText(lot2);
@@ -496,9 +454,6 @@
         production_date: document.getElementById('production_date').value,
         batch_no: document.getElementById('batch_no').value.trim(),
         quality_manager: document.getElementById('quality_manager').value.trim(),
-        eagle_mark: document.getElementById('eagle_mark').checked,
-        standard: document.getElementById('standard').value,
-        quality_grade: document.getElementById('quality_grade').value.trim(),
         finished_tons: ZY.num(document.getElementById('finished_tons').value),
         remark: document.getElementById('remark').value.trim(),
         usages: usages

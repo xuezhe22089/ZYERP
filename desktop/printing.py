@@ -1,6 +1,5 @@
-"""桌面端打印预览：生成 HTML 文件并用 Microsoft Edge 打开打印预览。"""
+"""桌面端打印预览：直接打开网页端打印页返回的 HTML，不再维护桌面打印模板。"""
 
-import html as html_lib
 import re
 import subprocess
 import sys
@@ -36,53 +35,8 @@ def find_edge():
     return None
 
 
-def _inject_edge_preview_chrome(html, title):
-    """给打印 HTML 注入顶部操作条和自动打开 Edge 打印预览的脚本。"""
-    title_text = html_lib.escape(str(title or "打印预览"))
-    style = (
-        "<style>"
-        ".zyerp-edge-toolbar { position: sticky; top: 0; z-index: 99999; display: flex; "
-        "align-items: center; justify-content: center; gap: 10px; padding: 10px 14px; "
-        "background: #f3f4f6; border-bottom: 1px solid #d1d5db; color: #111827; "
-        "font-family: 'Microsoft YaHei', sans-serif; font-size: 13px; }"
-        ".zyerp-edge-toolbar button { padding: 6px 16px; border: 1px solid #007aff; "
-        "border-radius: 6px; background: #007aff; color: #fff; cursor: pointer; font-size: 13px; }"
-        ".zyerp-edge-toolbar .hint { color: #4b5563; }"
-        "@media print { .zyerp-edge-toolbar { display: none !important; } }"
-        "</style>"
-    )
-    toolbar = (
-        '<div class="zyerp-edge-toolbar">'
-        '<span class="hint">%s</span>'
-        '<button type="button" onclick="window.print()">打印 / 另存为 PDF</button>'
-        "</div>"
-    ) % title_text
-    script = (
-        "<script>"
-        "window.addEventListener('load', function () {"
-        "  setTimeout(function () { try { window.print(); } catch (e) {} }, 400);"
-        "});"
-        "</script>"
-    )
-    result = html or ""
-    if re.search(r"</head>", result, re.I):
-        result = re.sub(r"</head>", style + "</head>", result, count=1, flags=re.I)
-    else:
-        result = style + result
-    body_match = re.search(r"<body[^>]*>", result, re.I)
-    if body_match:
-        result = result[:body_match.end()] + toolbar + result[body_match.end():]
-    else:
-        result = toolbar + result
-    if re.search(r"</body>", result, re.I):
-        result = re.sub(r"</body>", script + "</body>", result, count=1, flags=re.I)
-    else:
-        result += script
-    return result
-
-
-def write_edge_preview_file(html, title="打印预览"):
-    """写入供 Edge 打开的本地 HTML 文件并返回绝对路径。"""
+def write_preview_file(html, title="打印预览"):
+    """把网页端返回的完整 HTML 写入本地临时文件并返回绝对路径。"""
     preview_dir = Path(tempfile.gettempdir()) / "zyerp_edge_preview"
     preview_dir.mkdir(parents=True, exist_ok=True)
     safe_title = re.sub(r'[\\/:*?"<>|]+', "_", str(title or "预览")).strip() or "预览"
@@ -92,17 +46,13 @@ def write_edge_preview_file(html, title="打印预览"):
         int(time.time() * 1000) % 1000,
     )
     path = preview_dir / filename
-    path.write_text(_inject_edge_preview_chrome(html, title), encoding="utf-8")
+    path.write_text(html or "", encoding="utf-8")
     return str(path)
 
 
-def preview_html(parent=None, html="", title="打印预览"):
-    """用 Microsoft Edge 打开本地打印预览页。
-
-    返回打开的文件路径；找不到 Edge 或启动失败时返回 None。
-    为兼容现有调用方，parent 参数保留但不再弹出 Qt 原生预览窗口。
-    """
-    path = write_edge_preview_file(html, title)
+def open_html_preview(html, title="打印预览"):
+    """用 Microsoft Edge 打开服务端返回的网页打印页 HTML，返回本地文件路径。"""
+    path = write_preview_file(html, title)
     edge = find_edge()
     try:
         if edge:
@@ -118,9 +68,17 @@ def preview_html(parent=None, html="", title="打印预览"):
             import os
             os.startfile(path)
             return path
-    except Exception:
-        return None
-    return None
+    except Exception as exc:
+        raise RuntimeError("无法打开 Microsoft Edge：%s" % exc)
+    raise RuntimeError("未找到 Microsoft Edge，无法打开打印预览")
+
+
+def open_web_print(api, path, title="打印预览", params=None):
+    """从网页端打印接口获取完整 HTML，再用 Edge 打开。"""
+    html = api.get_html(path, params=params)
+    if not html or not html.strip():
+        raise RuntimeError("网页打印页面内容为空")
+    return open_html_preview(html, title)
 
 
 def render_html_pixmap(html, width=760, height=1075):

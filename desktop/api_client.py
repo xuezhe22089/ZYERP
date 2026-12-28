@@ -115,6 +115,11 @@ class ApiClient(object):
     def get(self, path, params=None):
         return self.request("GET", path, params=params)
 
+    def get_html(self, path, params=None):
+        """请求网页端打印页面，返回完整 HTML 文本。"""
+        raw_body, _resp = self._request_raw("GET", path, params=params)
+        return raw_body.decode("utf-8", errors="replace")
+
     def post(self, path, data=None):
         return self.request("POST", path, data=data)
 

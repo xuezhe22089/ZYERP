@@ -109,7 +109,6 @@ def main():
     webbrowser.open_new_tab = _blocked
 
     import desktop.app as dapp
-    import print_screenshot
     from desktop.api_client import ApiError
     from desktop import printing
     from desktop.widgets import dialogs as _dlg
@@ -120,19 +119,34 @@ def main():
     _dlg.confirm = lambda *a, **k: True
     _dlg.prompt_text = lambda *a, **k: ""
 
+    def capture_web_print(fn):
+        captured = []
+        original = printing.open_html_preview
+
+        def _fake(html, title="打印预览"):
+            captured.append((title, html))
+            return ""
+
+        printing.open_html_preview = _fake
+        try:
+            fn()
+        finally:
+            printing.open_html_preview = original
+        return captured
+
     ctx = dapp.build_context([], start_server=True, port=port)
     try:
         check(ctx.server_owned is True, "桌面进程内自行拉起本地服务（端口 %d）" % port)
         health = ctx.api.get("/api/health")
         check(health.get("ok") is True and health.get("app") == "zyerp", "/api/health 返回 zyerp 2.x 健康信息")
-        check(health.get("version") == "1.3", "/api/health 返回 version 1.3")
+        check(health.get("version") == "1.3.1", "/api/health 返回 version 1.3.1")
         check("run_server" not in sys.modules, "桌面端未 import run_server")
 
         user = ctx.api.login("admin", "admin123")
         check(user.get("role") == "管理员", "ApiClient 登录管理员成功")
         from desktop.login_dialog import LoginDialog
         login_dialog = LoginDialog(ctx.api)
-        check(login_dialog.version_label.text() == "版本号：1.3", "桌面登录窗口显示版本号 1.3")
+        check(login_dialog.version_label.text() == "版本号：1.3.1", "桌面登录窗口显示版本号 1.3.1")
         login_dialog.deleteLater()
 
         win = dapp.open_main_window(ctx)
@@ -212,8 +226,15 @@ def main():
         win.resize(1440, 900)
         ctx.app.processEvents()
         ctx.app.processEvents()
-        html = inb.build_print_html()
-        check("检斤单" in html and ("张农户" in html or "李农户" in html) and "地址：" not in html, "入库页可生成不含地址的检斤单打印 HTML")
+        ticket_print_id = t2.get("ticket_id")
+        html = ctx.api.get_html("/print/inbound/%d" % ticket_print_id)
+        check("检斤单" in html and "李农户" in html and "data:image/png;base64," in html and "地址：" not in html,
+              "网页端检斤单打印 HTML 含内嵌印章、不含地址")
+        captured_inb = capture_web_print(
+            lambda: inb._on_detail_action({"id": ticket_print_id, "voided": 0}, "print_action")
+        )
+        check(len(captured_inb) == 1 and captured_inb[0][1] == html,
+              "电脑端入库打印操作直接使用网页端打印页 HTML")
         pix = printing.render_html_pixmap(html)
         check(not pix.isNull(), "检斤单 HTML 可在 Qt 中渲染为打印图像")
         check(
@@ -221,8 +242,8 @@ def main():
             and inb.detail_columns[1]["key"] == "screenshot_action",
             "入库明细操作列在打印右侧增加截图",
         )
-        if print_screenshot.find_edge():
-            inb._on_detail_action(inb.tickets[0], "screenshot_action")
+        if printing.find_edge():
+            inb._on_detail_action({"id": ticket_print_id, "voided": 0}, "screenshot_action")
             ctx.app.processEvents()
             shot = QApplication.clipboard().image()
             check(
@@ -430,6 +451,27 @@ def main():
         lot_id = lot["id"]
         prod_page.refresh()
         check(len(prod_page.bottom_tabs()) == 2, "生产页底部两个明细标签")
+        prod_row = next(
+            (i for i, r in enumerate(prod_page.productions)
+             if r.get("id") == p1.get("production_id")), 0
+        )
+        if prod_page.productions:
+            prod_page.production_table.selectRow(prod_row)
+        ctx.app.processEvents()
+        prod_print_html = ctx.api.get_html("/print/production/%d" % p1["production_id"])
+        check(
+            "生产记录单" in prod_print_html and p1["batch_no"] in prod_print_html
+            and "五常稻花香2号" in prod_print_html and "原粮领用" in prod_print_html
+            and "扣减原粮" in prod_print_html and "window.print" in prod_print_html,
+            "网页端生产记录打印页含批次、产品与原粮领用",
+        )
+        captured_prod = capture_web_print(lambda: prod_page.on_print_preview())
+        check(
+            len(captured_prod) == 1 and captured_prod[0][1] == prod_print_html,
+            "电脑端生产记录打印预览直接使用网页端打印页 HTML",
+        )
+        check("/print/production/" in read_source("static/production.html"),
+              "网页端生产记录列表提供打印入口")
 
         # ---------------- 出库销售：待检拦截 ----------------
         out = pages["outbound"]
@@ -489,15 +531,28 @@ def main():
         flots = ctx.api.get("/api/finished-lots", params={"only_available": 1})
         lot = [f for f in flots if f["id"] == lot_id][0]
         check(lot["inspection_status"] == "合格" and lot["latest_report_id"] == report_id, "成品批次状态联动为合格且指向最新报告")
-        rhtml = insp.build_report_print_html({"report": rep_obj, "items": ctx.api.get("/api/inspection-reports/%d" % report_id)["items"]})
-        check("出厂检验报告" in rhtml and "直链淀粉" in rhtml and rep_obj["report_no"] in rhtml and "10kg" in rhtml, "出厂检验报告打印 HTML 含抬头、12 项、规格与报告编号")
+        rhtml = ctx.api.get_html("/print/inspection/%d" % report_id)
+        check("出厂检验报告" in rhtml and "直链淀粉" in rhtml and rep_obj["report_no"] in rhtml and "10kg" in rhtml, "出厂检验报告网页打印 HTML 含抬头、12 项、规格与报告编号")
         check(
             "GB/T19266-2024" in rhtml and "优质一等" in rhtml and "2kg" in rhtml and "检验依据" not in rhtml,
-            "出厂检验报告打印 HTML 使用完整执行标准、优质一等与固定抽样数量且无检验依据",
+            "出厂检验报告网页打印 HTML 使用完整执行标准、优质一等与固定抽样数量且无检验依据",
         )
-        check("负责人（批准人）" in rhtml and "签发日期：" in rhtml, "出厂检验报告打印 HTML 保留负责人与签发日期落款行")
+        check("负责人（批准人）" in rhtml and "签发日期：" in rhtml, "出厂检验报告网页打印 HTML 保留负责人与签发日期落款行")
         pix2 = printing.render_html_pixmap(rhtml)
         check(not pix2.isNull(), "出厂检验报告 HTML 可在 Qt 中渲染为打印图像")
+        check(not hasattr(insp, "inspection_preview") and not hasattr(insp, "build_report_print_html")
+              and not hasattr(insp, "build_inspection_print_html"),
+              "出厂检验页已移除本地打印模板与内嵌预览控件")
+        check(bool(insp._records), "出厂检验页已加载进货查验记录")
+        if insp._records:
+            record_row = insp.records_table.selected_row() or insp._records[0]
+            record_html = ctx.api.get_html("/print/inspection-record/%d" % record_row["id"])
+            captured_record = capture_web_print(lambda: insp._preview_record())
+            check(
+                len(captured_record) == 1 and captured_record[0][1] == record_html
+                and "进货查验记录" in captured_record[0][1],
+                "电脑端进货查验记录打印预览直接使用网页端打印页 HTML",
+            )
 
         # 报告列表支持勾选、单击选中和批量导出
         insp._refresh_reports()
@@ -518,6 +573,14 @@ def main():
         ctx.app.processEvents()
         check(bool(insp._current_report and (insp._current_report.get("report") or {}).get("id")),
               "单击报告列表行即可加载为当前报告")
+        current_report_id = (insp._current_report.get("report") or {}).get("id")
+        if current_report_id:
+            current_report_html = ctx.api.get_html("/print/inspection/%d" % current_report_id)
+            captured_report = capture_web_print(lambda: insp.on_print_preview())
+            check(
+                len(captured_report) == 1 and captured_report[0][1] == current_report_html,
+                "电脑端出厂检验报告打印预览直接使用网页端打印页 HTML",
+            )
         check(hasattr(insp, "btn_export_checked_reports") and hasattr(insp, "btn_export_all_reports"),
               "电脑端报告列表提供导出勾选和导出全部入口")
         check(dict(win.MODULES).get("inspection") == "出厂检验中心",
@@ -584,29 +647,33 @@ def main():
         sales = ctx.api.get("/api/sales")
         check(len(sales) == 1 and sales[0].get("inspection_report_id") == report_id and sales[0].get("finished_lot_id") == lot_id,
               "销售记录关联成品批次与检验报告")
-        ohtml = out.build_print_html(order)
+        ohtml = ctx.api.get_html("/print/%d" % order["id"])
         check("出库单" in ohtml and "测试购货企业" in ohtml and order["order_no"] in ohtml and "五常稻花香2号" in ohtml,
-              "出库单打印 HTML 含抬头、企业、单号与明细产品")
+              "网页端出库单打印 HTML 含抬头、企业、单号与明细产品")
         check(
             "margin: 4mm 10mm 12mm" in ohtml
-            and "width:19.5%" in ohtml
+            and "width:19.5%" in ohtml and "width:19%" in ohtml and "width:23%" in ohtml and "width:28%" in ohtml
             and "日期" not in ohtml
             and ohtml.index("销售地区") < ohtml.index("企业名称") < ohtml.index("出库单号"),
-            "电脑端出库单打印上边距 4mm、单行展示销售地区/企业名称/出库单号且不显示日期",
+            "网页端出库单打印上边距 4mm、单行展示销售地区/企业名称/出库单号且不显示日期",
         )
         check(any(c.get("key") == "print_action" for c in out.orders_table._columns),
               "电脑端出库单列表包含打印操作列")
-        import desktop.printing as dprinting
-        captured_print_html = []
-        orig_preview_html = dprinting.preview_html
-        dprinting.preview_html = lambda parent, html, title: captured_print_html.append(html)
-        try:
-            out._on_orders_action({"id": order["id"], "voided": 0}, "print_action")
-        finally:
-            dprinting.preview_html = orig_preview_html
-        check(captured_print_html and "margin: 4mm 10mm 12mm" in captured_print_html[0]
+        check(not hasattr(out, "build_print_html") and not hasattr(out, "_build_current_order_dict"),
+              "电脑端出库单已移除本地打印模板与草稿拼装")
+        web_print_raw = ctx.api.request("GET", "/print/%d?autoprint=1" % order["id"], raw=True).decode("utf-8")
+        captured_print_html = [
+            html for _title, html in capture_web_print(
+                lambda: out._on_orders_action({"id": order["id"], "voided": 0}, "print_action")
+            )
+        ]
+        check(captured_print_html and captured_print_html[0] == web_print_raw
+              and "margin: 4mm 10mm 12mm" in captured_print_html[0]
               and "五常稻花香2号" in captured_print_html[0] and "日期" not in captured_print_html[0],
-              "电脑端出库单列表打印按钮直接生成新版打印页")
+              "电脑端出库单列表打印按钮通过网页端打印路由获取同版 HTML 并自动调起打印")
+        captured_preview = capture_web_print(lambda: out.on_print_preview())
+        check(len(captured_preview) == 1 and captured_preview[0][1] == ohtml,
+              "电脑端出库单打印预览按钮使用网页端打印页 HTML")
         import excel_export
         print_order_data = detail.get("order") or dict(detail)
         print_order_data["items"] = d_items
@@ -620,7 +687,6 @@ def main():
         check('width:19.5%' in web_ohtml and "window.print()" in web_ohtml
               and '<script>window.addEventListener("load"' in web_ohtml,
               "网页出库单打印保留明细列宽并自动调起打印")
-        web_print_raw = ctx.api.request("GET", "/print/%d?autoprint=1" % order["id"], raw=True).decode("utf-8")
         check(order["order_no"] in web_print_raw and "日期" not in web_print_raw
               and "window.addEventListener(\"load\"" in web_print_raw,
               "网页端出库单打印路由返回新版自动打印页面")

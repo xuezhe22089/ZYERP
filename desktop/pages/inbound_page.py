@@ -22,8 +22,6 @@ from .. import printing
 from .. import theme
 from .. import split_calc
 from ..api_client import ApiError
-import excel_export
-import print_screenshot
 
 
 def _to_float(value):
@@ -1275,14 +1273,27 @@ class InboundPage(BasePage):
             return self.tickets[0]
         return None
 
-    def build_print_html(self, ticket=None):
+    def _open_ticket_print(self, ticket):
         ticket = ticket or self._selected_ticket() or {}
-        company = self.settings.get("company_name", "五常市志盈米业有限公司")
-        return excel_export.render_print_ticket(ticket, company, for_web=False)
+        ticket_id = ticket.get("id")
+        if not ticket_id:
+            dialogs.warn(self, "请先选择已保存的检斤单")
+            return
+        try:
+            printing.open_web_print(
+                self.api, "/print/inbound/%d" % int(ticket_id), "检斤单打印预览"
+            )
+        except ApiError as exc:
+            dialogs.error(self, "打印失败：%s" % exc.message, "打印失败")
+        except Exception as exc:
+            dialogs.error(self, "打印失败：%s" % exc, "打印失败")
 
     def on_print_preview(self):
-        html = self.build_print_html()
-        printing.preview_html(self, html, "检斤单打印预览")
+        ticket = self._selected_ticket()
+        if not ticket:
+            dialogs.warn(self, "请先选择已保存的检斤单")
+            return
+        self._open_ticket_print(ticket)
 
     def _is_admin(self):
         return (self.api.user or {}).get("role") == "管理员"
@@ -1294,8 +1305,7 @@ class InboundPage(BasePage):
             dialogs.warn(self, "该检斤单已作废，不能打印或截图")
             return
         if key == "print_action":
-            html = self.build_print_html(row)
-            printing.preview_html(self, html, "检斤单打印预览")
+            self._open_ticket_print(row)
             return
         if key == "screenshot_action":
             self._copy_ticket_screenshot(row)
@@ -1433,8 +1443,12 @@ class InboundPage(BasePage):
     def _copy_ticket_screenshot(self, row):
         try:
             ticket = row or self._selected_ticket() or {}
-            company = self.settings.get("company_name", "五常市志盈米业有限公司")
-            png = print_screenshot.ticket_preview_png(ticket, company)
+            ticket_id = ticket.get("id")
+            if not ticket_id:
+                raise RuntimeError("该检斤单不存在")
+            png = self.api.request(
+                "GET", "/api/raw/inbound/%d/screenshot" % int(ticket_id), raw=True
+            )
             image = QImage()
             if not image.loadFromData(png, "PNG"):
                 raise RuntimeError("截图数据无效")

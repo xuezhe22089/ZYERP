@@ -344,6 +344,7 @@ def create_minimal_data(suite, admin):
         "ticket_no": ticket_no,
         "lot_id": lot_id,
         "batch_no": batch_no,
+        "production_id": production["production_id"],
         "finished_lot_id": finished_lot_id,
         "report_id": report_id,
         "report_no": report_no,
@@ -523,7 +524,7 @@ def run_print_pages(suite, admin, d):
             d["ticket_no"],
             "导出测试农户",
             d["variety_name"],
-            "/static/seal.png",
+            "data:image/png;base64,",
             "window.print",
         ],
     )
@@ -547,6 +548,19 @@ def run_print_pages(suite, admin, d):
             d["variety_name"],
             "导出测试农户",
             "同意入库",
+            "window.print",
+        ],
+    )
+    expect_html(
+        suite, admin, "/print/production/%d" % d["production_id"],
+        "/print/production/{record_id}",
+        [
+            "生产记录单",
+            d["batch_no"],
+            d["product_name"],
+            "原粮领用",
+            "扣减原粮",
+            "导出测试质检员",
             "window.print",
         ],
     )

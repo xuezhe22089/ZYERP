@@ -681,7 +681,7 @@ class OutboundPage(BasePage):
             if int(row.get("voided") or 0):
                 dialogs.warn(self, "该出库单已作废，不能打印")
                 return
-            self._print_order_by_id(row.get("id"))
+            self._print_order_by_id(row.get("id"), autoprint=True)
             return
         if key == "scrap_apply_action":
             role = (self.api.user or {}).get("role")
@@ -791,131 +791,27 @@ class OutboundPage(BasePage):
 
     # ---------------- 打印与导出 ----------------
 
-    def _print_order_by_id(self, order_id):
+    def _print_order_by_id(self, order_id, autoprint=False):
         if not order_id:
             dialogs.warn(self, "该出库单不存在")
             return
         try:
-            order = self.api.get("/api/orders/%d" % int(order_id))
+            params = {"autoprint": 1} if autoprint else None
+            printing.open_web_print(
+                self.api, "/print/%d" % int(order_id), "出库单打印预览", params=params
+            )
         except (ApiError, TypeError, ValueError) as exc:
-            dialogs.error(self, getattr(exc, "message", str(exc)))
-            return
-        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
-
-    def build_print_html(self, order=None):
-        """出库单 A4 纵向 HTML，对齐原表版式。"""
-        if order is None:
-            order = self._build_current_order_dict()
-        company = self._settings.get("company_name") or "五常市志盈米业有限公司"
-        items = order.get("items") or []
-        rows_html = ""
-        for i in range(ROW_COUNT):
-            if i < len(items):
-                it = items[i]
-                rows_html += (
-                    "<tr class=\"item-row\">"
-                    "<td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                    % (
-                        _esc(str(it.get("product_name") or "")),
-                        _esc(_fmt_qty(it.get("spec_jin"))),
-                        _esc(_fmt_qty(it.get("bags"))),
-                        _esc(_fmt_weight(it.get("weight_tons"))),
-                        _esc(_fmt_qty(it.get("unit_price"))),
-                        _esc(_fmt_money(it.get("amount"))),
-                        _esc(str(it.get("remark") or "")),
-                    )
-                )
-            else:
-                rows_html += (
-                    '<tr class="item-row"><td></td><td></td><td></td><td></td>'
-                    '<td></td><td></td><td></td></tr>'
-                )
-
-        title = "%s（出库单）" % company
-        return """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>%s</title>
-<style>
-@page { size: A4 portrait; margin: 4mm 10mm 12mm; }
-body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 11pt; }
-h1 { text-align: center; font-size: 16pt; margin: 0 0 6pt; }
-table.form { width: 100%%; border-collapse: collapse; table-layout: fixed; }
-table.form td, table.form th { border: 1px solid #000; padding: 2px 2px; text-align: center; height: 24px; white-space: nowrap; overflow: hidden; }
-table.form tr.head-row th { font-weight: 700; font-size: 10pt; }
-table.form td.left, table.form th.left { text-align: left; }
-.meta td { border: 0; height: 24px; }
-.meta td.lbl { font-weight: 700; }
-.sign td { border: 0; height: 26px; }
-</style></head>
-<body>
-<h1>%s</h1>
-<table class="form meta">
-  <colgroup><col style="width:10%%"><col style="width:19%%"><col style="width:10%%"><col style="width:23%%"><col style="width:10%%"><col style="width:28%%"></colgroup>
-  <tr>
-    <td class="lbl">销售地区</td><td class="left">%s</td>
-    <td class="lbl">企业名称</td><td class="left">%s</td>
-    <td class="lbl">出库单号</td><td>%s</td>
-  </tr>
-  <tr>
-    <td class="lbl">联系人</td><td class="left" colspan="2">%s</td>
-    <td class="lbl">电话</td><td class="left" colspan="2">%s</td>
-  </tr>
-</table>
-<table class="form">
-  <colgroup><col style="width:17.5%%"><col style="width:11.0%%"><col style="width:11.5%%"><col style="width:13.0%%"><col style="width:15.0%%"><col style="width:12.5%%"><col style="width:19.5%%"></colgroup>
-  <tr class="head-row"><th>产品名称</th><th>单位（斤）</th><th>数量（袋）</th><th>重量（吨）</th>
-  <th>单价（元/斤）</th><th>金额（元）</th><th>备注</th></tr>
-  %s
-  <tr><td>共计：</td><td></td><td></td><td>%s</td><td></td><td>%s</td><td></td></tr>
-</table>
-<table class="sign">
-  <tr><td style="text-align:left">经手人：%s</td><td></td><td></td>
-  <td></td><td style="text-align:left">保管员：%s</td><td></td></tr>
-</table>
-</body></html>""" % (
-            _esc(title), _esc(title),
-            _esc(order.get("sales_region") or ""), _esc(order.get("customer_name") or ""),
-            _esc(order.get("order_no") or ""),
-            _esc(order.get("contact") or ""), _esc(order.get("phone") or ""),
-            rows_html,
-            _fmt_weight(order.get("total_weight")), _fmt_money(order.get("total_amount")),
-            _esc(order.get("handler") or ""), _esc(order.get("keeper") or ""),
-        )
-
-    def _build_current_order_dict(self):
-        items = []
-        for row in range(ROW_COUNT):
-            values = self._row_values(row)
-            lot = values["lot"]
-            if lot is None:
-                continue
-            items.append({
-                "product_name": lot.get("product_name") or "",
-                "spec_jin": values["spec_jin"],
-                "bags": values["bags"],
-                "weight_tons": values["weight"],
-                "unit_price": values["price"],
-                "amount": values["amount"],
-                "remark": values["remark"],
-            })
-        total_weight = round(sum(i["weight_tons"] for i in items), 3)
-        total_amount = round(sum(i["amount"] for i in items), 2)
-        return {
-            "order_no": "",
-            "sales_region": self.sales_region_edit.text().strip(),
-            "customer_name": self.customer_edit.text().strip(),
-            "contact": self.contact_edit.text().strip(),
-            "phone": self.phone_edit.text().strip(),
-            "order_date": self.order_date.date().toString("yyyy-MM-dd"),
-            "handler": self.handler_edit.text().strip(),
-            "keeper": self.keeper_edit.text().strip(),
-            "items": items,
-            "total_weight": total_weight,
-            "total_amount": total_amount,
-        }
+            dialogs.error(self, getattr(exc, "message", str(exc)), "打印失败")
+        except Exception as exc:
+            dialogs.error(self, "打印失败：%s" % exc, "打印失败")
 
     def on_print_preview(self):
-        order = self._last_order or self._build_current_order_dict()
-        printing.preview_html(self, self.build_print_html(order), "出库单打印预览")
+        order = self._last_order or {}
+        order_id = order.get("id")
+        if not order_id:
+            dialogs.warn(self, "请先保存出库单后再打印预览")
+            return
+        self._print_order_by_id(order_id)
 
     def _on_sales_action(self, row, key):
         if key != "print_action" or not row:
@@ -996,8 +892,3 @@ table.form td.left, table.form th.left { text-align: left; }
             if values["lot"] and values["bags"] > 0:
                 return True
         return False
-
-
-def _esc(text):
-    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
-            .replace(">", "&gt;").replace('"', "&quot;"))

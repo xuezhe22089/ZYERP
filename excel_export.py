@@ -1879,7 +1879,7 @@ def render_print_ticket(ticket, company_name="五常市志盈米业有限公司"
 
     title_text = "志盈米业入库检斤单"
     ticket_no = str(ticket.get("ticket_no") or "")
-    seal_src = "/static/seal.png" if for_web else _print_seal_data_uri()
+    seal_src = _print_seal_data_uri()
 
     if for_web:
         page_css = """
@@ -1998,9 +1998,9 @@ table.sign td.sig-lbl { font-weight: 700; }
     )
 
 
-# ----------------------------- 出厂检验中心网页打印 -----------------------------
+# ----------------------------- 出厂检验中心 / 生产记录网页打印 -----------------------------
 
-_PRINT_INSPECTION_COMMON_CSS = """
+_PRINT_WEB_COMMON_CSS = """
 @page { size: A4 portrait; margin: 18mm 16mm; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
@@ -2013,6 +2013,96 @@ body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family
   .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
 }
 """
+
+
+def _production_usage_text(record):
+    """按 usage_group 汇总原粮领用说明，供生产记录单打印。"""
+    groups = {}
+    for idx, usage in enumerate(record.get("usages") or []):
+        try:
+            group_no = int(usage.get("usage_group") or idx + 1)
+        except (TypeError, ValueError):
+            group_no = idx + 1
+        groups.setdefault(group_no, []).append(usage)
+    usage_lines = []
+    for group_no in sorted(groups.keys()):
+        group_rows = groups[group_no]
+        first = group_rows[0]
+        ratio = first.get("ratio_percent")
+        ratio_text = ""
+        if ratio not in (None, ""):
+            try:
+                ratio_text = "投放比例 %.2f%%，" % float(ratio)
+            except (TypeError, ValueError):
+                ratio_text = ""
+        batch_nos = []
+        for row in group_rows:
+            batch_no = str(row.get("raw_batch_no") or "").strip()
+            if batch_no and batch_no not in batch_nos:
+                batch_nos.append(batch_no)
+        allocated = sum(_print_num(row.get("input_qty")) for row in group_rows)
+        used = sum(_print_num(row.get("raw_used_tons")) for row in group_rows)
+        usage_lines.append("%s %s %s成品分摊 %.2f 吨，扣减原粮 %.2f 吨" % (
+            str(first.get("raw_variety_name") or ""),
+            "、".join(batch_nos),
+            ratio_text,
+            allocated,
+            used,
+        ))
+    return "；".join(usage_lines) or "-"
+
+
+def render_print_production(record, company_name="五常市志盈米业有限公司", autoprint=False):
+    """生产记录网页打印页，桌面端和网页端共用。"""
+    record = record or {}
+    batch_no = str(record.get("batch_no") or "")
+    usage_text = _production_usage_text(record)
+    finished_tons = record.get("finished_tons")
+    finished_text = "" if finished_tons in (None, "") else "%.2f" % _print_num(finished_tons)
+    rows = [
+        ("生产批次号", batch_no),
+        ("生产日期", record.get("production_date") or ""),
+        ("产品", record.get("product_name") or ""),
+        ("规格(kg)", record.get("spec_kg") if record.get("spec_kg") is not None else ""),
+        ("执行标准", record.get("standard") or ""),
+        ("质量等级", record.get("quality_grade") or ""),
+        ("鹰标", record.get("eagle_mark") or ""),
+        ("成品数量（吨）", finished_text),
+        ("原粮领用", usage_text),
+        ("质检员", record.get("quality_manager") or ""),
+        ("备注", record.get("remark") or ""),
+    ]
+    body = "".join(
+        '<tr><th>%s</th><td>%s</td></tr>' % (escape(str(key)), escape(str(value)))
+        for key, value in rows
+    )
+    page_css = _PRINT_WEB_COMMON_CSS + """
+.production-sheet { font-family: "SimSun", "宋体", "Songti SC", serif; }
+.production-head { text-align: center; font-size: 13pt; margin: 0 0 6px; }
+.production-title { text-align: center; font-size: 18pt; font-weight: 700; margin: 0 0 12px; letter-spacing: 1px; }
+table.production-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; line-height: 1.6; }
+table.production-table th, table.production-table td { border: 1px solid #000; padding: 7px 10px; text-align: left; vertical-align: top; word-break: break-word; }
+table.production-table th { width: 26%; background: #F2F2F7; font-weight: 700; font-family: "Microsoft YaHei", sans-serif; white-space: nowrap; }
+"""
+    autoprint_script = ""
+    if autoprint:
+        autoprint_script = (
+            '<script>window.addEventListener("load", function () {'
+            ' window.setTimeout(function () { window.print(); }, 300); });</script>'
+        )
+    return (
+        '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<title>生产记录单' + ((" " + escape(batch_no)) if batch_no else "") + '</title>\n'
+        '<style>' + page_css + '</style>\n</head>\n<body>\n'
+        '<div class="toolbar"><span>生产记录预览' + ((" · " + escape(batch_no)) if batch_no else "") +
+        '</span><button type="button" onclick="window.print()">打印</button></div>\n'
+        '<div class="sheet production-sheet">\n'
+        '<div class="production-head">' + escape(str(company_name or "")) + '</div>\n'
+        '<div class="production-title">生产记录单</div>\n'
+        '<table class="production-table">' + body + '</table>\n'
+        '</div>\n' + autoprint_script + '\n</body>\n</html>'
+    )
 
 
 def _fmt_print_weight2(value):
@@ -2106,7 +2196,7 @@ def render_print_inspection_report(report, items, company_name="五常市志盈�
         "issue_date": escape(_g("issue_date")),
     }
 
-    page_css = _PRINT_INSPECTION_COMMON_CSS + """
+    page_css = _PRINT_WEB_COMMON_CSS + """
 h1 { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 3pt; }
 .report-title { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 4pt; }
 .sub { text-align: center; margin-bottom: 8pt; }
@@ -2178,7 +2268,7 @@ def render_print_inspection_record(ticket, settings=None, company_name="五常�
         "cn_date": escape(cn_date),
     }
 
-    page_css = _PRINT_INSPECTION_COMMON_CSS + """
+    page_css = _PRINT_WEB_COMMON_CSS + """
 h1 { text-align: center; font-size: 20pt; font-weight: 700; margin: 0 0 4pt; }
 .sub { text-align: center; font-size: 14pt; margin-bottom: 10pt; }
 table.info { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11pt; }

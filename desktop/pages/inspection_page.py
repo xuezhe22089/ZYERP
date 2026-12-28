@@ -15,7 +15,7 @@ from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
     QPushButton, QComboBox, QDateEdit, QPlainTextEdit, QTableWidget,
-    QTableWidgetItem, QTabWidget, QTextBrowser, QHeaderView,
+    QTableWidgetItem, QTabWidget, QHeaderView,
     QSplitter, QCheckBox, QScrollArea, QSizePolicy,
 )
 
@@ -26,11 +26,6 @@ from ..widgets.right_panel import RightPanel
 from ..widgets import dialogs
 from .. import printing
 from .. import theme as T
-
-
-def _esc(text):
-    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;")
-            .replace(">", "&gt;").replace('"', "&quot;"))
 
 
 def _fmt_qty(value):
@@ -45,19 +40,6 @@ def _fmt_weight(value):
         return "%.2f" % float(value)
     except (TypeError, ValueError):
         return str(value if value is not None else "")
-
-
-def _fmt_spec_kg(value):
-    if value is None or value == "":
-        return ""
-    try:
-        num = float(value)
-        if abs(num - round(num)) < 1e-9:
-            return "%dkg" % int(round(num))
-        return ("%g" % num) + "kg"
-    except (TypeError, ValueError):
-        text = str(value).strip()
-        return text if text.lower().endswith("kg") else text + "kg"
 
 
 ITEM_COLUMNS = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
@@ -112,7 +94,6 @@ class InspectionPage(BasePage):
         rec_bar.addStretch(1)
         rec_layout.addLayout(rec_bar)
 
-        rec_split = QSplitter(Qt.Horizontal)
         self.records_table = DataTable(self.records_tab)
         self.records_table.set_columns([
             {"key": "ticket_no", "title": "检斤单号", "width": 130},
@@ -122,14 +103,8 @@ class InspectionPage(BasePage):
             {"key": "net_weight", "title": "净重(吨)", "width": 100, "align": "right", "kind": "qty"},
             {"key": "buyer", "title": "采购员", "width": 100},
         ])
-        self.records_table.row_activated.connect(self._show_record_preview)
-
-        self.inspection_preview = QTextBrowser()
-        rec_split.addWidget(self.records_table)
-        rec_split.addWidget(self.inspection_preview)
-        rec_split.setStretchFactor(0, 1)
-        rec_split.setStretchFactor(1, 1)
-        rec_layout.addWidget(rec_split, 1)
+        self.records_table.row_activated.connect(self._open_record_preview)
+        rec_layout.addWidget(self.records_table, 1)
         self.tabs.addTab(self.records_tab, "进货查验记录")
 
         # Tab2 出厂检验报告
@@ -997,8 +972,22 @@ class InspectionPage(BasePage):
 
     # ---------------- 进货查验记录预览与导出 ----------------
 
-    def _show_record_preview(self, row):
-        self.inspection_preview.setHtml(self.build_inspection_print_html(row))
+    def _open_record_preview(self, row):
+        row = row or {}
+        ticket_id = row.get("id")
+        if not ticket_id:
+            dialogs.warn(self, "该进货查验记录不存在")
+            return
+        try:
+            printing.open_web_print(
+                self.api,
+                "/print/inspection-record/%d" % int(ticket_id),
+                "进货查验记录预览",
+            )
+        except ApiError as exc:
+            dialogs.error(self, "打印失败：%s" % exc.message, "打印失败")
+        except Exception as exc:
+            dialogs.error(self, "打印失败：%s" % exc, "打印失败")
 
     def _preview_record(self):
         row = self.records_table.selected_row()
@@ -1007,58 +996,7 @@ class InspectionPage(BasePage):
         if row is None:
             dialogs.warn(self, "暂无进货查验记录")
             return
-        self.inspection_preview.setHtml(self.build_inspection_print_html(row))
-        printing.preview_html(self, self.build_inspection_print_html(row), "进货查验记录预览")
-
-    def build_inspection_print_html(self, ticket_dict):
-        """进货查验记录 A4 一页 HTML，对齐原模板版式。"""
-        ticket = ticket_dict or {}
-        settings = self._settings
-        verifier = settings.get("inspection_verifier") or settings.get("default_quality_manager") or "许国庆"
-        inspector = settings.get("inspection_inspector") or settings.get("default_keeper") or "李顺志"
-        approver = settings.get("inspection_approver") or settings.get("default_quality_manager") or "许国庆"
-        buyer = ticket.get("buyer") or settings.get("default_buyer") or "李明"
-        inbound_date = ticket.get("inbound_date") or ""
-        cn_date = inbound_date.replace("-", " 年 ", 1) if inbound_date else ""
-
-        return """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>进货查验记录</title>
-<style>
-@page { size: A4 portrait; margin: 18mm 16mm; }
-body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 11pt; }
-h1 { text-align: center; font-size: 20pt; margin: 0 0 4pt; }
-.sub { text-align: center; font-size: 14pt; margin-bottom: 10pt; }
-table.info { width: 100%%; border-collapse: collapse; }
-table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
-.box { border: 1px solid #000; margin-top: 10pt; padding: 8px; min-height: 60pt; }
-.sign { margin-top: 10pt; font-size: 11pt; }
-</style></head>
-<body>
-<h1>进货查验记录</h1>
-<div class="sub">（含原粮、食品相关产品）</div>
-<table class="info">
-  <tr><td style="width:18%%">产品名称</td><td style="width:32%%">%s</td>
-    <td style="width:18%%">批次（生产日期）</td><td style="width:32%%">%s</td></tr>
-  <tr><td>生产单位</td><td>%s</td><td>供货单位</td><td>%s</td></tr>
-  <tr><td>规格型号</td><td>%s</td><td>到货数量（吨）</td><td>%s　采购员：%s</td></tr>
-</table>
-<div class="box"><b>1、产品合格证明文件验证情况（附合格证明）</b><br><br>附农户信息</div>
-<div class="box"><b>2、检验项目及检验结果（附检验报告单）</b><br><br>合格</div>
-<div class="box"><b>判定：</b>经检验 合格　同意入库✔</div>
-<table class="sign" width="100%%">
-  <tr><td>验证人员：%s</td><td style="text-align:right">%s</td></tr>
-  <tr><td>检验人员：%s</td><td style="text-align:right">%s</td></tr>
-  <tr><td>质量负责（食品安全员/总监）人批准：%s</td><td style="text-align:right">%s</td></tr>
-</table>
-</body></html>""" % (
-            _esc(ticket.get("variety_name") or ""), _esc(inbound_date),
-            _esc(ticket.get("farmer_name") or ""), _esc(ticket.get("address") or ""),
-            _esc(ticket.get("variety_name") or ""),
-            _esc(_fmt_weight(ticket.get("net_weight"))), _esc(buyer),
-            _esc(verifier), _esc(cn_date),
-            _esc(inspector), _esc(cn_date),
-            _esc(approver), _esc(cn_date),
-        )
+        self._open_record_preview(row)
 
     def export_inspection_to(self, path):
         result = self.api.download("/api/export/inspection", save_path=path)
@@ -1078,81 +1016,6 @@ table.info td { border: 1px solid #000; padding: 4px 6px; height: 26px; }
 
     # ---------------- 出厂检验报告打印与导出 ----------------
 
-    def build_report_print_html(self, report=None):
-        """出厂检验报告 A4 纵向 HTML，字段与 Excel 导出一致。"""
-        if report is None:
-            report = self._current_report or {}
-        report_obj = report.get("report") if isinstance(report, dict) else report
-        report_obj = report_obj or {}
-        items = report.get("items") if isinstance(report, dict) else self._items
-        if not items:
-            items = self._items
-
-        company = self._settings.get("company_name") or "五常市志盈米业有限公司"
-        rows_html = ""
-        for idx, item in enumerate(items, start=1):
-            rows_html += (
-                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                % (
-                    idx, _esc(item.get("item_name") or ""), _esc(item.get("unit") or ""),
-                    _esc(item.get("requirement") or ""), _esc(item.get("measured_value") or ""),
-                    _esc(item.get("conclusion") or ""),
-                )
-            )
-        if not rows_html:
-            rows_html = "<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>"
-
-        def _g(key, default=""):
-            return report_obj.get(key) or default
-
-        return """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>出厂检验报告</title>
-<style>
-@page { size: A4 portrait; margin: 18mm 16mm; }
-body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 10.5pt; }
-h1 { text-align: center; font-size: 16pt; margin: 0 0 3pt; }
-.report-title { text-align: center; font-size: 16pt; font-weight: 700; margin: 0 0 4pt; }
-.sub { text-align: center; margin-bottom: 8pt; }
-table { width: 100%%; border-collapse: collapse; }
-table.info td { border: 1px solid #000; padding: 2px 5px; height: 22px; }
-table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-align: center; }
-.conclusion { border: 1px solid #000; margin-top: 6pt; padding: 8px 10px; min-height: 70pt; }
-.sign { margin-top: 8pt; }
-</style></head>
-<body>
-<h1>%s</h1>
-<div class="report-title">出厂检验报告</div>
-<div class="sub">报告编号：%s</div>
-<table class="info">
-  <tr><td style="width:18%%">产品名称</td><td>%s</td><td style="width:18%%">规格型号</td><td>%s</td></tr>
-  <tr><td>生产日期</td><td>%s</td><td>生产批次</td><td>%s</td></tr>
-  <tr><td>产品等级</td><td>%s</td><td>执行标准</td><td>%s</td></tr>
-  <tr><td>检验类别</td><td>%s</td><td>抽样方式</td><td>%s</td></tr>
-  <tr><td>抽样人</td><td>%s</td><td>抽样地点</td><td>%s</td></tr>
-  <tr><td>抽样日期</td><td>%s</td><td>抽样数量</td><td>%s</td></tr>
-  <tr><td>抽样基数</td><td>%s</td><td>检验员</td><td>%s</td></tr>
-</table>
-<table class="items">
-  <tr><th>序号</th><th>检验项目</th><th>计量单位</th><th>标准要求</th><th>实测值</th><th>单项结论</th></tr>
-  %s
-</table>
-<div class="conclusion"><b>检验结论：</b>%s</div>
-<table class="sign" width="100%%">
-  <tr><td>负责人（批准人）：%s</td><td style="text-align:right">签发日期：%s</td></tr>
-</table>
-</body></html>""" % (
-            _esc(company), _esc(_g("report_no")),
-            _esc(_g("product_name")), _esc(_fmt_spec_kg(_g("spec_kg"))),
-            _esc(_g("production_date")), _esc(_g("batch_no")),
-            _esc(_g("quality_grade")), _esc(_g("standard")),
-            _esc(_g("inspection_category", "出厂检验")), _esc(_g("sampling_method", "随机")),
-            _esc(_g("sampler")), _esc(_g("sampling_place")),
-            _esc(_g("sampling_date")), _esc(_g("sampling_qty")),
-            _esc(_g("sampling_base")), _esc(_g("inspector")),
-            rows_html, _esc(_g("conclusion")),
-            _esc(_g("approver")), _esc(_g("issue_date")),
-        )
-
     def export_report_to(self, report_id, path):
         result = self.api.download(
             "/api/inspection-reports/%d/export" % report_id, save_path=path)
@@ -1169,7 +1032,20 @@ table.items th, table.items td { border: 1px solid #000; padding: 2px 5px; text-
         return {"path": result.get("path"), "size": result.get("size", 0)}
 
     def on_print_preview(self):
-        printing.preview_html(self, self.build_report_print_html(self._current_report), "出厂检验报告预览")
+        report = self._current_report or {}
+        report_obj = report.get("report") if isinstance(report, dict) else report
+        report_id = (report_obj or {}).get("id")
+        if not report_id:
+            dialogs.warn(self, "请先保存出厂检验报告后再打印预览")
+            return
+        try:
+            printing.open_web_print(
+                self.api, "/print/inspection/%d" % int(report_id), "出厂检验报告预览"
+            )
+        except ApiError as exc:
+            dialogs.error(self, "打印失败：%s" % exc.message, "打印失败")
+        except Exception as exc:
+            dialogs.error(self, "打印失败：%s" % exc, "打印失败")
 
     def on_export(self):
         checked = self.reports_table.checked_rows()

@@ -765,6 +765,31 @@ def print_order(order_id: int, autoprint: int = 0, user: Dict[str, Any] = Depend
     return HTMLResponse(excel_export.render_print_order(order, company, autoprint=bool(autoprint)))
 
 
+@router.get("/print/production/{record_id}", response_class=HTMLResponse)
+def print_production(
+        record_id: int, autoprint: int = 0,
+        user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员", "生产员"])
+    conn = database.connect()
+    try:
+        rows = fetch_production_rows(conn)
+        record = next((r for r in rows if int(r.get("id") or 0) == int(record_id)), None)
+        if record is None:
+            raise HTTPException(status_code=404, detail="生产记录不存在")
+        status = record.get("business_status") or "正常"
+        if status != "正常":
+            raise HTTPException(
+                status_code=400,
+                detail="该生产记录%s，不能打印生产记录单" % status,
+            )
+        company = get_settings_dict(conn).get("company_name", "五常市志盈米业有限公司")
+    finally:
+        conn.close()
+    return HTMLResponse(
+        excel_export.render_print_production(record, company, autoprint=bool(autoprint))
+    )
+
+
 def _load_inbound_print_data(conn, ticket_id):
     row = conn.execute(
         """SELECT w.*, v.name AS variety_name, l.batch_no AS batch_no

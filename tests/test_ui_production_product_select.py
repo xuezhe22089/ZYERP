@@ -107,8 +107,9 @@ def main():
 
             combo = page.product_combo
             check(combo.count() == 2, "生产页加载 2 个可用产品")
-            check(page.standard_combo.currentData() in ("GB/T19266-2024", "GB/T1354-2018"),
-                  "初始执行标准控件可用")
+            check(not hasattr(page, "standard_combo") and not hasattr(page, "grade_edit")
+                  and not hasattr(page, "eagle_check"),
+                  "生产页已移除执行标准、质量等级和鹰标输入控件")
 
             # 模拟用户输入关键字筛选
             combo.setEditText("珍珠")
@@ -130,10 +131,9 @@ def main():
             check(isinstance(cur, dict) and cur.get("name") == "珍珠米",
                   "鼠标点击下拉项后 current_product 为珍珠米")
             check("珍珠米" in combo.currentText(), "选中后产品框显示珍珠米")
-            check(page.standard_combo.currentData() == "GB/T1354-2018"
-                  and page.grade_edit.text() == "一级" and page.eagle_check.isChecked() is False,
-                  "选中产品后执行标准 GB/T1354-2018 自动带出质量等级一级/鹰标")
-
+            check(cur.get("standard") == "GB/T1354-2018"
+                  and cur.get("quality_grade") == "一级" and cur.get("eagle_mark") is False,
+                  "选中产品后标准、质量等级和鹰标均来自产品资料")
             # 右侧“可用原粮批次”双击填入当前组
             page.refresh()
             ctx.app.processEvents()
@@ -148,6 +148,10 @@ def main():
             check(page.v1_combo.currentData() == vid
                   and isinstance(page.lot1_combo.currentData(), dict),
                   "双击右侧原粮批次后自动填入第一组品种与批次")
+            page.finished_tons_edit.setValue(1.0)
+            payload, _selected_product = page._build_payload()
+            check(not any(k in payload for k in ("standard", "eagle_mark", "quality_grade")),
+                  "生产保存 payload 不再提交标准、鹰标和质量等级")
 
             # ---- 产品资料更新联动生产管理/出库 ----
             products = ctx.api.get("/api/products")
@@ -157,9 +161,16 @@ def main():
             ctx.api.post("/api/production", {
                 "product_id": pearl["id"], "production_date": today,
                 "finished_tons": 0.2,
+                "standard": "GB/T19266-2024", "eagle_mark": True, "quality_grade": "优质一等",
                 "usages": [{"raw_variety_id": raw_lot["variety_id"],
                             "raw_lot_id": raw_lot["id"], "input_qty": 0.05}],
             })
+            prod_before = [p for p in ctx.api.get("/api/production")
+                           if p.get("product_id") == pearl["id"]][0]
+            check(prod_before.get("standard") == "GB/T1354-2018"
+                  and prod_before.get("eagle_mark") == "否"
+                  and prod_before.get("quality_grade") == "一级",
+                  "生产接口忽略旧字段覆盖，始终按产品资料写入标准和鹰标")
             win.switch_module("settings", force=True)
             ctx.app.processEvents()
             settings_page = win.current_page()
@@ -176,9 +187,9 @@ def main():
             check(isinstance(cur, dict) and cur.get("id") == pearl["id"]
                   and cur.get("name") == "珍珠米（新）" and cur.get("spec_kg") == 7.5,
                   "产品资料更新后切回生产页，产品下拉同步为新名称/规格且保持当前选择")
-            check(page.standard_combo.currentData() == "GB/T19266-2024"
-                  and page.grade_edit.text() == "优质一等" and page.eagle_check.isChecked() is True,
-                  "产品资料更新后执行标准 GB/T19266-2024 自动带出质量等级优质一等/鹰标")
+            check(cur.get("standard") == "GB/T19266-2024"
+                  and cur.get("quality_grade") == "优质一等" and cur.get("eagle_mark") is True,
+                  "产品资料更新后生产页读到的标准和鹰标同步为新值")
             lot_row = [l for l in page.finished_lots if l.get("product_id") == pearl["id"]]
             check(bool(lot_row) and lot_row[0].get("product_name") == "珍珠米（新）"
                   and abs(float(lot_row[0].get("spec_kg") or 0) - 7.5) < 1e-9,

@@ -35,8 +35,6 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
         raise HTTPException(status_code=400, detail="请至少填写一组原粮领用")
     if len(payload.usages) > 2:
         raise HTTPException(status_code=400, detail="原粮领用最多两组")
-    if payload.standard is not None and not payload.standard.strip():
-        raise HTTPException(status_code=400, detail="请选择执行标准")
     finished_tons = round(float(payload.finished_tons), 3)
     if finished_tons <= 0:
         raise HTTPException(status_code=400, detail="成品数量必须大于 0")
@@ -59,12 +57,11 @@ def create_production(payload: ProductionIn, user: Dict[str, Any] = Depends(get_
             raise HTTPException(status_code=400, detail="产品不存在，请先在基础资料中添加")
         settings = get_settings_dict(conn)
 
-        eagle_mark = bool(payload.eagle_mark) if payload.eagle_mark is not None else bool(product["eagle_mark"])
-        raw_standard = (payload.standard or product["standard"]).strip()
-        standard = database.canonical_standard_name(conn, raw_standard)
+        eagle_mark = bool(product["eagle_mark"])
+        standard = database.canonical_standard_name(conn, product["standard"])
         database.ensure_standard_exists(conn, standard)
         standard_grade = database.standard_quality_grade(conn, standard)
-        quality_grade = (standard_grade or payload.quality_grade or product["quality_grade"] or "优质一等").strip()
+        quality_grade = (standard_grade or product["quality_grade"] or "优质一等").strip()
         quality_manager = payload.quality_manager.strip() or settings.get("default_quality_manager", "")
 
         batch_no = payload.batch_no.strip()

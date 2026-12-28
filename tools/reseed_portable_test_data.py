@@ -1,46 +1,26 @@
 # -*- coding: utf-8 -*-
-"""清空绿色便携版旧测试业务数据，并通过真实 HTTP 接口重新写入一套可测试数据。
+"""全库清空绿色便携版测试数据，并按业务规则随机生成一套可测试数据。
 
-只操作 dist/zyerp绿色便携版/data/zyerp.db 及其配套备份目录，
-保留账号、产品、原粮品种、执行标准和系统配置。
+运行前必须先停止 8000 端口的便携版 ERP 服务。
+脚本会删除绿色便携版 data/zyerp.db 及 -wal/-shm 文件，重新初始化数据库，
+再通过临时端口和真实 HTTP 接口写入随机测试数据。
 """
 import datetime
 import http.cookiejar
 import json
 import os
-import shutil
+import random
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 ROOT = r"D:\ALL_project\ZYERP"
 PORTABLE = os.path.join(ROOT, "dist", "ZYERP绿色便携版")
 DB_PATH = os.path.join(PORTABLE, "data", "zyerp.db")
-BACKUP_DIR = os.path.join(PORTABLE, "backups")
 PORTABLE_PY = os.path.join(PORTABLE, "python", "python.exe")
-
-BUSINESS_TABLES = [
-    "raw_scrap_records",
-    "raw_inspection_results",
-    "sales_records",
-    "order_items",
-    "orders",
-    "stock_ledger",
-    "production_raw_usage",
-    "inspection_report_items",
-    "inspection_reports",
-    "finished_lots",
-    "production_records",
-    "weigh_tickets",
-    "raw_lots",
-    "operation_logs",
-    "sessions",
-]
 
 
 def free_port():
@@ -51,32 +31,21 @@ def free_port():
     return port
 
 
-def backup_and_clear():
-    os.makedirs(BACKUP_DIR, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = os.path.join(BACKUP_DIR, "zyerp_before_reseed_%s.db" % stamp)
-    src = sqlite3.connect(DB_PATH)
-    dst = sqlite3.connect(backup_path)
+def ensure_port_8000_free():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        src.backup(dst)
+        if s.connect_ex(("127.0.0.1", 8000)) == 0:
+            raise RuntimeError("8000 端口的便携版 ERP 服务仍在运行，请先停止后再执行全库重建")
     finally:
-        dst.close()
-        src.close()
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        for table in BUSINESS_TABLES:
-            exists = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-            ).fetchone()
-            if exists:
-                conn.execute("DELETE FROM %s" % table)
-        placeholders = ",".join("?" for _ in BUSINESS_TABLES)
-        conn.execute("DELETE FROM sqlite_sequence WHERE name IN (%s)" % placeholders, BUSINESS_TABLES)
-        conn.commit()
-        conn.execute("VACUUM")
-    finally:
-        conn.close()
-    return backup_path
+        s.close()
+
+
+def wipe_database():
+    for suffix in ("", "-wal", "-shm"):
+        path = DB_PATH + suffix
+        if os.path.exists(path):
+            os.remove(path)
+    return DB_PATH
 
 
 class Client(object):
@@ -142,6 +111,14 @@ def build_items(template_items, net_content, bad=False):
     return out
 
 
+def pick(rng, rows):
+    return rows[rng.randrange(len(rows))]
+
+
+def random_date_range(today, days=4):
+    return [today - datetime.timedelta(days=i) for i in range(days - 1, -1, -1)]
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -149,8 +126,13 @@ def main():
         pass
     if not os.path.isfile(PORTABLE_PY):
         raise RuntimeError("找不到便携版 Python: %s" % PORTABLE_PY)
-    backup_path = backup_and_clear()
-    print("已备份旧库:", backup_path)
+    ensure_port_8000_free()
+    rng = random.Random()
+    today = datetime.date.today()
+    dates = random_date_range(today, 4)
+
+    wiped = wipe_database()
+    print("已清空旧数据库文件:", wiped)
 
     port = free_port()
     base = "http://127.0.0.1:%d" % port
@@ -172,14 +154,16 @@ def main():
                 time.sleep(0.25)
         else:
             log_fh.flush()
-            raise RuntimeError("便携版服务未启动: " + open(log_path, encoding="utf-8", errors="replace").read()[-2000:])
+            raise RuntimeError("便携版临时服务未启动: " + open(log_path, encoding="utf-8", errors="replace").read()[-2000:])
 
         c = Client(base)
         login = c.post("/api/login", {"username": "admin", "password": "admin123"})
-        print("登录成功:", login.get("user", {}).get("username"))
-        c.post("/api/admin/settings", {
+        print("管理员登录成功:", login.get("user", {}).get("username"))
+
+        settings = {
             "company_name": "五常市志盈米业有限公司",
             "default_quality_manager": "许国庆",
+            "default_buyer": "李明",
             "default_sampling_place": "成品库",
             "inspection_approver": "许国庆",
             "inspection_inspector": "李顺志",
@@ -188,66 +172,114 @@ def main():
             "default_handler": "许国庆",
             "retention_sampler": "李顺志",
             "retention_keeper": "许国庆",
-        })
+        }
+        c.post("/api/admin/settings", settings)
 
-        products = {p["name"]: p for p in c.get("/api/products")}
-        varieties = {v["name"]: v for v in c.get("/api/raw-varieties")}
-        p10 = products["志盈稻花香2号 10kg"]
-        p5 = products["志盈长粒香 5kg"]
-        p25 = products["志盈稻花香2号 2.5kg 礼盒"]
-        v_dh = varieties["稻花香2号"]
-        v_zk = varieties["中科发五水稻"]
-        v_x7 = varieties["香7"]
-        v_sj = varieties["绥粳18"]
-
-        # 原粮入库：3 个日期、4 个品种、6 个农户
-        inbound_rows = [
-            ("2026-12-25", v_dh, "王德福", 30.0, 0.16, 5600.0, "许国庆", "李顺志"),
-            ("2026-12-25", v_zk, "张建国", 20.0, 0.14, 5000.0, "许国庆", "李顺志"),
-            ("2026-12-26", v_dh, "赵成山", 18.5, 0.16, 5680.0, "许国庆", "李顺志"),
-            ("2026-12-26", v_x7, "刘长海", 12.0, 0.12, 5320.0, "许国庆", "李顺志"),
-            ("2026-12-27", v_sj, "孙立军", 16.0, 0.14, 5200.0, "许国庆", "李顺志"),
-            ("2026-12-27", v_zk, "周福生", 14.0, 0.12, 5060.0, "许国庆", "李顺志"),
-        ]
-        lot_map = {}
-        for date, variety, farmer, gross, tare, price, handler, buyer in inbound_rows:
-            res = c.post("/api/raw/inbound", {
-                "inbound_date": date,
-                "variety_id": variety["id"],
-                "farmer_name": farmer,
-                "gross_weight": gross,
-                "tare_weight": tare,
-                "unit_price": price,
-                "handler": handler,
-                "buyer": buyer,
+        for username, display_name, role, password in (
+            ("sc", "生产", "生产员", "sc2026"),
+            ("ck", "出库", "出库员", "ck2026"),
+        ):
+            c.post("/api/users", {
+                "username": username,
+                "display_name": display_name,
+                "password": password,
+                "role": role,
             })
-            lot_map[(date, variety["name"])] = res["raw_lot_id"]
-            print("入库", date, variety["name"], farmer, "%.2f 吨" % (gross - tare), res["ticket_no"])
+        print("测试账号: admin/admin123, sc/sc2026, ck/ck2026")
 
-        # 5 条正常生产记录：2026-12-27 三条（-1/-2/-3），12-26、12-25 各一条
+        standards = c.get("/api/standards")
+        std_19266 = next((s["name"] for s in standards if "19266" in (s.get("name") or "")), standards[0]["name"])
+        std_1354 = next((s["name"] for s in standards if "1354" in (s.get("name") or "")), standards[-1]["name"])
+
+        # 产品资料是执行标准和鹰标的唯一来源：19266 使用鹰标，1354 不使用鹰标。
+        catalog_19266 = [
+            ("志盈稻花香2号 10kg", 10.0),
+            ("志盈稻花香2号 5kg", 5.0),
+            ("志盈稻花香2号 2.5kg 礼盒", 2.5),
+        ]
+        catalog_1354 = [
+            ("志盈长粒香 5kg", 5.0),
+            ("志盈长粒香 10kg", 10.0),
+            ("志盈珍珠米 10kg", 10.0),
+        ]
+        product_specs = []
+        for name, spec_kg in rng.sample(catalog_19266, 2):
+            product_specs.append((name, spec_kg, std_19266, True))
+        for name, spec_kg in rng.sample(catalog_1354, 2):
+            product_specs.append((name, spec_kg, std_1354, False))
+        rng.shuffle(product_specs)
+        for name, spec_kg, standard, eagle_mark in product_specs:
+            c.post("/api/products", {
+                "name": name,
+                "spec_kg": spec_kg,
+                "standard": standard,
+                "eagle_mark": eagle_mark,
+            })
+            print("产品", name, standard, "鹰标" if eagle_mark else "无鹰标")
+
+        products = c.get("/api/products")
+        varieties = c.get("/api/raw-varieties")
+        farmers = ["王德福", "张建国", "赵成山", "刘长海", "孙立军", "周福生", "李桂兰", "马文才"]
+        inbound_count = 0
+        for day_index, day in enumerate(dates):
+            count = 2 if day_index < len(dates) - 1 else rng.choice([1, 2])
+            chosen_vars = rng.sample(varieties, min(count, len(varieties)))
+            for variety in chosen_vars:
+                gross = round(rng.uniform(12.0, 34.0), 2)
+                tare = round(rng.uniform(0.08, 0.24), 2)
+                unit_price = float(rng.randrange(4900, 5940, 20))
+                res = c.post("/api/raw/inbound", {
+                    "inbound_date": day.isoformat(),
+                    "variety_id": variety["id"],
+                    "farmer_name": pick(rng, farmers),
+                    "gross_weight": gross,
+                    "tare_weight": tare,
+                    "unit_price": unit_price,
+                    "handler": "许国庆",
+                    "buyer": "李明",
+                    "remark": "随机测试入库",
+                })
+                inbound_count += 1
+                print("入库", day.isoformat(), variety["name"], "%.2f 吨" % (gross - tare), res.get("ticket_no"))
+
+        available_raw = c.get("/api/raw/lots?only_available=1")
+        explicit_lot = max(available_raw, key=lambda l: float(l.get("qty_remaining") or 0))
+
+        # 5 条生产记录：2 条自动签发报告，1 条草稿，1 条作废重签，1 条待检。
+        two_vars = rng.sample(varieties, 2)
+        ratio1 = rng.choice([60.0, 65.0, 70.0])
         prod_specs = [
             {
-                "product": p10, "date": "2026-12-27", "tons": 3.0, "remark": "元旦备货一车间",
-                "usages": [{"raw_variety_id": v_dh["id"], "raw_lot_id": lot_map[("2026-12-25", "稻花香2号")], "ratio_percent": 100.0}],
+                "product": pick(rng, products), "date": dates[1], "tons": round(rng.uniform(2.0, 3.0), 3),
+                "auto": True, "remark": "随机测试自动报告一",
+                "usages": [{"raw_variety_id": pick(rng, varieties)["id"], "raw_lot_id": None, "ratio_percent": 100.0}],
             },
             {
-                "product": p5, "date": "2026-12-27", "tons": 2.0, "remark": "长粒香双品种配比",
+                "product": pick(rng, products), "date": dates[2], "tons": round(rng.uniform(1.5, 2.5), 3),
+                "auto": True, "remark": "随机测试双品种配比",
                 "usages": [
-                    {"raw_variety_id": v_dh["id"], "raw_lot_id": lot_map[("2026-12-26", "稻花香2号")], "ratio_percent": 60.0},
-                    {"raw_variety_id": v_zk["id"], "raw_lot_id": lot_map[("2026-12-25", "中科发五水稻")], "ratio_percent": 40.0},
+                    {"raw_variety_id": two_vars[0]["id"], "raw_lot_id": None, "ratio_percent": ratio1},
+                    {"raw_variety_id": two_vars[1]["id"], "raw_lot_id": None, "ratio_percent": round(100.0 - ratio1, 2)},
                 ],
             },
             {
-                "product": p25, "date": "2026-12-27", "tons": 1.5, "remark": "礼盒装待检验",
-                "usages": [{"raw_variety_id": v_dh["id"], "ratio_percent": 100.0}],
+                "product": pick(rng, products), "date": dates[2], "tons": round(rng.uniform(1.0, 1.8), 3),
+                "auto": False, "remark": "随机测试报告草稿",
+                "usages": [{"raw_variety_id": pick(rng, varieties)["id"], "raw_lot_id": None, "ratio_percent": 100.0}],
             },
             {
-                "product": p10, "date": "2026-12-26", "tons": 2.5, "remark": "哈尔滨客户订单",
-                "usages": [{"raw_variety_id": v_dh["id"], "raw_lot_id": lot_map[("2026-12-25", "稻花香2号")], "ratio_percent": 100.0}],
+                "product": pick(rng, products), "date": dates[3], "tons": round(rng.uniform(1.2, 2.0), 3),
+                "auto": False, "remark": "随机测试作废重签",
+                "usages": [{
+                    "raw_variety_id": explicit_lot["variety_id"],
+                    "raw_lot_id": explicit_lot["id"],
+                    "ratio_percent": 100.0,
+                }],
             },
             {
-                "product": p5, "date": "2026-12-25", "tons": 1.5, "remark": "首批长粒香",
-                "usages": [{"raw_variety_id": v_zk["id"], "raw_lot_id": lot_map[("2026-12-25", "中科发五水稻")], "ratio_percent": 100.0}],
+                "product": pick(rng, products), "date": dates[3], "tons": round(rng.uniform(0.8, 1.5), 3),
+                "auto": False, "remark": "随机测试待检批次",
+                "usages": [{"raw_variety_id": pick(rng, varieties)["id"], "raw_lot_id": None, "ratio_percent": 100.0}],
             },
         ]
         prod_res = []
@@ -255,40 +287,36 @@ def main():
             pr = spec["product"]
             res = c.post("/api/production", {
                 "product_id": pr["id"],
-                "production_date": spec["date"],
+                "production_date": spec["date"].isoformat(),
                 "finished_tons": spec["tons"],
-                "standard": pr["standard"],
-                "eagle_mark": bool(pr.get("eagle_mark")),
                 "quality_manager": "许国庆",
                 "remark": spec["remark"],
                 "usages": spec["usages"],
-                "auto_inspection_report": False,
+                "auto_inspection_report": spec["auto"],
             })
             res["product_name"] = pr["name"]
-            res["production_date"] = spec["date"]
+            res["product_spec_kg"] = float(pr["spec_kg"])
+            res["production_date"] = spec["date"].isoformat()
             res["spec_kg"] = float(pr["spec_kg"])
             prod_res.append(res)
-            print("生产", res["batch_no"], pr["name"], "%.2f 吨" % spec["tons"], "成品批次", res["finished_lot_id"])
+            print("生产", res["batch_no"], pr["name"], "%.3f 吨" % spec["tons"],
+                  "自动报告" if spec["auto"] else "待后续处理")
 
-        # 出厂检验报告：4 份有效合格、1 份草稿、1 份已作废不合格
-        by_batch = {x["batch_no"]: x for x in prod_res}
-
-        def make_report(batch_no, report_no, action, sample_date, issue_date, bad=False):
-            batch = by_batch[batch_no]
+        def make_report(batch, action, day, bad=False):
             tpl = c.get("/api/inspection-reports/template?finished_lot_id=%d" % batch["finished_lot_id"])
             report = tpl["report"]
             items = build_items(tpl["items"], batch["spec_kg"], bad=bad)
             payload = {
                 "finished_lot_id": batch["finished_lot_id"],
-                "report_no": report_no,
+                "report_no": "",
                 "inspection_category": report.get("inspection_category") or "出厂检验",
                 "sampling_method": report.get("sampling_method") or "随机",
                 "sampler": report.get("sampler") or "许国庆",
                 "sampling_place": report.get("sampling_place") or "成品库",
-                "sampling_date": sample_date,
+                "sampling_date": day.isoformat(),
                 "inspector": report.get("inspector") or "李顺志",
                 "approver": report.get("approver") or "许国庆",
-                "issue_date": issue_date,
+                "issue_date": day.isoformat(),
                 "sampling_base": "",
                 "conclusion": "",
                 "action": action,
@@ -296,53 +324,90 @@ def main():
             }
             return c.post("/api/inspection-reports", payload)
 
-        r_p5 = make_report("2026-12-25-1", "20261225-ZY01", "sign", "2026-12-25", "2026-12-25")
-        r_p4 = make_report("2026-12-26-1", "20261226-ZY01", "sign", "2026-12-26", "2026-12-26")
-        r_p1 = make_report("2026-12-27-1", "20261227-ZY01", "sign", "2026-12-27", "2026-12-27")
-        r_p2_bad = make_report("2026-12-27-2", "20261227-ZY02", "sign", "2026-12-27", "2026-12-27", bad=True)
-        c.post("/api/inspection-reports/%d/void" % r_p2_bad["id"], {"reason": "黄粒米复检更正，原报告作废"})
-        r_p2 = make_report("2026-12-27-2", "20261227-ZY03", "sign", "2026-12-27", "2026-12-27")
-        r_p3_draft = make_report("2026-12-27-3", "20261227-ZY04", "draft", "2026-12-27", "2026-12-27")
-        print("检验报告:", r_p1["report_no"], r_p2["report_no"], r_p3_draft["report_no"], r_p4["report_no"], r_p5["report_no"])
+        p1, p2, p3, p4, p5 = prod_res
+        draft = make_report(p3, "draft", dates[2])
+        bad_report = make_report(p4, "sign", dates[3], bad=True)
+        c.post("/api/inspection-reports/%d/void" % bad_report["id"], {"reason": "随机测试：黄粒米复检更正"})
+        good_report = make_report(p4, "sign", dates[3])
+        print("报告状态:",
+              "p1=%s" % p1.get("inspection_report_no"),
+              "p2=%s" % p2.get("inspection_report_no"),
+              "p3草稿=%s" % draft.get("report_no"),
+              "p4作废=%s" % bad_report.get("report_no"),
+              "p4重签=%s" % good_report.get("report_no"),
+              "p5待检")
 
-        # 出库单：1 张单行（12-27），1 张三行（12-26）
-        order2 = c.post("/api/orders", {
-            "sales_region": "长春市宽城区",
-            "customer_name": "吉丰粮油店",
-            "contact": "刘经理",
-            "phone": "13845100001",
-            "order_date": "2026-12-26",
-            "handler": "许国庆",
-            "keeper": "李顺志",
-            "remark": "老客户补货",
-            "items": [
-                {"finished_lot_id": by_batch["2026-12-27-2"]["finished_lot_id"], "bags": 80, "unit_price": 3.2, "remark": "5kg 长粒香"},
-                {"finished_lot_id": by_batch["2026-12-26-1"]["finished_lot_id"], "bags": 100, "unit_price": 3.5, "remark": "10kg 稻花香"},
-                {"finished_lot_id": by_batch["2026-12-25-1"]["finished_lot_id"], "bags": 50, "unit_price": 3.15, "remark": "5kg 长粒香"},
-            ],
-        })
-        order1 = c.post("/api/orders", {
-            "sales_region": "哈尔滨道里区",
-            "customer_name": "福满仓粮油店",
-            "contact": "张经理",
-            "phone": "13845100002",
-            "order_date": "2026-12-27",
-            "handler": "许国庆",
-            "keeper": "李顺志",
-            "remark": "元旦前送货",
-            "items": [
-                {"finished_lot_id": by_batch["2026-12-27-1"]["finished_lot_id"], "bags": 120, "unit_price": 3.45, "remark": "10kg 稻花香"},
-            ],
-        })
-        print("出库单:", order1.get("order_no"), order2.get("order_no"))
+        qualified_ids = set([
+            p1["finished_lot_id"],
+            p2["finished_lot_id"],
+            p4["finished_lot_id"],
+        ])
+        regions = ["哈尔滨道里区", "哈尔滨南岗区", "长春市宽城区", "齐齐哈尔龙沙区", "大庆萨尔图区"]
+        customers = ["福满仓粮油店", "吉丰粮油店", "鑫源粮油商行", "黑土优选商贸", "丰谷粮油店"]
+        contacts = ["张经理", "刘经理", "王经理", "李经理", "赵经理"]
 
-        # 汇总核对
-        lots = c.get("/api/raw/lots")
-        print("原粮批次:", len(lots))
-        print("生产记录:", len(c.get("/api/production")))
-        print("成品批次:", len(c.get("/api/finished-lots")))
-        print("检验报告:", len(c.get("/api/inspection-reports")))
-        print("出库单:", len(c.get("/api/orders")))
+        def available_finished_lots():
+            rows = c.get("/api/finished-lots")
+            return [
+                lot for lot in rows
+                if lot.get("id") in qualified_ids
+                and float(lot.get("qty_remaining") or 0) > 0.01
+                and (lot.get("inspection_status") or "") == "合格"
+                and (lot.get("lot_status") or "正常") == "正常"
+            ]
+
+        order_specs = [(dates[2], 1), (dates[3], 2)]
+        order_count = 0
+        for order_day, line_count in order_specs:
+            lots = available_finished_lots()
+            if not lots:
+                break
+            picked = rng.sample(lots, min(line_count, len(lots)))
+            items = []
+            for lot in picked:
+                spec_jin = float(lot.get("spec_jin") or round(float(lot.get("spec_kg") or 0) * 2, 2))
+                max_bags = int(float(lot["qty_remaining"]) * 2000.0 / spec_jin)
+                if max_bags <= 0:
+                    continue
+                low = max(1, int(max_bags * 0.10))
+                high = max(low, int(max_bags * 0.30))
+                bags = rng.randint(low, min(high, max_bags))
+                unit_price = round(rng.uniform(3.0, 4.5), 2)
+                items.append({
+                    "finished_lot_id": lot["id"],
+                    "bags": bags,
+                    "unit_price": unit_price,
+                    "remark": "随机测试出库",
+                })
+            if not items:
+                continue
+            res = c.post("/api/orders", {
+                "sales_region": pick(rng, regions),
+                "customer_name": pick(rng, customers),
+                "contact": pick(rng, contacts),
+                "phone": "138%08d" % rng.randrange(100000000),
+                "order_date": order_day.isoformat(),
+                "handler": "许国庆",
+                "keeper": "李顺志",
+                "remark": "随机测试出库单",
+                "items": items,
+            })
+            order_count += 1
+            print("出库单", res.get("order_no"), order_day.isoformat(), "明细数", len(items))
+
+        summary = {
+            "users": len(c.get("/api/users")),
+            "products": len(c.get("/api/products")),
+            "raw_varieties": len(c.get("/api/raw-varieties")),
+            "raw_inbound_tickets": inbound_count,
+            "raw_lots": len(c.get("/api/raw/lots")),
+            "production_records": len(c.get("/api/production")),
+            "finished_lots": len(c.get("/api/finished-lots")),
+            "inspection_reports": len(c.get("/api/inspection-reports")),
+            "orders": len(c.get("/api/orders")),
+            "seeded_orders": order_count,
+        }
+        print("随机测试数据汇总:", json.dumps(summary, ensure_ascii=False))
         c.post("/api/logout")
         print("SEED OK")
     finally:

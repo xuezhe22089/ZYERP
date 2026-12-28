@@ -37,7 +37,6 @@ class ProductionPage(BasePage):
         super(ProductionPage, self).__init__(api, main_window)
         self.settings = {}
         self.products = []
-        self.standards = []
         self.varieties = []
         self.raw_lots = []
         self.productions = []
@@ -75,11 +74,6 @@ class ProductionPage(BasePage):
         self.finished_tons_edit.setRange(0, 99999)
         self.finished_tons_edit.setSingleStep(0.1)
 
-        self.standard_combo = QComboBox()
-        self.grade_edit = QLineEdit("优质一等")
-        self.grade_edit.setReadOnly(True)
-        self.grade_edit.setToolTip("质量等级跟随执行标准，在系统管理→执行标准统一维护")
-        self.eagle_check = QCheckBox("使用鹰标")
         self.quality_manager_edit = QLineEdit()
         self.remark_edit = QLineEdit()
 
@@ -116,35 +110,28 @@ class ProductionPage(BasePage):
         grid.addWidget(QLabel("成品数量（吨）"), 1, 2)
         grid.addWidget(self.finished_tons_edit, 1, 3)
 
-        grid.addWidget(QLabel("执行标准"), 2, 0)
-        grid.addWidget(self.standard_combo, 2, 1)
-        grid.addWidget(QLabel("质量等级"), 2, 2)
-        grid.addWidget(self.grade_edit, 2, 3)
-
-        grid.addWidget(self.eagle_check, 3, 0)
-        grid.addWidget(QLabel("质检员"), 3, 1)
-        grid.addWidget(self.quality_manager_edit, 3, 2)
+        grid.addWidget(QLabel("质检员"), 2, 0)
+        grid.addWidget(self.quality_manager_edit, 2, 1)
+        grid.addWidget(QLabel("备注"), 2, 2)
+        grid.addWidget(self.remark_edit, 2, 3)
 
         # 第一组
-        grid.addWidget(QLabel("原粮领用 1 投放比例"), 4, 0)
+        grid.addWidget(QLabel("原粮领用 1 投放比例"), 3, 0)
         row1 = QHBoxLayout()
         row1.addWidget(self.v1_combo)
         row1.addWidget(self.lot1_combo)
         row1.addWidget(self.input1_edit)
         row1.addWidget(self.used1_label)
-        grid.addLayout(row1, 4, 1, 1, 3)
+        grid.addLayout(row1, 3, 1, 1, 3)
 
         # 第二组
-        grid.addWidget(self.use_second_check, 5, 0)
+        grid.addWidget(self.use_second_check, 4, 0)
         row2 = QHBoxLayout()
         row2.addWidget(self.v2_combo)
         row2.addWidget(self.lot2_combo)
         row2.addWidget(self.input2_edit)
         row2.addWidget(self.used2_label)
-        grid.addLayout(row2, 5, 1, 1, 3)
-
-        grid.addWidget(QLabel("备注"), 6, 0)
-        grid.addWidget(self.remark_edit, 6, 1, 1, 3)
+        grid.addLayout(row2, 4, 1, 1, 3)
 
         btn_row = QHBoxLayout()
         self.save_button = QPushButton("保存生产记录")
@@ -156,11 +143,10 @@ class ProductionPage(BasePage):
         btn_row.addWidget(self.clear_button)
         btn_row.addWidget(self.ratio_sum_label)
         btn_row.addStretch(1)
-        grid.addLayout(btn_row, 7, 0, 1, 4)
+        grid.addLayout(btn_row, 5, 0, 1, 4)
 
         # 信号
         self.product_combo.product_changed.connect(self._on_product_changed)
-        self.standard_combo.currentIndexChanged.connect(self._on_standard_changed)
         self.v1_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(1))
         self.v2_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(2))
         self.lot1_combo.currentIndexChanged.connect(lambda: self._mark_active(1))
@@ -245,35 +231,12 @@ class ProductionPage(BasePage):
             self.settings = {}
         if not self.quality_manager_edit.text():
             self.quality_manager_edit.setText(self.settings.get("default_quality_manager", ""))
-        self._load_standards()
         self._load_products()
         self._load_varieties()
         self._load_raw_lots()
         self._load_productions()
         self._load_finished_lots()
         self._refresh_right_panel()
-
-    def _load_standards(self):
-        keep = self.standard_combo.currentData()
-        try:
-            rows = self.api.get("/api/standards") or []
-            self.standards = rows if isinstance(rows, list) else []
-        except ApiError as e:
-            self.standards = []
-            self.status_message.emit("执行标准加载失败：%s" % e.message)
-        self.standard_combo.blockSignals(True)
-        self.standard_combo.clear()
-        for row in self.standards:
-            name = row.get("name") if isinstance(row, dict) else str(row)
-            if name:
-                self.standard_combo.addItem(name, name)
-        if keep:
-            idx = self.standard_combo.findData(keep)
-            if idx >= 0:
-                self.standard_combo.setCurrentIndex(idx)
-        self.standard_combo.blockSignals(False)
-        if self.standard_combo.count() > 0:
-            self._on_standard_changed()
 
     def _load_products(self):
         old_current = self.product_combo.current_product()
@@ -593,50 +556,9 @@ class ProductionPage(BasePage):
         else:
             used_label.setText("扣减原粮：0.00 吨")
 
-    def _grade_for_standard(self, std):
-        text = str(std or "").strip()
-        for row in self.standards or []:
-            if isinstance(row, dict) and row.get("name") == text:
-                grade = (row.get("quality_grade") or "").strip()
-                if grade:
-                    return grade
-        norm = text.upper().replace(" ", "")
-        if "19266" in norm:
-            return "优质一等"
-        if "1354" in norm:
-            return "一级"
-        return ""
-
-    def _on_standard_changed(self, *_args):
-        grade = self._grade_for_standard(self.standard_combo.currentData())
-        if grade:
-            self.grade_edit.setText(grade)
-        self._refresh_right_panel()
-
     def _on_product_changed(self, product):
         if not product:
             return
-        std = product.get("standard") or "GB/T1354-2018"
-        idx = self.standard_combo.findData(std)
-        if idx < 0:
-            matched = None
-            for name in [self.standard_combo.itemData(i) for i in range(self.standard_combo.count())]:
-                if self._grade_for_standard(name) and (
-                    ("19266" in std and "19266" in str(name))
-                    or ("1354" in std and "1354" in str(name))
-                ):
-                    matched = name
-                    break
-            if matched:
-                std = matched
-                idx = self.standard_combo.findData(std)
-            else:
-                self.standard_combo.addItem(std, std)
-                idx = self.standard_combo.count() - 1
-        self.standard_combo.setCurrentIndex(idx)
-        grade = self._grade_for_standard(std) or product.get("quality_grade") or "优质一等"
-        self.grade_edit.setText(grade)
-        self.eagle_check.setChecked(bool(product.get("eagle_mark")))
         self._refresh_right_panel()
 
     # ----------------------------- 表单填充与提交 -----------------------------
@@ -750,9 +672,6 @@ class ProductionPage(BasePage):
             "production_date": self.production_date.date().toString("yyyy-MM-dd"),
             "batch_no": self.batch_no_edit.text().strip(),
             "quality_manager": self.quality_manager_edit.text().strip(),
-            "eagle_mark": self.eagle_check.isChecked(),
-            "standard": self.standard_combo.currentData(),
-            "quality_grade": self.grade_edit.text().strip(),
             "finished_tons": finished_tons,
             "remark": self.remark_edit.text().strip(),
             "usages": usages,
@@ -773,7 +692,7 @@ class ProductionPage(BasePage):
             "产品：%s" % product.get("name", ""),
             "生产日期：%s" % payload.get("production_date", ""),
             "成品数量：%.3f 吨" % float(payload.get("finished_tons", 0)),
-            "执行标准：%s（%s）" % (payload.get("standard", ""), payload.get("quality_grade", "")),
+            "执行标准：%s（%s）" % (product.get("standard", ""), product.get("quality_grade", "")),
         ]
         for idx, u in enumerate(payload.get("usages", []), start=1):
             v = self._variety_by_id(u.get("raw_variety_id"))
@@ -857,9 +776,9 @@ class ProductionPage(BasePage):
         if product:
             panel.add_text("当前产品：%s" % product.get("name", ""), bold=True)
             panel.add_text("规格：%s kg（%s 斤）" % (product.get("spec_kg", ""), product.get("spec_jin", "")))
-            panel.add_text("执行标准：%s" % (self.standard_combo.currentData() or product.get("standard", "")))
-            panel.add_text("鹰标：%s" % ("是" if self.eagle_check.isChecked() else "否"))
-            panel.add_text("等级：%s" % (self.grade_edit.text() or product.get("quality_grade", "")))
+            panel.add_text("执行标准：%s" % product.get("standard", ""))
+            panel.add_text("鹰标：%s" % ("是" if product.get("eagle_mark") else "否"))
+            panel.add_text("等级：%s" % product.get("quality_grade", ""))
         else:
             panel.add_text("请先选择产品", bold=True)
 
@@ -923,62 +842,26 @@ class ProductionPage(BasePage):
             return self.productions[0]
         return None
 
-    def build_print_html(self, record=None):
-        record = record or self._selected_production() or {}
-        company = self.settings.get("company_name", "五常市志盈米业有限公司")
-        usages = record.get("usages") or []
-        usage_lines = []
-        for group_rows in self._group_usages(usages):
-            first = group_rows[0]
-            ratio = first.get("ratio_percent")
-            ratio_text = "投放比例 %.2f%%，" % _to_float(ratio) if ratio is not None else ""
-            batch_nos = []
-            for r in group_rows:
-                bn = r.get("raw_batch_no", "")
-                if bn and bn not in batch_nos:
-                    batch_nos.append(bn)
-            allocated = sum(_to_float(r.get("input_qty")) for r in group_rows)
-            used = sum(_to_float(r.get("raw_used_tons")) for r in group_rows)
-            usage_lines.append("%s %s %s成品分摊 %s 吨，扣减原粮 %.2f 吨" % (
-                first.get("raw_variety_name", ""), "、".join(batch_nos), ratio_text,
-                _fmt_qty(allocated), used))
-        usage_text = "；".join(usage_lines) or "-"
-        rows = [
-            ("生产批次号", record.get("batch_no", "")),
-            ("生产日期", record.get("production_date", "")),
-            ("产品", record.get("product_name", "")),
-            ("规格(kg)", record.get("spec_kg", "")),
-            ("执行标准", record.get("standard", "")),
-            ("质量等级", record.get("quality_grade", "")),
-            ("鹰标", record.get("eagle_mark", "")),
-            ("成品数量（吨）", _fmt_qty(record.get("finished_tons", 0))),
-            ("原粮领用", usage_text),
-            ("质检员", record.get("quality_manager", "")),
-            ("备注", record.get("remark", "")),
-        ]
-        body = "".join("<tr><td class='k'>%s</td><td class='v'>%s</td></tr>" % (k, v) for k, v in rows)
-        return """
-<!DOCTYPE html>
-<html><head><meta charset="utf-8"><style>
-body{{font-family:"Microsoft YaHei",sans-serif;font-size:13px;color:#222;}}
-h1{{text-align:center;font-size:18px;margin:6px 0;}}
-.company{{text-align:center;font-size:13px;margin-bottom:12px;}}
-table{{width:100%;border-collapse:collapse;}}
-td{{border:1px solid #555;padding:6px 10px;}}
-.k{{width:30%;background:#F2F2F7;font-weight:bold;}}
-</style></head><body>
-<div class="company">{company}</div>
-<h1>生产记录单</h1>
-<table>{body}</table>
-</body></html>
-""".format(company=company, body=body)
-
     def on_print_preview(self):
         record = self._selected_production()
-        if record and (record.get("business_status") or "正常") != "正常":
+        if not record:
+            dialogs.warn(self, "请先选择已保存的生产记录")
+            return
+        if (record.get("business_status") or "正常") != "正常":
             dialogs.warn(self, "该生产记录%s，不能打印生产记录单" % record.get("business_status"))
             return
-        printing.preview_html(self, self.build_print_html(), "生产记录打印预览")
+        record_id = record.get("id")
+        if not record_id:
+            dialogs.warn(self, "请先选择已保存的生产记录")
+            return
+        try:
+            printing.open_web_print(
+                self.api, "/print/production/%d" % int(record_id), "生产记录打印预览"
+            )
+        except ApiError as exc:
+            dialogs.error(self, "打印失败：%s" % exc.message, "打印失败")
+        except Exception as exc:
+            dialogs.error(self, "打印失败：%s" % exc, "打印失败")
 
     def on_export(self):
         path = dialogs.choose_save_path(self, "生产明细_%s.xlsm" % QDate.currentDate().toString("yyyyMMdd"))
