@@ -60,6 +60,23 @@
     document.getElementById('handler').value = settings.default_handler || '';
     document.getElementById('keeper').value = settings.default_keeper || '';
 
+    function formatSpec(value) {
+      if (value === null || value === undefined || value === '') return '';
+      var n = Number(value);
+      if (!isFinite(n)) return String(value);
+      if (Math.floor(n) === n) return String(n);
+      return String(parseFloat(n.toFixed(3)));
+    }
+    function productLabel(p) {
+      var name = p && p.name ? String(p.name) : '';
+      var rawSpec = p ? p.spec_kg : null;
+      var specNumber = Number(rawSpec);
+      if (rawSpec !== null && rawSpec !== undefined && rawSpec !== '' && isFinite(specNumber) && specNumber > 0) {
+        return name + formatSpec(rawSpec) + 'kg';
+      }
+      return name;
+    }
+
     var lots = [];
     var ordersMap = {};
     var lines = [emptyLine()];
@@ -100,14 +117,14 @@
     function buildLineHtml(line, idx) {
       var products = uniqueProducts();
       var prodOptions = '<option value="">请选择产品</option>' + products.map(function (p) {
-        return '<option value="' + p.id + '"' + (String(p.id) === String(line.productId) ? ' selected' : '') + '>' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg）</option>';
+        return '<option value="' + p.id + '"' + (String(p.id) === String(line.productId) ? ' selected' : '') + '>' + ZY.esc(productLabel(p)) + '</option>';
       }).join('');
       var productLots = lotsOfProduct(line.productId);
       var lotOptions = '<option value="">' + (line.productId ? '请选择成品批次' : '先选产品') + '</option>' + (productLots.length ? '' : '<option value="" disabled>该产品暂无检验合格的可出批次</option>') + productLots.map(function (l) {
         return '<option value="' + l.id + '"' + (String(l.id) === String(line.lotId) ? ' selected' : '') + '>' + ZY.esc(l.batch_no) + '（生产 ' + ZY.esc(l.production_date) + '，余 ' + ZY.tons(l.qty_remaining) + ' 吨）</option>';
       }).join('');
       var lot = findLot(line.lotId);
-      var hint = lot ? ('标准 ' + ZY.esc(lot.standard) + ' · 鹰标：' + (lot.eagle_mark ? '是' : '否') + ' · 规格 ' + lot.spec_kg + 'kg（' + lot.spec_jin + '斤/袋）· 剩余 ' + ZY.tons(lot.qty_remaining) + ' 吨' + (lot.latest_report_no ? ' · 检验报告：' + ZY.esc(lot.latest_report_no) : '')) : '选完产品和批次后自动带出规格、标准、鹰标和检验报告号';
+      var hint = lot ? ('标准 ' + ZY.esc(lot.standard) + ' · 鹰标：' + (lot.eagle_mark ? '是' : '否') + ' · 规格 ' + formatSpec(lot.spec_kg) + 'kg（' + formatSpec(lot.spec_jin) + '斤/袋）· 剩余 ' + ZY.tons(lot.qty_remaining) + ' 吨' + (lot.latest_report_no ? ' · 检验报告：' + ZY.esc(lot.latest_report_no) : '')) : '选完产品和批次后自动带出规格、标准、鹰标和检验报告号';
       if (!lot || !lot.latest_report_no) {
         if (lot) hint += ' · 检验报告：无';
       }
@@ -241,7 +258,7 @@
         listEl.innerHTML = filtered.map(function (l) {
           return '<button type="button" class="pick-item" data-lot-id="' + l.id + '">' +
             '<b>' + ZY.esc(l.product_name || '') + '</b>　批次 ' + ZY.esc(l.batch_no || '') +
-            '<span class="sub">规格 ' + l.spec_kg + 'kg（' + l.spec_jin + '斤/袋）　剩余 ' + ZY.tons(l.qty_remaining) + ' 吨' +
+            '<span class="sub">规格 ' + formatSpec(l.spec_kg) + 'kg（' + formatSpec(l.spec_jin) + '斤/袋）　剩余 ' + ZY.tons(l.qty_remaining) + ' 吨' +
             (l.latest_report_no ? '　报告 ' + ZY.esc(l.latest_report_no) : '') + '</span></button>';
         }).join('');
         Array.prototype.forEach.call(listEl.querySelectorAll('.pick-item'), function (btn) {
@@ -309,8 +326,8 @@
     function orderModalHtml(o) {
       var rows = '';
       o.items.forEach(function (it, i) {
-        rows += '<tr><td>' + (i + 1) + '</td><td>' + ZY.esc(it.product_name) + '</td><td>' + it.spec_jin + '</td><td>' + ZY.esc(it.batch_no) + '</td>' +
-          '<td>' + ZY.esc(it.eagle_mark ? '是' : '否') + '</td><td>' + ZY.esc(it.standard) + '</td><td>' + it.spec_jin + '</td>' +
+        rows += '<tr><td>' + (i + 1) + '</td><td>' + ZY.esc(it.product_name) + '</td><td>' + formatSpec(it.spec_jin) + '</td><td>' + ZY.esc(it.batch_no) + '</td>' +
+          '<td>' + ZY.esc(it.eagle_mark ? '是' : '否') + '</td><td>' + ZY.esc(it.standard) + '</td><td>' + formatSpec(it.spec_jin) + '</td>' +
           '<td>' + it.bags + '</td><td>' + ZY.money(it.unit_price) + '</td><td>' + ZY.tons(it.weight_tons) + '</td><td>' + ZY.money(it.amount) + '</td><td>' + ZY.esc(it.remark || '') + '</td></tr>';
       });
       return '<div class="modal-head"><h3>出库单 ' + ZY.esc(o.order_no) + '</h3><button type="button" class="modal-close" id="modalCloseX">&times;</button></div>' +

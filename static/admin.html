@@ -18,7 +18,13 @@
     <div class="section-title" style="margin-top:16px;">新增产品</div>
     <div class="form-grid">
       <div class="field"><label>产品名称</label><input type="text" id="pName" placeholder="如：五常大米 稻花香2号"></div>
-      <div class="field"><label>规格（kg）</label><input type="number" id="pSpec" step="0.01" min="0" placeholder="如：10"></div>
+      <div class="field"><label>规格（kg）</label>
+        <div id="pSpecRows">
+          <input type="number" class="p-spec-input" id="pSpec" step="0.01" min="0" placeholder="如：10" style="display:block;width:100%;margin-bottom:6px;">
+        </div>
+        <button type="button" class="btn btn-sm" id="addWeightBtn">添加重量（最多 5 次）</button>
+        <div class="hint" style="margin-top:4px;">重量为空的输入框不会录入</div>
+      </div>
       <div class="field"><label>执行标准</label><select id="pStandard"></select></div>
       <div class="field"><label>质量等级</label><input type="text" id="pGrade" value="优质一等" readonly title="质量等级跟随执行标准，在电脑端系统管理→执行标准统一维护"></div>
       <div class="field checkbox-line"><label><input type="checkbox" id="pEagle"> 使用鹰标</label></div>
@@ -197,23 +203,102 @@
       btn.disabled = false;
     });
 
+    var MAX_PRODUCT_WEIGHT_ADDS = 5;
+    var productWeightAdds = 0;
+
+    function updateWeightAddButton() {
+      var btn = document.getElementById('addWeightBtn');
+      if (productWeightAdds >= MAX_PRODUCT_WEIGHT_ADDS) {
+        btn.disabled = true;
+        btn.textContent = '已达上限（共 ' + (MAX_PRODUCT_WEIGHT_ADDS + 1) + ' 个重量）';
+      } else {
+        btn.disabled = false;
+        btn.textContent = '添加重量（剩余 ' + (MAX_PRODUCT_WEIGHT_ADDS - productWeightAdds) + ' 次）';
+      }
+    }
+
+    function createWeightInput() {
+      var input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'p-spec-input';
+      input.step = '0.01';
+      input.min = '0';
+      input.placeholder = '额外重量，留空不录入';
+      input.style.display = 'block';
+      input.style.width = '100%';
+      input.style.marginBottom = '6px';
+      return input;
+    }
+
+    function resetProductWeightInputs() {
+      var wrap = document.getElementById('pSpecRows');
+      var inputs = wrap.querySelectorAll('.p-spec-input');
+      for (var i = inputs.length - 1; i >= 1; i--) {
+        wrap.removeChild(inputs[i]);
+      }
+      document.getElementById('pSpec').value = '';
+      productWeightAdds = 0;
+      updateWeightAddButton();
+    }
+
+    function collectProductSpecs() {
+      var inputs = document.querySelectorAll('#pSpecRows .p-spec-input');
+      var specs = [];
+      var seen = {};
+      for (var i = 0; i < inputs.length; i++) {
+        var raw = String(inputs[i].value || '').trim();
+        if (!raw) continue;
+        var value = Number(raw);
+        if (!isFinite(value)) throw new Error('规格必须是数字');
+        if (value <= 0) throw new Error('规格必须大于 0');
+        var spec = parseFloat(value.toFixed(2));
+        var key = String(spec);
+        if (seen[key]) throw new Error('规格重量不能重复：' + key + 'kg');
+        seen[key] = true;
+        specs.push(spec);
+      }
+      if (!specs.length) throw new Error('请至少填写一个重量');
+      if (specs.length > MAX_PRODUCT_WEIGHT_ADDS + 1) {
+        throw new Error('最多只能录入 ' + (MAX_PRODUCT_WEIGHT_ADDS + 1) + ' 个重量');
+      }
+      return specs;
+    }
+
+    document.getElementById('addWeightBtn').addEventListener('click', function () {
+      if (productWeightAdds >= MAX_PRODUCT_WEIGHT_ADDS) return;
+      var input = createWeightInput();
+      document.getElementById('pSpecRows').appendChild(input);
+      productWeightAdds += 1;
+      updateWeightAddButton();
+      input.focus();
+    });
+    updateWeightAddButton();
+
     document.getElementById('addProductBtn').addEventListener('click', async function () {
       var btn = this;
+      var name = document.getElementById('pName').value.trim();
+      if (!name) { ZY.toast('请填写产品名称'); return; }
+      var specs;
+      try {
+        specs = collectProductSpecs();
+      } catch (ex) {
+        ZY.toast(ex.message);
+        return;
+      }
       var payload = {
-        name: document.getElementById('pName').value.trim(),
-        spec_kg: ZY.num(document.getElementById('pSpec').value),
+        name: name,
+        spec_kg_list: specs,
         standard: document.getElementById('pStandard').value,
         eagle_mark: document.getElementById('pEagle').checked,
         quality_grade: document.getElementById('pGrade').value.trim()
       };
-      if (!payload.name) { ZY.toast('请填写产品名称'); return; }
-      if (payload.spec_kg <= 0) { ZY.toast('规格必须大于 0'); return; }
       btn.disabled = true;
       try {
-        await ZY.api('/api/products', { method: 'POST', json: payload });
-        ZY.toast('产品已新增');
+        var res = await ZY.api('/api/products/batch', { method: 'POST', json: payload });
+        var count = res && res.products ? res.products.length : specs.length;
+        ZY.toast('产品已新增，共 ' + count + ' 个重量');
         document.getElementById('pName').value = '';
-        document.getElementById('pSpec').value = '';
+        resetProductWeightInputs();
         await loadProducts();
       } catch (ex) { ZY.toast(ex.message); }
       btn.disabled = false;

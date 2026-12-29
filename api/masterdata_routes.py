@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
+import math
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
 
 import database
 from auth import get_current_user, require_roles
-from schemas import (ProductIn, ProductUpdateIn, StandardIn,
+from schemas import (ProductBatchIn, ProductIn, ProductUpdateIn, StandardIn,
                      StandardUpdateIn, VarietyIn, VarietyUpdateIn)
 
 router = APIRouter()
@@ -257,6 +258,78 @@ def create_product(payload: ProductIn, user: Dict[str, Any] = Depends(get_curren
         )
         database.log_action(conn, user, "新增产品", "%s %skg" % (name, payload.spec_kg))
     return {"ok": True}
+
+
+@router.post("/api/products/batch")
+def create_products_batch(payload: ProductBatchIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请填写产品名称")
+    specs = []
+    seen = set()
+    for raw_value in payload.spec_kg_list:
+        try:
+            spec = round(float(raw_value), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="规格必须是数字")
+        if not math.isfinite(spec) or spec <= 0:
+            raise HTTPException(status_code=400, detail="规格必须大于 0")
+        if spec in seen:
+            raise HTTPException(status_code=400, detail="同一产品重量不能重复：%gkg" % spec)
+        seen.add(spec)
+        specs.append(spec)
+    if not specs:
+        raise HTTPException(status_code=400, detail="请至少填写一个重量")
+    if len(specs) > 6:
+        raise HTTPException(status_code=400, detail="最多只能录入 6 个重量")
+    raw_standard = payload.standard.strip() or "GB/T1354-2018"
+    with database.tx() as conn:
+        standard = database.canonical_standard_name(conn, raw_standard)
+        if not standard:
+            raise HTTPException(status_code=400, detail="请选择执行标准")
+        database.ensure_standard_exists(conn, standard)
+        quality_grade = database.standard_quality_grade(conn, standard, payload.quality_grade.strip())
+        placeholders = ",".join("?" for _ in specs)
+        duplicates = conn.execute(
+            "SELECT spec_kg FROM products WHERE name=? AND spec_kg IN (%s) ORDER BY spec_kg" % placeholders,
+            [name] + specs,
+        ).fetchall()
+        if duplicates:
+            existing = "、".join("%gkg" % row["spec_kg"] for row in duplicates)
+            raise HTTPException(status_code=400, detail="同名称同规格的产品已存在：%s" % existing)
+        now = database.now_str()
+        created = []
+        for spec in specs:
+            cur = conn.execute(
+                """INSERT INTO products(name, spec_kg, standard, eagle_mark, quality_grade, active, created_at)
+                   VALUES (?, ?, ?, ?, ?, 1, ?)""",
+                (
+                    name,
+                    spec,
+                    standard,
+                    1 if payload.eagle_mark else 0,
+                    quality_grade,
+                    now,
+                ),
+            )
+            created.append({
+                "id": cur.lastrowid,
+                "name": name,
+                "spec_kg": spec,
+                "spec_jin": round(spec * 2, 2),
+                "standard": standard,
+                "eagle_mark": bool(payload.eagle_mark),
+                "quality_grade": quality_grade,
+                "active": True,
+            })
+        database.log_action(
+            conn, user, "新增产品",
+            "%s %s（共 %d 个规格）" % (
+                name, "、".join("%gkg" % spec for spec in specs), len(specs),
+            ),
+        )
+    return {"ok": True, "products": created}
 
 
 @router.put("/api/products/{product_id}")

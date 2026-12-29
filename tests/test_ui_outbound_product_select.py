@@ -136,6 +136,9 @@ def main():
                      if isinstance(p_combo.itemData(i), dict)]
             check(names and set(names) == {"珍珠米", "稻花香"} and "无库存产品" not in names,
                   "出库产品候选只包含有合格可出库库存的产品")
+            display_texts = [p_combo.itemText(i) for i in range(p_combo.count())]
+            check("珍珠米5kg" in display_texts and "稻花香10kg" in display_texts,
+                  "出库产品下拉显示产品名+规格kg，无括号且整数不带 .0")
             check(p_combo.itemData(0) is None and "请选择产品" in p_combo.itemText(0),
                   "产品行默认显示占位项“请选择产品”")
             check(l_combo.count() == 1 and l_combo.currentData() is None,
@@ -235,6 +238,11 @@ def main():
                       if isinstance(p_combo.itemData(i), dict)]
             check("珍珠米（新）" in names2,
                   "产品资料更新后出库产品下拉显示新名称")
+            updated_labels = [p_combo.itemText(i) for i in range(p_combo.count())
+                              if isinstance(p_combo.itemData(i), dict)
+                              and p_combo.itemData(i).get("name") == "珍珠米（新）"]
+            check(updated_labels == ["珍珠米（新）7.5kg"],
+                  "产品资料更新后出库下拉显示新名称并保留自带括号与规格 7.5kg")
             # 重新选中更新后的产品，规格应使用新规格 7.5kg -> 15 斤
             idx_new = [i for i in range(p_combo.count())
                        if isinstance(p_combo.itemData(i), dict)
@@ -247,6 +255,15 @@ def main():
             check(page.detail_table.item(0, 2).text() == "15"
                   and page.detail_table.item(0, 7).text() == "GB/T19266-2024",
                   "产品资料更新后新规格/标准在出库批次联动中生效")
+
+            html = open(os.path.join(ROOT, "static", "outbound.html"), encoding="utf-8").read()
+            check("function formatSpec(value)" in html and "ZY.esc(productLabel(p))" in html,
+                  "网页端和手机端出库页产品下拉使用产品名+规格kg格式")
+            check("formatSpec(lot.spec_kg)" in html and "formatSpec(l.spec_kg)" in html
+                  and "formatSpec(it.spec_jin)" in html,
+                  "网页端和手机端出库页批次提示、选批次弹窗和出库单规格去掉 .0")
+            check("'（' + p.spec_kg + 'kg）" not in html,
+                  "网页端和手机端出库页产品下拉不再显示外层括号")
         finally:
             try:
                 if ctx.stop_backend:

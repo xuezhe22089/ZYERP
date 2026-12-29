@@ -1,7 +1,7 @@
 # ZYERP 功能状态与未完成清单
 
-整理日期：2026-12-28
-适用版本：1.3.6（源码目录与 `dist\ZYERP绿色便携版` 已同步 1.3.6 最新代码，本机同步启动并生成局域网下载链接，不上传豆包）
+整理日期：2026-12-29
+适用版本：1.3.8（绿色便携版已停用，统一使用源码目录与正式版安装包，不上传豆包）
 
 说明：本文只保留当前实际情况。早期只读缺口分析、旧版主题、旧版端口和多 Agent 分工草案已删除。
 
@@ -43,7 +43,7 @@
 | 备份加密与跨盘备份 | 未实现 | 当前为 SQLite 明文备份，保留最近 30 份；保留份数不可配置 |
 | 真实环境验证 | 未完成 | 未在真实 Windows 7 和 Office 2016 上实测；本机为 Windows 10/11 与 Office 2021 |
 | 便携压缩包重新打包 | 已停止 | 本轮起统一分发正式版安装包，不再生成绿色便携版压缩包 |
-| 正式版安装包 | 已完成（2026-12-28，自签名） | Inno Setup 6 构建 `dist\installer\ZYERP_Setup_1.3.6.exe`，不包含 `data`/`backups`；安装程序、内置 `ZYERP.exe` 和卸载程序已用“光辉龙鑫电脑”自签名证书签名；安装程序、桌面端和网页服务启动时读取系统根证书存储并校验同一张公钥证书的 SHA-1 指纹和当前有效期，未导入、指纹不一致或过期提示“没有安装证书”；每台目标电脑首次安装前需运行 `导入证书.bat`，取消信任用 `清除证书.bat`，不自动迁移便携版数据，未在真实 Windows 7 实测 |
+| 正式版安装包 | 已完成（2026-12-28，自签名） | Inno Setup 6 从源码目录、`.python38` 运行时、`.venv38` 依赖和 `dist\_exe\ZYERP.exe` 启动器直接暂存构建（不再依赖便携版），产物 `dist\installer\ZYERP_Setup_1.3.8.exe`，不包含 `data`/`backups`；安装程序、内置 `ZYERP.exe` 和卸载程序已用“光辉龙鑫电脑”自签名证书签名；安装程序、桌面端和网页服务启动时读取系统根证书存储并校验同一张公钥证书的 SHA-1 指纹和当前有效期，未导入、指纹不一致或过期提示“没有安装证书”；每台目标电脑首次安装前需运行 `导入证书.bat`，取消信任用 `清除证书.bat`，未在真实 Windows 7 实测 |
 | 出厂检验报告批量导出 | 已实现（2026-12-27） | 单份与汇总导出第 3 至 20 行行高 30；网页端和电脑端支持勾选、导出选中与导出全部；每份报告一个工作表，默认排除已作废 |
 | 原粮入库明细界面 | 已优化（2026-12-27） | 筛选栏紧凑单行，1280×760 明细表可显示多行，缩放后无横向裁切 |
 | 稻谷检验报告导出 | 已实现（2026-12-27） | 以未作废入库明细为数据源，一条入库明细一份报告，沿用《志盈稻谷检验报告.xlsx》模板只替换数值；支持全部/勾选导出 .xlsx，随机结果首次导出后持久化；打印区域限定 A1:F18 并单页缩放，去除每份报告后的空白页 |
@@ -64,6 +64,5 @@
 - 桌面 UI 回归：`tests\test_ui_product_and_right_panel.py` 21 项、`tests\test_ui_production_product_select.py` 15 项、`tests\test_ui_outbound_product_select.py` 17 项断言全部通过。
 - 代码索引：本机 SpannerCG 0.1.19 使用 `node:sqlite` 本地索引，已执行 `spannercg sync` 同步至最新源码，`spannercg status` 显示 46 个文件、1643 个符号节点、6780 条关系，状态为 up to date。
 - 启动源码：`D:\ALL_project\ZYERP\start_erp.bat`。
-- 启动便携目录：`D:\ALL_project\ZYERP\dist\ZYERP绿色便携版\启动ERP.bat`（也可用 `start_erp.bat` 或 `ZYERP.exe`）。
-- 当前 `dist\ZYERP绿色便携版` 已同步最新 1.3.6 源码与文档，仅用于本地同步和安装包构建；不再生成绿色便携版压缩包，不上传豆包。
-- 正式版安装包：`dist\installer\ZYERP_Setup_1.3.6.exe`，已签名并复制到便携版 `static\downloads\ZYERP_Setup_1.3.6.exe`，局域网下载地址 `http://192.168.5.120:8000/static/downloads/ZYERP_Setup_1.3.6.exe`，不上传豆包；证书导入包在 `static\downloads\ZYERP证书导入包.zip`。
+- 绿色便携版已停用，`dist\ZYERP绿色便携版` 目录不再维护，也不再作为同步或打包来源。
+- 正式版安装包：`dist\installer\ZYERP_Setup_1.3.8.exe`，已签名并复制到 `static\downloads\ZYERP_Setup_1.3.8.exe`，局域网下载地址 `http://192.168.5.120:8000/static/downloads/ZYERP_Setup_1.3.8.exe`，不上传豆包。

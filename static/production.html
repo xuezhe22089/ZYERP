@@ -14,7 +14,9 @@
     <form id="prodForm" novalidate>
       <div class="form-grid">
         <div class="field"><label>生产日期</label><input type="date" id="production_date" required></div>
-        <div class="field"><label>产品名称</label><select id="product_id" required></select></div>
+        <div class="field" id="productDesktopNameField"><label>产品名称</label><select id="product_name"></select></div>
+        <div class="field" id="productDesktopWeightField"><label>重量规格</label><select id="product_weight"></select></div>
+        <div class="field" id="productMobileField" style="display:none;"><label>产品</label><button type="button" id="productMobileBtn" class="btn" style="width:100%;text-align:left;">请选择产品</button></div>
         <div class="field"><label>生产批次号</label><input type="text" id="batch_no" placeholder="留空自动生成生产日期-1（同日期依次递增）"></div>
         <div class="field"><label>成品数量（吨）</label><input type="number" id="finished_tons" step="0.001" min="0" required></div>
         <div class="field"><label>质检员</label><input type="text" id="quality_manager"></div>
@@ -72,21 +74,178 @@
     var productionRows = [];
     document.getElementById('quality_manager').value = settings.default_quality_manager || '';
 
-    var products = await ZY.api('/api/products');
-    var pSel = document.getElementById('product_id');
-    pSel.innerHTML = '<option value="">请选择产品</option>' + products.map(function (p) {
-      return '<option value="' + p.id + '">' + ZY.esc(p.name) + '（' + p.spec_kg + 'kg / ' + p.spec_jin + '斤）</option>';
-    }).join('');
+    function formatSpec(value) {
+      if (value === null || value === undefined || value === '') return '';
+      var n = Number(value);
+      if (!isFinite(n)) return String(value);
+      if (Math.floor(n) === n) return String(n);
+      return String(parseFloat(n.toFixed(3)));
+    }
+    function productLabel(p) {
+      var name = p && p.name ? String(p.name) : '';
+      var rawSpec = p ? p.spec_kg : null;
+      var specNumber = Number(rawSpec);
+      if (rawSpec !== null && rawSpec !== undefined && rawSpec !== '' && isFinite(specNumber) && specNumber > 0) {
+        return name + formatSpec(rawSpec) + 'kg';
+      }
+      return name;
+    }
 
+    var products = await ZY.api('/api/products');
+    var pNameSel = document.getElementById('product_name');
+    var pWeightSel = document.getElementById('product_weight');
+    var pMobileBtn = document.getElementById('productMobileBtn');
+    var selectedProductId = '';
+
+    function productNames() {
+      var seen = {};
+      var names = [];
+      products.forEach(function (p) {
+        var name = p && p.name ? String(p.name) : '';
+        if (!name || seen[name]) return;
+        seen[name] = true;
+        names.push(name);
+      });
+      return names;
+    }
+    function productsForName(name) {
+      return products.filter(function (p) { return p && p.name === name; })
+        .sort(function (a, b) { return ZY.num(a.spec_kg) - ZY.num(b.spec_kg); });
+    }
+    function findProductById(id) {
+      return products.find(function (p) { return String(p.id) === String(id); }) || null;
+    }
+    function selectedProduct() {
+      return selectedProductId ? findProductById(selectedProductId) : null;
+    }
+    function fillProductNameSelect(keepName) {
+      var names = productNames();
+      pNameSel.innerHTML = '<option value="">请选择产品</option>' + names.map(function (n) {
+        return '<option value="' + ZY.esc(n) + '">' + ZY.esc(n) + '</option>';
+      }).join('');
+      pNameSel.value = keepName && names.indexOf(keepName) >= 0 ? keepName : '';
+    }
+    function populateWeightSelect(name, keepId) {
+      pWeightSel.innerHTML = '';
+      var list = name ? productsForName(name) : [];
+      if (!name) {
+        pWeightSel.innerHTML = '<option value="">请先选择产品</option>';
+        pWeightSel.disabled = true;
+        selectedProductId = '';
+        return;
+      }
+      if (!list.length) {
+        pWeightSel.innerHTML = '<option value="">无可用重量</option>';
+        pWeightSel.disabled = true;
+        selectedProductId = '';
+        return;
+      }
+      pWeightSel.disabled = false;
+      if (list.length === 1) {
+        pWeightSel.innerHTML = '<option value="' + list[0].id + '">' + ZY.esc(formatSpec(list[0].spec_kg) + 'kg') + '</option>';
+        pWeightSel.value = String(list[0].id);
+      } else {
+        pWeightSel.innerHTML = '<option value="">请选择重量</option>' + list.map(function (p) {
+          return '<option value="' + p.id + '">' + ZY.esc(formatSpec(p.spec_kg) + 'kg') + '</option>';
+        }).join('');
+        if (keepId && list.some(function (p) { return String(p.id) === String(keepId); })) {
+          pWeightSel.value = String(keepId);
+        } else {
+          pWeightSel.value = '';
+        }
+      }
+      selectedProductId = pWeightSel.value || '';
+    }
+    function syncMobileProductButton() {
+      var p = selectedProduct();
+      pMobileBtn.textContent = p ? productLabel(p) : '请选择产品';
+    }
     function updateProductInfo() {
       var info = document.getElementById('productInfo');
-      var p = products.find(function (x) { return String(x.id) === pSel.value; });
-      if (!p) { info.textContent = '请选择产品，执行标准、鹰标和质量等级将按产品资料自动带出'; return; }
-      info.textContent = '当前产品：' + p.name + '　规格：' + p.spec_kg + ' kg（' + p.spec_jin + ' 斤）' +
+      var p = selectedProduct();
+      if (!p) {
+        if (pNameSel.value && productsForName(pNameSel.value).length > 1) {
+          info.textContent = '已选产品：' + pNameSel.value + '，请继续选择重量规格';
+        } else {
+          info.textContent = '请选择产品，执行标准、鹰标和质量等级将按产品资料自动带出';
+        }
+        return;
+      }
+      info.textContent = '当前产品：' + p.name + '　规格：' + formatSpec(p.spec_kg) + ' kg（' + formatSpec(p.spec_jin) + ' 斤）' +
         '　执行标准：' + (p.standard || '') + '　鹰标：' + (p.eagle_mark ? '是' : '否') +
         '　等级：' + (p.quality_grade || '');
     }
-    pSel.addEventListener('change', updateProductInfo);
+    function refreshProductUI() {
+      updateProductInfo();
+      syncMobileProductButton();
+    }
+    function selectProduct(p) {
+      if (!p) return;
+      selectedProductId = String(p.id);
+      fillProductNameSelect(p.name);
+      populateWeightSelect(p.name, p.id);
+      refreshProductUI();
+    }
+    function openMobileProductPicker() {
+      var names = productNames();
+      var listHtml = names.length ? names.map(function (n) {
+        return '<button type="button" class="pick-item" data-name="' + ZY.esc(n) + '"><b>' + ZY.esc(n) + '</b>' +
+          '<span class="sub">' + productsForName(n).length + ' 种重量</span></button>';
+      }).join('') : '<div class="empty">暂无可选产品</div>';
+      ZY.showModal('<div class="modal-head"><h3>选择产品</h3><button type="button" class="modal-close" id="pickCloseX">×</button></div>' +
+        '<div class="pick-list" id="pickList">' + listHtml + '</div>');
+      document.getElementById('pickCloseX').addEventListener('click', ZY.closeModal);
+      document.getElementById('pickList').addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.pick-item') : null;
+        if (!btn) return;
+        var name = btn.getAttribute('data-name');
+        var opts = productsForName(name);
+        if (opts.length === 1) {
+          selectProduct(opts[0]);
+          ZY.closeModal();
+        } else {
+          openMobileWeightPicker(name);
+        }
+      });
+    }
+    function openMobileWeightPicker(name) {
+      var opts = productsForName(name);
+      var html = '<div class="modal-head"><h3>' + ZY.esc(name) + ' · 选择重量</h3><button type="button" class="modal-close" id="pickCloseX">×</button></div>' +
+        '<div class="pick-list" id="pickList">' + opts.map(function (p) {
+          return '<button type="button" class="pick-item" data-id="' + p.id + '"><b>' + ZY.esc(formatSpec(p.spec_kg) + 'kg') + '</b>' +
+            '<span class="sub">' + ZY.esc(p.standard || '') + ' · 等级 ' + ZY.esc(p.quality_grade || '') + ' · 鹰标 ' + (p.eagle_mark ? '是' : '否') + '</span></button>';
+        }).join('') + '</div>' +
+        '<div class="form-actions" style="margin-top:10px;"><button type="button" class="btn" id="pickBackBtn">返回选择产品</button></div>';
+      ZY.showModal(html);
+      document.getElementById('pickCloseX').addEventListener('click', ZY.closeModal);
+      document.getElementById('pickBackBtn').addEventListener('click', openMobileProductPicker);
+      document.getElementById('pickList').addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.pick-item') : null;
+        if (!btn) return;
+        var p = findProductById(btn.getAttribute('data-id'));
+        if (p) {
+          selectProduct(p);
+          ZY.closeModal();
+        }
+      });
+    }
+    pNameSel.addEventListener('change', function () {
+      populateWeightSelect(pNameSel.value);
+      refreshProductUI();
+    });
+    pWeightSel.addEventListener('change', function () {
+      selectedProductId = pWeightSel.value || '';
+      refreshProductUI();
+    });
+    pMobileBtn.addEventListener('click', openMobileProductPicker);
+    if (mobile) {
+      document.getElementById('productDesktopNameField').style.display = 'none';
+      document.getElementById('productDesktopWeightField').style.display = 'none';
+      document.getElementById('productMobileField').style.display = '';
+    }
+    fillProductNameSelect('');
+    populateWeightSelect('');
+    refreshProductUI();
 
     var varieties = await ZY.api('/api/raw-varieties');
     var lots = await ZY.api('/api/raw/lots?only_available=1');
@@ -176,7 +335,6 @@
       }
       recalcAll();
     });
-    updateProductInfo();
 
     function clearForm() {
       ['batch_no', 'finished_tons', 'input2', 'remark'].forEach(function (id) {
@@ -235,7 +393,7 @@
         }
         var opHtml = opParts.join(' ') || '-';
         html += '<tr><td>' + r.seq + '</td><td><b>' + ZY.esc(r.batch_no) + '</b></td><td>' + ZY.esc(r.production_date) + '</td><td>' + ZY.esc(r.product_name) + '</td>' +
-          '<td class="num">' + r.spec_kg + 'kg</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
+          '<td class="num">' + ZY.esc(formatSpec(r.spec_kg)) + 'kg</td><td>' + ZY.esc(r.standard) + '</td><td class="center">' + ZY.esc(r.eagle_mark) + '</td><td>' + ZY.esc(r.quality_grade) + '</td>' +
           '<td class="num"><b>' + ZY.tons(r.finished_tons) + '</b></td><td>' + (rawText || '-') + '</td><td>' + ZY.esc(r.quality_manager || '') + '</td><td class="hint">' + ZY.esc(r.created_at) + '</td>' +
           '<td class="center">' + ZY.esc(bizStatus) + '</td><td class="center">' + opHtml + '</td></tr>';
       });
@@ -296,9 +454,9 @@
       return v ? v.name : '';
     }
     function openSaveConfirm(payload) {
-      var product = products.find(function (x) { return x.id === payload.product_id; });
+      var product = findProductById(payload.product_id);
       var lines = [
-        '产品：' + ZY.esc(product ? product.name : ''),
+        '产品：' + ZY.esc(product ? productLabel(product) : ''),
         '生产日期：' + ZY.esc(payload.production_date),
         '成品数量：' + ZY.tons(payload.finished_tons) + ' 吨',
         '执行标准：' + ZY.esc(product ? product.standard : '') + '（' + ZY.esc(product ? product.quality_grade : '') + '）'
@@ -348,7 +506,9 @@
     document.getElementById('prodForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var usages = [];
-      if (!pSel.value) { ZY.toast('请选择产品'); return; }
+      if (!pNameSel.value) { ZY.toast('请选择产品'); return; }
+      var selected = selectedProduct();
+      if (!selected) { ZY.toast('请选择重量规格'); return; }
       if (!document.getElementById('production_date').value) { ZY.toast('请选择生产日期'); return; }
       if (ZY.num(document.getElementById('finished_tons').value) <= 0) { ZY.toast('成品数量必须大于 0'); return; }
       var second = document.getElementById('useSecond').checked;
@@ -373,7 +533,7 @@
         usages.push({ raw_variety_id: parseInt(v2.value, 10), raw_lot_id: lot2.value ? parseInt(lot2.value, 10) : null, ratio_percent: ratio2 });
       }
       var payload = {
-        product_id: parseInt(pSel.value, 10),
+        product_id: parseInt(selected.id, 10),
         production_date: document.getElementById('production_date').value,
         batch_no: document.getElementById('batch_no').value.trim(),
         quality_manager: document.getElementById('quality_manager').value.trim(),

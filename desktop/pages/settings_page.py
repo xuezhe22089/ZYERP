@@ -7,6 +7,7 @@
 """
 
 import csv
+import math
 import os
 from urllib.parse import urlparse
 
@@ -32,6 +33,34 @@ DEFAULT_QUALITY_GRADE = "优质一等"
 SERVICE_QR_SIZE = 200
 SERVICE_QR_BOX = 220
 SERVICE_REFRESH_MS = 3000
+MAX_PRODUCT_WEIGHT_ADDS = 5
+MAX_PRODUCT_WEIGHTS = MAX_PRODUCT_WEIGHT_ADDS + 1
+
+
+def _parse_product_spec_texts(texts):
+    """解析新增产品弹窗中的多个重量输入，空值忽略，返回去重且保留两位小数的重量列表。"""
+    specs = []
+    seen = set()
+    for text in texts:
+        raw = (text or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError("规格必须是数字")
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("规格必须大于 0")
+        spec = round(value, 2)
+        if spec in seen:
+            raise ValueError("规格重量不能重复：%gkg" % spec)
+        if len(specs) >= MAX_PRODUCT_WEIGHTS:
+            raise ValueError("最多只能录入 %d 个重量" % MAX_PRODUCT_WEIGHTS)
+        seen.add(spec)
+        specs.append(spec)
+    if not specs:
+        raise ValueError("请至少填写一个重量")
+    return specs
 
 
 def _grade_for_standard(standards, standard, fallback=""):
@@ -648,6 +677,12 @@ class SettingsPage(BasePage):
         self.data_changed.emit()
         return result
 
+    def add_product_batch(self, values):
+        result = self.api.post("/api/products/batch", values)
+        self._refresh_products()
+        self.data_changed.emit()
+        return result
+
     def update_product(self, pid, values):
         result = self.api.put("/api/products/%d" % pid, values)
         self._refresh_products()
@@ -659,11 +694,11 @@ class SettingsPage(BasePage):
         if values is None:
             return
         try:
-            self.add_product(values)
+            self.add_product_batch(values)
         except ApiError as exc:
             dialogs.error(self, exc.message)
             return
-        dialogs.info(self, "产品已新增")
+        dialogs.info(self, "产品已新增（共 %d 个重量）" % len(values.get("spec_kg_list") or []))
 
     def _edit_product_dialog(self):
         row = self.products_table.selected_row()
@@ -681,11 +716,46 @@ class SettingsPage(BasePage):
         dialogs.info(self, "产品已更新")
 
     def _product_dialog(self, row):
+        is_add = row is None
         dlg = QDialog(self)
         dlg.setWindowTitle("产品资料")
         form = QGridLayout(dlg)
         name_edit = QLineEdit(row.get("name") if row else "")
-        spec_edit = QLineEdit(str(row.get("spec_kg") if row else ""))
+        spec_edits = []
+        spec_edit = None
+        weights_wrap = None
+        add_weight_btn = None
+
+        if is_add:
+            weights_wrap = QWidget(dlg)
+            weights_layout = QVBoxLayout(weights_wrap)
+            weights_layout.setContentsMargins(0, 0, 0, 0)
+            weights_layout.setSpacing(6)
+
+            def _new_weight_edit():
+                edit = QLineEdit()
+                edit.setPlaceholderText("填写重量，留空不录入")
+                return edit
+
+            spec_edits.append(_new_weight_edit())
+            weights_layout.addWidget(spec_edits[0])
+            add_weight_btn = QPushButton("添加重量（最多 %d 次）" % MAX_PRODUCT_WEIGHT_ADDS)
+
+            def _add_weight_row():
+                if len(spec_edits) >= MAX_PRODUCT_WEIGHTS:
+                    return
+                edit = _new_weight_edit()
+                spec_edits.append(edit)
+                weights_layout.insertWidget(weights_layout.count() - 1, edit)
+                if len(spec_edits) >= MAX_PRODUCT_WEIGHTS:
+                    add_weight_btn.setEnabled(False)
+                    add_weight_btn.setText("已达上限（共 %d 个重量）" % MAX_PRODUCT_WEIGHTS)
+
+            add_weight_btn.clicked.connect(_add_weight_row)
+            weights_layout.addWidget(add_weight_btn, 0, Qt.AlignLeft)
+        else:
+            spec_edit = QLineEdit(str(row.get("spec_kg") if row else ""))
+
         standard_combo = QComboBox()
         standard_names = [
             s.get("name") for s in (self._standards or [])
@@ -730,8 +800,12 @@ class SettingsPage(BasePage):
         active_check.setChecked(bool(row.get("active")) if row else True)
         form.addWidget(QLabel("产品名称"), 0, 0)
         form.addWidget(name_edit, 0, 1)
-        form.addWidget(QLabel("规格(kg)"), 1, 0)
-        form.addWidget(spec_edit, 1, 1)
+        if is_add:
+            form.addWidget(QLabel("规格(kg)"), 1, 0, Qt.AlignTop)
+            form.addWidget(weights_wrap, 1, 1)
+        else:
+            form.addWidget(QLabel("规格(kg)"), 1, 0)
+            form.addWidget(spec_edit, 1, 1)
         form.addWidget(QLabel("执行标准"), 2, 0)
         form.addWidget(standard_combo, 2, 1)
         form.addWidget(QLabel("质量等级"), 3, 0)
@@ -744,14 +818,8 @@ class SettingsPage(BasePage):
         form.addWidget(buttons, 5, 0, 1, 2)
         if dlg.exec_() != QDialog.Accepted:
             return None
-        try:
-            spec_kg = float(spec_edit.text().strip())
-        except ValueError:
-            dialogs.error(self, "规格必须是数字")
-            return None
         values = {
             "name": name_edit.text().strip(),
-            "spec_kg": spec_kg,
             "standard": standard_combo.currentText(),
             "eagle_mark": eagle_check.isChecked(),
             "quality_grade": grade_edit.text().strip() or DEFAULT_QUALITY_GRADE,
@@ -759,6 +827,18 @@ class SettingsPage(BasePage):
         }
         if not values["name"]:
             dialogs.error(self, "请填写产品名称")
+            return None
+        if is_add:
+            try:
+                values["spec_kg_list"] = _parse_product_spec_texts([e.text() for e in spec_edits])
+            except ValueError as exc:
+                dialogs.error(self, str(exc))
+                return None
+            return values
+        try:
+            values["spec_kg"] = float(spec_edit.text().strip())
+        except ValueError:
+            dialogs.error(self, "规格必须是数字")
             return None
         return values
 

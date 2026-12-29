@@ -18,7 +18,11 @@ from ..widgets import dialogs
 from .. import printing
 from .. import theme as T
 from ..api_client import ApiError
-from ..formatting import fmt_qty2 as _fmt_qty, to_float as _to_float
+from ..formatting import fmt_qty2 as _fmt_qty, fmt_trim_number, to_float as _to_float
+
+
+def _product_name_text(product):
+    return product.get("name", "")
 
 
 class ProductionPage(ExportActionsMixin, BasePage):
@@ -55,8 +59,13 @@ class ProductionPage(ExportActionsMixin, BasePage):
         self.production_date.setDisplayFormat("yyyy-MM-dd")
         self.production_date.setDate(QDate.currentDate())
 
-        self.product_combo = ProductCombo()
-        self.product_combo.setMinimumWidth(220)
+        self.product_combo = ProductCombo(display_formatter=_product_name_text)
+        self.product_combo.setMinimumWidth(170)
+        self.product_combo.set_products([], empty_text="请选择产品")
+        self.product_weight_combo = QComboBox()
+        self.product_weight_combo.setMinimumWidth(100)
+        self.product_weight_combo.addItem("请先选择产品", None)
+        self.product_weight_combo.setEnabled(False)
         self.batch_no_edit = QLineEdit()
         self.batch_no_edit.setPlaceholderText("留空自动生成生产日期-1（同日期依次递增）")
 
@@ -94,7 +103,11 @@ class ProductionPage(ExportActionsMixin, BasePage):
         grid.addWidget(QLabel("生产日期"), 0, 0)
         grid.addWidget(self.production_date, 0, 1)
         grid.addWidget(QLabel("产品"), 0, 2)
-        grid.addWidget(self.product_combo, 0, 3)
+        product_row = QHBoxLayout()
+        product_row.setSpacing(8)
+        product_row.addWidget(self.product_combo, 1)
+        product_row.addWidget(self.product_weight_combo, 0)
+        grid.addLayout(product_row, 0, 3)
 
         grid.addWidget(QLabel("生产批次号"), 1, 0)
         grid.addWidget(self.batch_no_edit, 1, 1)
@@ -137,7 +150,8 @@ class ProductionPage(ExportActionsMixin, BasePage):
         grid.addLayout(btn_row, 5, 0, 1, 4)
 
         # 信号
-        self.product_combo.product_changed.connect(self._on_product_changed)
+        self.product_combo.selection_changed.connect(self._on_product_name_selection_changed)
+        self.product_weight_combo.currentIndexChanged.connect(self._on_weight_changed)
         self.v1_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(1))
         self.v2_combo.currentIndexChanged.connect(lambda: self._on_variety_changed(2))
         self.lot1_combo.currentIndexChanged.connect(lambda: self._mark_active(1))
@@ -157,7 +171,7 @@ class ProductionPage(ExportActionsMixin, BasePage):
             {"key": "batch_no", "title": "生产批次号", "width": 130},
             {"key": "production_date", "title": "生产日期", "width": 100},
             {"key": "product_name", "title": "产品", "width": 130},
-            {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right"},
+            {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right", "format": "%g"},
             {"key": "standard", "title": "执行标准", "width": 130},
             {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center", "kind": "bool"},
             {"key": "quality_grade", "title": "等级", "width": 80},
@@ -189,7 +203,7 @@ class ProductionPage(ExportActionsMixin, BasePage):
             {"key": "production_date", "title": "生产日期", "width": 100},
             {"key": "batch_no", "title": "批次号", "width": 130},
             {"key": "product_name", "title": "产品", "width": 130},
-            {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right"},
+            {"key": "spec_kg", "title": "规格(kg)", "width": 80, "align": "right", "format": "%g"},
             {"key": "standard", "title": "执行标准", "width": 130},
             {"key": "eagle_mark", "title": "鹰标", "width": 60, "align": "center", "kind": "bool"},
             {"key": "quality_grade", "title": "等级", "width": 80},
@@ -230,29 +244,99 @@ class ProductionPage(ExportActionsMixin, BasePage):
         self._refresh_right_panel()
 
     def _load_products(self):
-        old_current = self.product_combo.current_product()
+        old_current = self.current_product()
         old_id = old_current.get("id") if isinstance(old_current, dict) else None
-        old_by_id = {
-            p.get("id"): dict(p) for p in (self.products or []) if isinstance(p, dict)
-        }
         try:
             rows = self.api.get("/api/products") or []
             self.products = rows if isinstance(rows, list) else []
         except ApiError as e:
             self.products = []
             self.status_message.emit("产品加载失败：%s" % e.message)
-        self.product_combo.set_products(self.products)
-        current = self.product_combo.current_product()
-        if isinstance(current, dict):
-            old = old_by_id.get(current.get("id"))
-            changed = (
-                old is None
-                or old_id != current.get("id")
-                or any(old.get(k) != current.get(k)
-                       for k in ("standard", "quality_grade", "eagle_mark"))
-            )
-            if changed:
-                self._on_product_changed(current)
+        self.product_combo.set_products(self._product_name_options(), empty_text="请选择产品")
+        old_product = None
+        if old_id is not None:
+            for p in self.products:
+                if isinstance(p, dict) and p.get("id") == old_id:
+                    old_product = p
+                    break
+        if old_product is not None:
+            self.product_combo.set_product_id(old_product.get("name"))
+            self._populate_weight_combo(old_product.get("name"), keep_id=old_id)
+        else:
+            name_item = self.product_combo.current_product()
+            name = name_item.get("name") if isinstance(name_item, dict) else ""
+            self._populate_weight_combo(name)
+        self._refresh_right_panel()
+
+    def _product_name_options(self):
+        names = []
+        seen = set()
+        for product in self.products:
+            if not isinstance(product, dict):
+                continue
+            name = product.get("name") or ""
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            names.append(name)
+        return [{"id": name, "name": name} for name in names]
+
+    def _products_for_name(self, name):
+        return [
+            p for p in self.products
+            if isinstance(p, dict) and p.get("name") == name
+        ]
+
+    @staticmethod
+    def _weight_text(product):
+        return "%skg" % fmt_trim_number(product.get("spec_kg", ""))
+
+    def _populate_weight_combo(self, name, keep_id=None):
+        self.product_weight_combo.blockSignals(True)
+        try:
+            self.product_weight_combo.clear()
+            options = self._products_for_name(name) if name else []
+            if not name:
+                self.product_weight_combo.addItem("请先选择产品", None)
+                self.product_weight_combo.setEnabled(False)
+                return
+            if not options:
+                self.product_weight_combo.addItem("无可用重量", None)
+                self.product_weight_combo.setEnabled(False)
+                return
+            options = sorted(options, key=lambda p: _to_float(p.get("spec_kg")))
+            self.product_weight_combo.setEnabled(True)
+            if len(options) == 1:
+                self.product_weight_combo.addItem(self._weight_text(options[0]), options[0])
+                return
+            self.product_weight_combo.addItem("请选择重量", None)
+            for product in options:
+                self.product_weight_combo.addItem(self._weight_text(product), product)
+            if keep_id is not None:
+                for idx in range(self.product_weight_combo.count()):
+                    data = self.product_weight_combo.itemData(idx)
+                    if isinstance(data, dict) and data.get("id") == keep_id:
+                        self.product_weight_combo.setCurrentIndex(idx)
+                        break
+        finally:
+            self.product_weight_combo.blockSignals(False)
+
+    def current_product(self):
+        name_item = self.product_combo.current_product()
+        if not isinstance(name_item, dict):
+            return None
+        weight = self.product_weight_combo.currentData()
+        if isinstance(weight, dict) and weight.get("name") == name_item.get("name"):
+            return weight
+        return None
+
+    def _on_product_name_selection_changed(self, name_item):
+        name = name_item.get("name") if isinstance(name_item, dict) else ""
+        self._populate_weight_combo(name)
+        self._refresh_right_panel()
+
+    def _on_weight_changed(self, *_):
+        self._refresh_right_panel()
 
     def _load_varieties(self):
         try:
@@ -547,11 +631,6 @@ class ProductionPage(ExportActionsMixin, BasePage):
         else:
             used_label.setText("扣减原粮：0.00 吨")
 
-    def _on_product_changed(self, product):
-        if not product:
-            return
-        self._refresh_right_panel()
-
     # ----------------------------- 表单填充与提交 -----------------------------
 
     @staticmethod
@@ -570,7 +649,18 @@ class ProductionPage(ExportActionsMixin, BasePage):
         else:
             self.production_date.setDate(QDate.currentDate())
         if product_id is not None:
-            self.product_combo.set_product_id(product_id)
+            product = None
+            for p in self.products:
+                if isinstance(p, dict) and p.get("id") == product_id:
+                    product = p
+                    break
+            if product is not None:
+                self.product_combo.set_product_id(product.get("name"))
+                self._populate_weight_combo(product.get("name"), keep_id=product.get("id"))
+            else:
+                self.product_combo.clear_selection()
+                self._populate_weight_combo("")
+            self._refresh_right_panel()
         self.finished_tons_edit.setValue(_to_float(finished_tons))
         self.batch_no_edit.setText(str(batch_no or ""))
         self.quality_manager_edit.setText(str(quality_manager or ""))
@@ -649,9 +739,12 @@ class ProductionPage(ExportActionsMixin, BasePage):
         return usages, None
 
     def _build_payload(self):
-        product = self.product_combo.current_product()
-        if not product:
+        name_item = self.product_combo.current_product()
+        if not isinstance(name_item, dict):
             raise ApiError("请选择产品", 400)
+        product = self.current_product()
+        if not product:
+            raise ApiError("请选择重量规格", 400)
         finished_tons = round(self.finished_tons_edit.value(), 3)
         if finished_tons <= 0:
             raise ApiError("成品数量必须大于 0", 400)
@@ -680,7 +773,7 @@ class ProductionPage(ExportActionsMixin, BasePage):
         box.setIcon(QMessageBox.Question)
         box.setText("确认保存生产记录？")
         lines = [
-            "产品：%s" % product.get("name", ""),
+            "产品：%s%skg" % (product.get("name", ""), fmt_trim_number(product.get("spec_kg", ""))),
             "生产日期：%s" % payload.get("production_date", ""),
             "成品数量：%.3f 吨" % float(payload.get("finished_tons", 0)),
             "执行标准：%s（%s）" % (product.get("standard", ""), product.get("quality_grade", "")),
@@ -763,13 +856,20 @@ class ProductionPage(ExportActionsMixin, BasePage):
 
     def _fill_right_panel(self, panel):
         panel.clear()
-        product = self.product_combo.current_product()
+        name_item = self.product_combo.current_product()
+        product = self.current_product()
         if product:
             panel.add_text("当前产品：%s" % product.get("name", ""), bold=True)
-            panel.add_text("规格：%s kg（%s 斤）" % (product.get("spec_kg", ""), product.get("spec_jin", "")))
+            panel.add_text("规格：%s kg（%s 斤）" % (
+                fmt_trim_number(product.get("spec_kg", "")),
+                fmt_trim_number(product.get("spec_jin", "")),
+            ))
             panel.add_text("执行标准：%s" % product.get("standard", ""))
             panel.add_text("鹰标：%s" % ("是" if product.get("eagle_mark") else "否"))
             panel.add_text("等级：%s" % product.get("quality_grade", ""))
+        elif isinstance(name_item, dict):
+            panel.add_text("已选产品：%s" % name_item.get("name", ""), bold=True)
+            panel.add_text("请继续选择重量规格")
         else:
             panel.add_text("请先选择产品", bold=True)
 

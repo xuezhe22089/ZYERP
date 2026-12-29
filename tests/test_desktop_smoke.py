@@ -94,6 +94,7 @@ def main():
     port = free_port()
     sys.path.insert(0, work)
     os.chdir(work)
+    import version as app_version
     from desktop.widgets.right_panel import RightPanel
     out_dir = os.path.join(work, "out")
 
@@ -139,14 +140,14 @@ def main():
         check(ctx.server_owned is True, "桌面进程内自行拉起本地服务（端口 %d）" % port)
         health = ctx.api.get("/api/health")
         check(health.get("ok") is True and health.get("app") == "zyerp", "/api/health 返回 zyerp 2.x 健康信息")
-        check(health.get("version") == "1.3.6", "/api/health 返回 version 1.3.6")
+        check(health.get("version") == app_version.APP_VERSION, "/api/health 返回 version " + app_version.APP_VERSION)
         check("run_server" not in sys.modules, "桌面端未 import run_server")
 
         user = ctx.api.login("admin", "admin123")
         check(user.get("role") == "管理员", "ApiClient 登录管理员成功")
         from desktop.login_dialog import LoginDialog
         login_dialog = LoginDialog(ctx.api)
-        check(login_dialog.version_label.text() == "版本号：1.3.6", "桌面登录窗口显示版本号 1.3.6")
+        check(login_dialog.version_label.text() == "版本号：" + app_version.APP_VERSION, "桌面登录窗口显示版本号 " + app_version.APP_VERSION)
         login_dialog.deleteLater()
 
         win = dapp.open_main_window(ctx)

@@ -21,6 +21,14 @@ class ProductIn(BaseModel):
     quality_grade: str = "优质一等"
 
 
+class ProductBatchIn(BaseModel):
+    name: str
+    spec_kg_list: List[float] = Field(default_factory=list)
+    standard: str = "GB/T1354-2018"
+    eagle_mark: bool = False
+    quality_grade: str = "优质一等"
+
+
 class UserIn(BaseModel):
     username: str
     display_name: str = ""

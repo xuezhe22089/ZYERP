@@ -21,7 +21,7 @@ from ..api_client import ApiError
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets.right_panel import RightPanel
-from ..widgets.product_combo import ProductCombo
+from ..widgets.product_combo import ProductCombo, product_name_kg_text
 from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
@@ -175,7 +175,7 @@ class OutboundPage(ExportActionsMixin, BasePage):
             {"key": "order_no", "title": "出库单号", "width": 130},
             {"key": "product_name", "title": "产品名称", "width": 150},
             {"key": "batch_no", "title": "批次", "width": 120},
-            {"key": "spec_jin", "title": "规格(斤)", "width": 80, "align": "center"},
+            {"key": "spec_jin", "title": "规格(斤)", "width": 80, "align": "center", "format": "%g"},
             {"key": "bags", "title": "袋数", "width": 80, "align": "right", "kind": "qty"},
             {"key": "sales_region", "title": "销售地区", "width": 120},
             {"key": "customer_name", "title": "企业名称", "width": 150},
@@ -188,7 +188,7 @@ class OutboundPage(ExportActionsMixin, BasePage):
 
     def _build_row(self, row):
         # 第一级：可搜索产品下拉（只列有合格可出库库存的产品）
-        product_combo = ProductCombo()
+        product_combo = ProductCombo(display_formatter=product_name_kg_text)
         product_combo.set_products([], empty_text="请选择产品")
         self.detail_table.setCellWidget(row, 0, product_combo)
         product_combo.selection_changed.connect(

@@ -3,11 +3,23 @@
 from PyQt5.QtCore import QEvent, Qt, pyqtSignal
 from PyQt5.QtWidgets import QComboBox, QCompleter
 
+from ..formatting import fmt_trim_number
+
+
+def product_name_kg_text(product):
+    """产品简称显示：产品名+规格kg，去掉外层括号和整数 .0。"""
+    name = product.get("name", "")
+    spec_kg = product.get("spec_kg")
+    if spec_kg:
+        return "%s%skg" % (name, fmt_trim_number(spec_kg))
+    return name
+
 
 class ProductCombo(QComboBox):
     """产品选择下拉。
 
     产品 dict 键: id, name, spec_kg, spec_jin, standard, eagle_mark, quality_grade。
+    可用 display_formatter 自定义下拉显示文字，默认显示“产品名（规格kg）”。
     信号:
         product_changed(dict): 选中具体产品时发出；
         selection_changed(object): 任意选择变化时发出，未选产品（占位项）时为 None。
@@ -16,13 +28,14 @@ class ProductCombo(QComboBox):
     product_changed = pyqtSignal(dict)
     selection_changed = pyqtSignal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, display_formatter=None):
         super(ProductCombo, self).__init__(parent)
         self.setEditable(True)
         self._products = []
         self._loading = False
         self._empty_text = None
         self._last_selection_key = "__unset__"
+        self._display_formatter = display_formatter
         self.setCompleter(QCompleter(self))
         self.lineEdit().installEventFilter(self)
         self.currentIndexChanged.connect(self._on_index_changed)
@@ -105,8 +118,13 @@ class ProductCombo(QComboBox):
 
     # ---------------- 内部 ----------------
 
+    def _display_text(self, product):
+        if self._display_formatter is not None:
+            return self._display_formatter(product)
+        return self._default_display_text(product)
+
     @staticmethod
-    def _display_text(product):
+    def _default_display_text(product):
         name = product.get("name", "")
         spec_kg = product.get("spec_kg")
         if spec_kg:
@@ -124,6 +142,7 @@ class ProductCombo(QComboBox):
                 str(product.get("spec_kg", "")),
                 str(product.get("spec_jin", "")),
                 str(product.get("standard", "")),
+                self._display_text(product),
             ]).lower()
             if kw in hay:
                 out.append(product)
