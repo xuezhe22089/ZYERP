@@ -8,6 +8,7 @@ from html import escape
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.cell import Cell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import Break
@@ -128,6 +129,38 @@ OUTBOUND_BLOCK_ROWS = 15
 XLSX_MAIN_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 XLSM_MAIN_CT = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
 XLSM_MEDIA_TYPE = "application/vnd.ms-excel.sheet.macroEnabled.12"
+
+ALIGN_VCENTER = Alignment(vertical="center")
+ALIGN_VCENTER_WRAP = Alignment(vertical="center", wrap_text=True)
+_SONG_FONT_CACHE = {}
+
+
+def _song_font(size, bold=False):
+    key = (size, bool(bold))
+    font = _SONG_FONT_CACHE.get(key)
+    if font is None:
+        font = Font(name=FONT_SONG, size=size, bold=bold)
+        _SONG_FONT_CACHE[key] = font
+    return font
+
+
+def _style_array(ws, font=None, alignment=None, border=None, number_format=None):
+    """生成可复用的单元格样式数组。
+
+    openpyxl 逐格设置 font/alignment/border 会反复做样式注册与哈希，
+    这里用脱离工作表的原型单元格生成一次 StyleArray，之后每格浅拷贝复用，
+    输出样式与原写法一致。
+    """
+    proto = Cell(ws)
+    if font is not None:
+        proto.font = font
+    if alignment is not None:
+        proto.alignment = alignment
+    if border is not None:
+        proto.border = border
+    if number_format is not None:
+        proto.number_format = number_format
+    return copy(proto._style)
 
 
 def parse_excel_date(value):
@@ -287,15 +320,14 @@ def write_production_sheet(ws, rows):
         "原粮品种（2）", "批次（购进日期）\n", "数量（吨）", "是否印刷\n地标/鹰标", "执行标准",
         "质量\n等级", "规格（kg）", "成品\n总量\n（吨）", "质量负责人", "备注",
     ]
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 57.6
 
     font_sizes = [11, 12, 12, 12, 12, 11, 12, 12, 11, 12, 11, 12, 11, 11, 12, 12]
+    data_styles = {}
     r = 3
     for rec in rows:
         values = [
@@ -317,11 +349,15 @@ def write_production_sheet(ws, rows):
             rec.get("remark") or "",
         ]
         for c, v in enumerate(values, start=1):
+            fmt = "0.00" if c in (6, 9, 14) else "General"
+            key = (c, fmt)
+            style = data_styles.get(key)
+            if style is None:
+                style = _style_array(ws, font=_song_font(font_sizes[c - 1]), alignment=CENTER_NW,
+                                     border=BORDER, number_format=fmt)
+                data_styles[key] = style
             cell = ws.cell(row=r, column=c, value=v)
-            cell.border = BORDER
-            cell.font = Font(name=FONT_SONG, size=font_sizes[c - 1])
-            cell.alignment = CENTER_NW
-            cell.number_format = "0.00" if c in (6, 9, 14) else "General"
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -377,18 +413,17 @@ def write_sales_sheet(ws, rows):
     ws["K3"] = "联系人"
     ws["L3"] = "联系电话"
     ws["M2"] = "备注"
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for r in (2, 3):
         for c in range(1, 14):
             cell = ws.cell(row=r, column=c)
-            cell.font = f11b
-            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-            cell.border = BORDER
+            cell._style = copy(head_style)
     ws.row_dimensions[2].height = 28.8
     ws.row_dimensions[3].height = 28.8
 
     font_sizes = [11, 12, 12, 12, 11, 11, 11, 12, 11, 11, 11, 11, 11]
     last_order_no = None
+    data_styles = {}
     r = 4
     for rec in rows:
         seq_val = rec["seq"] if rec["order_no"] != last_order_no else None
@@ -409,11 +444,13 @@ def write_sales_sheet(ws, rows):
             rec.get("remark") or None,
         ]
         for c, v in enumerate(values, start=1):
+            style = data_styles.get(c)
+            if style is None:
+                style = _style_array(ws, font=_song_font(font_sizes[c - 1]), alignment=CENTER_NW,
+                                     border=BORDER, number_format="General")
+                data_styles[c] = style
             cell = ws.cell(row=r, column=c, value=v)
-            cell.border = BORDER
-            cell.font = Font(name=FONT_SONG, size=font_sizes[c - 1])
-            cell.alignment = CENTER_NW
-            cell.number_format = "General"
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -451,16 +488,32 @@ def _compact_date(value):
     return "日期错误"
 
 
+_BOX_BORDERS = {}
+
+
+def _box_border(top, bottom, left, right):
+    key = (bool(top), bool(bottom), bool(left), bool(right))
+    border = _BOX_BORDERS.get(key)
+    if border is None:
+        border = Border(
+            left=THIN if left else None,
+            right=THIN if right else None,
+            top=THIN if top else None,
+            bottom=THIN if bottom else None,
+        )
+        _BOX_BORDERS[key] = border
+    return border
+
+
 def _box_borders(ws, top, bottom, left=1, right=6):
     for r in range(top, bottom + 1):
         for c in range(left, right + 1):
-            cell = ws.cell(row=r, column=c)
-            cell.border = Border(
-                left=THIN if c == left else None,
-                right=THIN if c == right else None,
-                top=THIN if r == top else None,
-                bottom=THIN if r == bottom else None,
-            )
+            # 内部无边框格保持默认空边框，无需逐格做样式注册
+            is_edge = (r == top or r == bottom or c == left or c == right)
+            if is_edge:
+                ws.cell(row=r, column=c).border = _box_border(
+                    r == top, r == bottom, c == left, c == right)
+    return
 
 
 def write_raw_ledger_sheet(ws, rows):
@@ -480,15 +533,15 @@ def write_raw_ledger_sheet(ws, rows):
         "序号", "水稻（大米）品种", "收购日期\n（生产日期）\n", "农户姓名\n（厂址）\n",
         "住址", "身份证号", "农户联系电话", "数量\n（吨）", "经办人", "备注",
     ]
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.cell(row=2, column=6).number_format = "@"
     ws.row_dimensions[2].height = 57.6
 
+    col_formats = {1: "0", 3: "yyyy-mm-dd", 6: "@", 7: "@", 8: "0.00"}
+    data_styles = {}
     r = 3
     for item in rows:
         values = [
@@ -504,16 +557,13 @@ def write_raw_ledger_sheet(ws, rows):
             item.get("remark") or "",
         ]
         for c, v in enumerate(values, start=1):
+            style = data_styles.get(c)
+            if style is None:
+                style = _style_array(ws, font=_song_font(11), alignment=ALIGN_VCENTER,
+                                     border=BORDER, number_format=col_formats.get(c, "General"))
+                data_styles[c] = style
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = Alignment(vertical="center")
-            cell.border = BORDER
-            cell.number_format = "General"
-        ws.cell(row=r, column=1).number_format = "0"
-        ws.cell(row=r, column=3).number_format = "yyyy-mm-dd"
-        ws.cell(row=r, column=6).number_format = "@"
-        ws.cell(row=r, column=7).number_format = "@"
-        ws.cell(row=r, column=8).number_format = "0.00"
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 13.5
         r += 1
 
@@ -542,8 +592,9 @@ def build_raw_ledger_xlsx(rows, margins=None):
     return buf
 
 
-def write_inspection_block(ws, start_row, rec, settings):
+def write_inspection_block(ws, start_row, rec, settings, style_cache=None):
     base = start_row - 1
+    style_cache = {} if style_cache is None else style_cache
     merges = [
         (base + 1, 1, base + 1, 6),
         (base +2, 1, base + 2, 6),
@@ -554,19 +605,28 @@ def write_inspection_block(ws, start_row, rec, settings):
     for r1, c1, r2, c2 in merges:
         ws.merge_cells(start_row=r1, start_column=c1, end_row=r2, end_column=c2)
 
-    f_base = Font(name=FONT_SONG, size=11)
-    f_small = Font(name=FONT_SONG, size=10)
-    f_label = Font(name=FONT_SONG, size=10)
-    f12 = Font(name=FONT_SONG, size=12)
-    f12b = Font(name=FONT_SONG, size=12, bold=True)
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
-    f10b = Font(name=FONT_SONG, size=10, bold=True)
-    LEFT_WRAP = Alignment(horizontal=None, vertical="center", wrap_text=True)
+    f_base = _song_font(11)
+    f_small = _song_font(10)
+    f_label = _song_font(10)
+    f12 = _song_font(12)
+    f12b = _song_font(12, True)
+    f11b = _song_font(11, True)
+    f10b = _song_font(10, True)
+    ALIGN_CENTER_TOP = Alignment(horizontal="center", vertical="top")
     RIGHT_CENTER = Alignment(horizontal="right", vertical="center")
+    CENTER_PLAIN = Alignment(horizontal="center", vertical="center")
+
+    def _style(font, align):
+        key = (id(font), id(align))
+        style = style_cache.get(key)
+        if style is None:
+            style = _style_array(ws, font=font, alignment=align)
+            style_cache[key] = style
+        return style
 
     values = [
-        (1, 1, "进货查验记录", Font(name=FONT_SONG, size=20, bold=True), Alignment(horizontal="center", vertical="center")),
-        (2, 1, "（含原粮、食品相关产品）", Font(name=FONT_SONG, size=16), Alignment(horizontal="center", vertical="top")),
+        (1, 1, "进货查验记录", _song_font(20, True), CENTER_PLAIN),
+        (2, 1, "（含原粮、食品相关产品）", _song_font(16), ALIGN_CENTER_TOP),
         (3, 1, "产品名称", f_label, CENTER_NW),
         (3, 2, rec.get("variety_name") or "", f_base, CENTER_NW),
         (3, 4, "批次（生产日期）", f_label, CENTER_NW),
@@ -574,36 +634,35 @@ def write_inspection_block(ws, start_row, rec, settings):
         (4, 1, "生产单位", f_label, CENTER_NW),
         (4, 2, rec.get("farmer_name") or "", f_base, CENTER_NW),
         (4, 4, "供货单位", f_label, CENTER_NW),
-        (4, 5, rec.get("address") or "", f_small, LEFT_WRAP),
+        (4, 5, rec.get("address") or "", f_small, ALIGN_VCENTER_WRAP),
         (5, 1, "规格型号", f_label, CENTER_NW),
         (5, 2, rec.get("variety_name") or "", f_base, CENTER_NW),
-        (5, 3, "到货数量（吨）", Font(name=FONT_SONG, size=11), CENTER_NW),
+        (5, 3, "到货数量（吨）", _song_font(11), CENTER_NW),
         (5, 4, rec.get("net_weight"), f_base, CENTER_NW),
         (5, 5, "采购员", f12, CENTER_NW),
         (5, 6, rec.get("buyer") or settings.get("inspection_buyer") or settings.get("default_buyer") or "李明", f_base, CENTER_NW),
-        (6, 1, "1、产品合格证明文件验证情况（附合格证明）", f_label, Alignment(horizontal="left", vertical="center")),
-        (7, 2, "附农户信息", f12b, Alignment(horizontal="left", vertical="center")),
-        (10, 1, "验证人员：  ", f12, Alignment(horizontal="left", vertical="center")),
+        (6, 1, "1、产品合格证明文件验证情况（附合格证明）", f_label, LEFT_CENTER),
+        (7, 2, "附农户信息", f12b, LEFT_CENTER),
+        (10, 1, "验证人员：  ", f12, LEFT_CENTER),
         (10, 2, settings.get("inspection_verifier") or settings.get("default_quality_manager") or "许国庆", f12, CENTER_NW),
         (11, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
-        (13, 1, "2、检验项目及检验结果（附检验报告单）", f_label, Alignment(horizontal="left", vertical="center")),
+        (13, 1, "2、检验项目及检验结果（附检验报告单）", f_label, LEFT_CENTER),
         (15, 2, "合格", f11b, CENTER_NW),
-        (17, 1, "检验人员 ：  ", f12, Alignment(horizontal="left", vertical="center")),
+        (17, 1, "检验人员 ：  ", f12, LEFT_CENTER),
         (17, 2, settings.get("inspection_inspector") or settings.get("default_keeper") or "李顺志", f12, CENTER_NW),
         (18, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
         (20, 1, "判定：", f_base, CENTER_NW),
-        (20, 2, "经检验", f10b, Alignment(horizontal="left", vertical="center")),
+        (20, 2, "经检验", f10b, LEFT_CENTER),
         (22, 1, "合格", f12b, CENTER_NW),
         (22, 2, "同意入库✔", f12, CENTER_NW),
         (22, 3, "不合格  □", f12, CENTER_NW),
-        (24, 1, "质量负责（食品安全员/总监）人批准：   ", f_small, Alignment(horizontal="left", vertical="center")),
+        (24, 1, "质量负责（食品安全员/总监）人批准：   ", f_small, LEFT_CENTER),
         (24, 4, settings.get("inspection_approver") or settings.get("default_quality_manager") or "许国庆", f_base, CENTER_NW),
         (25, 4, _cn_date(rec.get("inbound_date")), f_base, RIGHT_CENTER),
     ]
     for r_off, c, value, font, align in values:
         cell = ws.cell(row=base + r_off, column=c, value=value)
-        cell.font = font
-        cell.alignment = align
+        cell._style = copy(_style(font, align))
     ws.cell(row=base + 5, column=4).number_format = "0.00"
 
     # 数据区 A3:F5 全网格边框
@@ -630,8 +689,9 @@ def write_inspection_sheet(ws, records, settings=None):
     gap = 2
     start_row = 1
     last_row = block_height
+    style_cache = {}
     for idx, rec in enumerate(records):
-        write_inspection_block(ws, start_row, rec, settings)
+        write_inspection_block(ws, start_row, rec, settings, style_cache=style_cache)
         end_row = start_row + block_height - 1
         last_row = end_row
         if idx < len(records) - 1:
@@ -830,14 +890,14 @@ def write_inbound_detail_sheet(ws, rows):
     ws["A1"].alignment = CENTER_NW
     ws.row_dimensions[1].height = 25.8
 
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 28.8
 
+    col_formats = {1: "yyyy-mm-dd", 4: "@", 5: "@", 6: "0.00", 7: "0.00", 8: "0.00", 9: "0.00", 10: "0.00"}
+    data_styles = {}
     r = 3
     for item in rows:
         values = [
@@ -857,18 +917,13 @@ def write_inbound_detail_sheet(ws, rows):
             item.get("buyer") or "",
         ]
         for c, v in enumerate(values, start=1):
+            style = data_styles.get(c)
+            if style is None:
+                style = _style_array(ws, font=_song_font(11), alignment=CENTER_NW,
+                                     border=BORDER, number_format=col_formats.get(c, "General"))
+                data_styles[c] = style
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = CENTER_NW
-            cell.border = BORDER
-            cell.number_format = "General"
-        ws.cell(row=r, column=1).number_format = "yyyy-mm-dd"
-        ws.cell(row=r, column=4).number_format = "@"
-        ws.cell(row=r, column=5).number_format = "@"
-        for c in (6, 7, 8):
-            ws.cell(row=r, column=c).number_format = "0.00"
-        ws.cell(row=r, column=9).number_format = "0.00"
-        ws.cell(row=r, column=10).number_format = "0.00"
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -931,20 +986,23 @@ def _write_inspection_report_sheet(ws, report, items, settings=None):
     for idx, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + idx)].width = w
 
-    f_base = Font(name=FONT_SONG, size=10)
-    f_label = Font(name=FONT_SONG, size=10, bold=True)
-    f_head = Font(name=FONT_SONG, size=16, bold=True)
+    f_base = _song_font(10)
+    f_label = _song_font(10, True)
+    f_head = _song_font(16, True)
+    title_style = _style_array(ws, font=f_head, alignment=CENTER_NW)
+    label_style = _style_array(ws, font=f_label, alignment=CENTER_NW, border=BORDER)
+    value_style = _style_array(ws, font=f_base, alignment=CENTER_NW, border=BORDER)
+    head_style = _style_array(ws, font=f_label, alignment=CENTER, border=BORDER)
+    body_style = _style_array(ws, font=f_base, alignment=CENTER_NW, border=BORDER)
 
     ws.merge_cells("A1:F1")
     ws["A1"] = company
-    ws["A1"].font = f_head
-    ws["A1"].alignment = CENTER_NW
+    ws["A1"]._style = copy(title_style)
     ws.row_dimensions[1].height = 24.0
 
     ws.merge_cells("A2:F2")
     ws["A2"] = "出厂检验报告"
-    ws["A2"].font = f_head
-    ws["A2"].alignment = CENTER_NW
+    ws["A2"]._style = copy(title_style)
     ws.row_dimensions[2].height = 24.0
 
     meta = [
@@ -966,21 +1024,15 @@ def _write_inspection_report_sheet(ws, report, items, settings=None):
     ]
     for row, c1, label, c2, value in meta:
         lc = ws.cell(row=row, column=c1, value=label)
-        lc.font = f_label
-        lc.alignment = CENTER_NW
-        lc.border = BORDER
+        lc._style = copy(label_style)
         vc = ws.cell(row=row, column=c2, value=value)
-        vc.font = f_base
-        vc.alignment = CENTER_NW
-        vc.border = BORDER
+        vc._style = copy(value_style)
 
     headers = ["序号", "检验项目", "计量单位", "标准要求", "实测值", "单项结论"]
     head_row = 8
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=head_row, column=idx, value=h)
-        cell.font = f_label
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
 
     # 模板固定 12 项检验项目，占用第 9 至 20 行；少于 12 项时补空行，
     # 保证结论行从第 21 行开始，表头与明细区行高一致。
@@ -1001,9 +1053,7 @@ def _write_inspection_report_sheet(ws, report, items, settings=None):
             values = ["", "", "", "", "", ""]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = f_base
-            cell.alignment = CENTER_NW
-            cell.border = BORDER
+            cell._style = copy(body_style)
         r += 1
 
     for row in range(3, 21):
@@ -1011,17 +1061,16 @@ def _write_inspection_report_sheet(ws, report, items, settings=None):
 
     ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
     cc = ws.cell(row=r, column=1, value="检验结论：" + (report.get("conclusion") or ""))
-    cc.font = f_base
-    cc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    cc._style = copy(_style_array(ws, font=f_base, alignment=Alignment(horizontal="left", vertical="center", wrap_text=True)))
     for c in range(1, 7):
         ws.cell(row=r, column=c).border = BORDER
     ws.row_dimensions[r].height = 68.0
     r += 1
 
-    ws.cell(row=r, column=1, value="负责人：").font = f_base
-    ws.cell(row=r, column=2, value=report.get("approver") or "").font = f_base
-    ws.cell(row=r, column=4, value="签发日期：").font = f_base
-    ws.cell(row=r, column=5, value=report.get("issue_date") or "").font = f_base
+    ws.cell(row=r, column=1, value="负责人：")._style = copy(_style_array(ws, font=f_base))
+    ws.cell(row=r, column=2, value=report.get("approver") or "")._style = copy(_style_array(ws, font=f_base))
+    ws.cell(row=r, column=4, value="签发日期：")._style = copy(_style_array(ws, font=f_base))
+    ws.cell(row=r, column=5, value=report.get("issue_date") or "")._style = copy(_style_array(ws, font=f_base))
     ws.row_dimensions[r].height = 22.0
 
     ws.print_area = "A1:F%d" % r
@@ -1099,27 +1148,27 @@ def _write_trace_sheet(ws, title, sheet_name, headers, rows, widths, formats=Non
 
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
     ws["A1"] = title
-    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
-    ws["A1"].alignment = CENTER_NW
+    ws["A1"]._style = copy(_style_array(ws, font=_song_font(16, True), alignment=CENTER_NW))
     ws.row_dimensions[1].height = 25.8
 
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 28.8
 
+    data_styles = {}
     r = 3
     for row in rows:
         for c, v in enumerate(row, start=1):
+            fmt = formats.get(c) if formats else None
+            style = data_styles.get(fmt)
+            if style is None:
+                style = _style_array(ws, font=_song_font(11), alignment=CENTER_NW,
+                                     border=BORDER, number_format=fmt or "General")
+                data_styles[fmt] = style
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = CENTER_NW
-            cell.border = BORDER
-            if formats and c in formats:
-                cell.number_format = formats[c]
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 15.6
         r += 1
 
@@ -1229,18 +1278,16 @@ def write_regulatory_report_sheet(ws, reports):
 
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     ws["A1"] = "出厂检验报告台账"
-    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
-    ws["A1"].alignment = CENTER_NW
+    ws["A1"]._style = copy(_style_array(ws, font=_song_font(16, True), alignment=CENTER_NW))
     ws.row_dimensions[1].height = 25.8
 
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 28.8
 
+    data_style = _style_array(ws, font=_song_font(11), alignment=ALIGN_VCENTER_WRAP, border=BORDER)
     r = 3
     for rep in reports:
         full_standard, quality_grade = _report_standard_grade(rep)
@@ -1256,9 +1303,7 @@ def write_regulatory_report_sheet(ws, reports):
         ]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
-            cell.border = BORDER
+            cell._style = copy(data_style)
         ws.row_dimensions[r].height = 30.0
         r += 1
 
@@ -1288,18 +1333,16 @@ def write_regulatory_trace_sheet(ws, trace_rows):
 
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     ws["A1"] = "批次追溯明细"
-    ws["A1"].font = Font(name=FONT_SONG, size=16, bold=True)
-    ws["A1"].alignment = CENTER_NW
+    ws["A1"]._style = copy(_style_array(ws, font=_song_font(16, True), alignment=CENTER_NW))
     ws.row_dimensions[1].height = 25.8
 
-    f11b = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=h)
-        cell.font = f11b
-        cell.alignment = CENTER
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 28.8
 
+    data_style = _style_array(ws, font=_song_font(11), alignment=ALIGN_VCENTER_WRAP, border=BORDER)
     r = 3
     for row in trace_rows:
         values = [
@@ -1312,9 +1355,7 @@ def write_regulatory_trace_sheet(ws, trace_rows):
         ]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
-            cell.border = BORDER
+            cell._style = copy(data_style)
         ws.row_dimensions[r].height = 24.0
         r += 1
 
@@ -1338,28 +1379,29 @@ def _write_simple_table_sheet(ws, title, headers, widths, rows, formats=None):
         ws.column_dimensions[get_column_letter(idx)].width = width
     ncols = max(1, len(headers))
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+    title_style = _style_array(ws, font=_song_font(16, True), alignment=CENTER_NW)
     head = ws.cell(row=1, column=1, value=title)
-    head.font = Font(name=FONT_SONG, size=16, bold=True)
-    head.alignment = CENTER_NW
+    head._style = copy(title_style)
     ws.row_dimensions[1].height = 25.8
 
-    bold = Font(name=FONT_SONG, size=11, bold=True)
+    head_style = _style_array(ws, font=_song_font(11, True), alignment=CENTER, border=BORDER)
     for idx, text in enumerate(headers, start=1):
         cell = ws.cell(row=2, column=idx, value=text)
-        cell.font = bold
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = BORDER
+        cell._style = copy(head_style)
     ws.row_dimensions[2].height = 30.0
 
+    data_styles = {}
     r = 3
     for row in rows or []:
         for c, value in enumerate(row, start=1):
+            fmt = formats.get(c) if formats else None
+            style = data_styles.get(fmt)
+            if style is None:
+                style = _style_array(ws, font=_song_font(11), alignment=ALIGN_VCENTER_WRAP,
+                                     border=BORDER, number_format=fmt or "General")
+                data_styles[fmt] = style
             cell = ws.cell(row=r, column=c, value=value)
-            cell.font = Font(name=FONT_SONG, size=11)
-            cell.alignment = Alignment(vertical="center", wrap_text=True)
-            cell.border = BORDER
-            if formats and c in formats:
-                cell.number_format = formats[c]
+            cell._style = copy(style)
         ws.row_dimensions[r].height = 20.0
         r += 1
 
@@ -1681,11 +1723,6 @@ def build_raw_grain_inspections_xlsx(reports, margins=None):
     wb.save(buf)
     buf.seek(0)
     return buf
-
-
-def build_raw_grain_inspection_xlsx(report, margins=None):
-    """单份稻谷检验报告。"""
-    return build_raw_grain_inspections_xlsx([report], margins=margins)
 
 
 def to_xlsm(buf):

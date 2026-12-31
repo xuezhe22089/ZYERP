@@ -44,13 +44,13 @@ def list_raw_inbound(
         if not include_voided:
             sql += " AND COALESCE(w.voided, 0)=0"
         if start_date.strip():
-            parse_date_or_400(start_date, "起始日期")
+            start_date = parse_date_or_400(start_date, "起始日期")
             sql += " AND w.inbound_date >= ?"
-            params.append(start_date.strip())
+            params.append(start_date)
         if end_date.strip():
-            parse_date_or_400(end_date, "截止日期")
+            end_date = parse_date_or_400(end_date, "截止日期")
             sql += " AND w.inbound_date <= ?"
-            params.append(end_date.strip())
+            params.append(end_date)
         if variety_id:
             sql += " AND w.variety_id = ?"
             params.append(variety_id)

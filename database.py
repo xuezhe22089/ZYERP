@@ -92,13 +92,6 @@ def canonical_standard_name(conn, name):
     return standard_full_name(text)
 
 
-def standard_basis(conn, name):
-    """执行标准统一以 standards 表的完整标准号为准。"""
-    if conn is not None:
-        return canonical_standard_name(conn, name)
-    return standard_full_name(name)
-
-
 def standard_quality_grade(conn, name, fallback=""):
     """质量等级统一读取 standards 表；未维护时回退到默认映射。"""
     canonical = canonical_standard_name(conn, name)

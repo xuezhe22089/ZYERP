@@ -414,6 +414,9 @@ def _customer_dict(row):
 @router.get("/api/customers")
 def list_customers(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员", "出库员"])
+    # 停用客户只允许管理员在管理列表查看；出库员固定只取启用客户。
+    if (user.get("role") or "") != "管理员":
+        include_inactive = 0
     conn = database.connect()
     try:
         sql = "SELECT * FROM customers"

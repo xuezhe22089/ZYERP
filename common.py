@@ -20,10 +20,11 @@ def parse_date_or_400(value, field_name):
     if not text:
         return database.today_str()
     try:
-        datetime.strptime(text, "%Y-%m-%d")
+        parsed = datetime.strptime(text, "%Y-%m-%d")
     except ValueError:
         raise HTTPException(status_code=400, detail="%s 格式应为 YYYY-MM-DD" % field_name)
-    return text
+    # 统一输出补零后的 YYYY-MM-DD，避免 "2026-1-5" 破坏日期筛选与统计口径。
+    return parsed.strftime("%Y-%m-%d")
 
 
 def parse_business_date_or_400(value, field_name, fallback=""):

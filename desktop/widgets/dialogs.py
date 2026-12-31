@@ -50,11 +50,6 @@ def choose_save_path(parent, default_name, file_filter="Excel 工作簿 (*.xlsm)
     return path or None
 
 
-def choose_open_file(parent, caption, file_filter="所有文件 (*.*)"):
-    path, _ = QFileDialog.getOpenFileName(parent, caption, "", file_filter)
-    return path or None
-
-
 def open_folder(path):
     """在资源管理器中打开目录。"""
     if not path or not os.path.isdir(path):

@@ -198,11 +198,11 @@ def list_logs(
         sql = "SELECT * FROM operation_logs WHERE 1=1"
         params: List[Any] = []
         if start_date.strip():
-            parse_date_or_400(start_date, "起始日期")
+            start_date = parse_date_or_400(start_date, "起始日期")
             sql += " AND substr(ts,1,10) >= ?"
             params.append(start_date.strip())
         if end_date.strip():
-            parse_date_or_400(end_date, "截止日期")
+            end_date = parse_date_or_400(end_date, "截止日期")
             sql += " AND substr(ts,1,10) <= ?"
             params.append(end_date.strip())
         if username.strip():
