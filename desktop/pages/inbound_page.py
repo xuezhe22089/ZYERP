@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
+from ..widgets.form_container import FormContainer
 from ..widgets.right_panel import RightPanel
 from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
@@ -92,7 +93,8 @@ class InboundPage(ExportActionsMixin, BasePage):
 
         form_box = QGroupBox("检斤单录入")
         self.form_box = form_box
-        root.addWidget(form_box)
+        self.form_container = FormContainer(form_box)
+        root.addWidget(self.form_container)
         form_layout = QVBoxLayout(form_box)
         form_layout.setContentsMargins(0, 0, 0, 0)
         form_layout.setSpacing(6)
@@ -165,6 +167,26 @@ class InboundPage(ExportActionsMixin, BasePage):
         self.handler_edit = QLineEdit()
         self.buyer_edit = QLineEdit()
         self.remark_edit = QLineEdit()
+
+        for widget, width in (
+            (self.inbound_date, theme.WIDTH_FIELD_DATE),
+            (self.variety_combo, 240),
+            (self.farmer_edit, 220),
+            (self.idcard_edit, 240),
+            (self.phone_edit, 180),
+            (self.address_edit, 320),
+            (self.gross_edit, theme.WIDTH_FIELD_NUMBER),
+            (self.tare_edit, theme.WIDTH_FIELD_NUMBER),
+            (self.net_label, theme.WIDTH_FIELD_NUMBER),
+            (self.price_edit, 160),
+            (self.jin_price_edit, 160),
+            (self.amount_label, theme.WIDTH_FIELD_NUMBER),
+            (self.manager_edit, theme.WIDTH_FIELD_SHORT),
+            (self.handler_edit, theme.WIDTH_FIELD_SHORT),
+            (self.buyer_edit, theme.WIDTH_FIELD_SHORT),
+            (self.remark_edit, 420),
+        ):
+            widget.setMaximumWidth(width)
 
         self._field_defs = []
         field_rows = [
@@ -327,6 +349,9 @@ class InboundPage(ExportActionsMixin, BasePage):
         self.calc_jin_price_edit = QLineEdit()
         self.calc_ton_price_edit = QLineEdit()
         self.calc_qty_edit = QLineEdit()
+        for edit in (self.calc_total_edit, self.calc_jin_price_edit,
+                     self.calc_ton_price_edit, self.calc_qty_edit):
+            edit.setMaximumWidth(220)
 
         validator = QDoubleValidator(0.0, 99999999.0, 4, self)
         self.calc_total_edit.setValidator(validator)
@@ -714,18 +739,19 @@ class InboundPage(ExportActionsMixin, BasePage):
         self.filter_start.setCalendarPopup(True)
         self.filter_start.setDisplayFormat("yyyy-MM-dd")
         self.filter_start.setDate(QDate.currentDate().addDays(-30))
-        self.filter_start.setFixedWidth(118)
+        self.filter_start.setFixedWidth(146)
         self.filter_end = QDateEdit()
         self.filter_end.setCalendarPopup(True)
         self.filter_end.setDisplayFormat("yyyy-MM-dd")
         self.filter_end.setDate(QDate.currentDate())
-        self.filter_end.setFixedWidth(118)
+        self.filter_end.setFixedWidth(146)
         self.filter_variety = QComboBox()
         self.filter_variety.setMinimumWidth(120)
+        self.filter_variety.setMaximumWidth(200)
         self.filter_farmer = QLineEdit()
         self.filter_farmer.setPlaceholderText("农户姓名")
         self.filter_farmer.setMinimumWidth(110)
-        self.filter_farmer.setMaximumWidth(240)
+        self.filter_farmer.setMaximumWidth(220)
         self.filter_apply = QPushButton("查询")
         self.filter_apply.clicked.connect(self._load_detail)
         self.filter_export = QPushButton("导出入库明细")
@@ -745,9 +771,10 @@ class InboundPage(ExportActionsMixin, BasePage):
         filter_row.addWidget(self.filter_end)
         filter_row.addWidget(variety_label)
         filter_row.addWidget(self.filter_variety)
-        filter_row.addWidget(self.filter_farmer, 1)
+        filter_row.addWidget(self.filter_farmer)
         filter_row.addWidget(self.filter_apply)
         filter_row.addWidget(self.filter_export)
+        filter_row.addStretch(1)
 
         self.detail_tab = QWidget()
         self.detail_tab.setMinimumHeight(260)
@@ -1241,7 +1268,7 @@ class InboundPage(ExportActionsMixin, BasePage):
             panel.add_text("暂无记录")
         else:
             panel.add_table(
-                "最近检斤单", recent,
+                "", recent,
                 [
                     {"key": "ticket_no", "title": "单号", "width": 110},
                     {"key": "variety_name", "title": "品种", "width": 90},

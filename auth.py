@@ -32,6 +32,7 @@ MOBILE_ALLOWED_API = {
     ("GET", "/api/standards"),
     ("GET", "/api/raw-varieties"),
     ("GET", "/api/products"),
+    ("GET", "/api/customers"),
     ("GET", "/api/raw/lots"),
     ("GET", "/api/finished-lots"),
     ("GET", "/api/raw/inbound/used-tares"),
@@ -52,6 +53,7 @@ ROLE_API_ALLOWLIST = {
     ],
     "出库员": [
         re.compile(r"^/api/(login|logout|me|health|change-password|settings|finished-lots|sales|export/combined)$"),
+        re.compile(r"^/api/customers$"),
         re.compile(r"^/api/orders(/\d+(/export)?)?$"),
         re.compile(r"^/api/scrap-requests(/mine)?$"),
     ],

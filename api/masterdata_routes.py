@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 import database
 from auth import get_current_user, require_roles
-from schemas import (ProductBatchIn, ProductIn, ProductUpdateIn, StandardIn,
+from schemas import (CustomerIn, CustomerUpdateIn, ProductBatchIn, ProductIn, ProductUpdateIn, StandardIn,
                      StandardUpdateIn, VarietyIn, VarietyUpdateIn)
 
 router = APIRouter()
@@ -403,3 +403,113 @@ def update_product(product_id: int, payload: ProductUpdateIn, user: Dict[str, An
     result["active"] = bool(result["active"])
     result["spec_jin"] = round(float(result["spec_kg"]) * 2, 2)
     return {"ok": True, "product": result}
+
+
+def _customer_dict(row):
+    data = dict(row)
+    data["active"] = bool(data["active"])
+    return data
+
+
+@router.get("/api/customers")
+def list_customers(include_inactive: int = 0, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员", "出库员"])
+    conn = database.connect()
+    try:
+        sql = "SELECT * FROM customers"
+        if not include_inactive:
+            sql += " WHERE active=1"
+        sql += " ORDER BY id"
+        return [_customer_dict(r) for r in conn.execute(sql).fetchall()]
+    finally:
+        conn.close()
+
+
+@router.post("/api/customers")
+def create_customer(payload: CustomerIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    name = payload.name.strip()
+    sales_region = payload.sales_region.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请填写客户名称")
+    if not sales_region:
+        raise HTTPException(status_code=400, detail="请填写销售地区")
+    with database.tx() as conn:
+        exists = conn.execute(
+            "SELECT id FROM customers WHERE sales_region=? AND name=?",
+            (sales_region, name),
+        ).fetchone()
+        if exists is not None:
+            raise HTTPException(status_code=400, detail="该销售地区下已存在同名客户")
+        cur = conn.execute(
+            """INSERT INTO customers
+               (name, sales_region, contact, phone, address, remark, active, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                name,
+                sales_region,
+                payload.contact.strip(),
+                payload.phone.strip(),
+                payload.address.strip(),
+                payload.remark.strip(),
+                1 if payload.active else 0,
+                database.now_str(),
+            ),
+        )
+        database.log_action(conn, user, "新增客户", "%s（%s）" % (name, sales_region))
+        row = conn.execute("SELECT * FROM customers WHERE id=?", (cur.lastrowid,)).fetchone()
+    return {"ok": True, "customer": _customer_dict(row)}
+
+
+@router.put("/api/customers/{customer_id}")
+def update_customer(customer_id: int, payload: CustomerUpdateIn, user: Dict[str, Any] = Depends(get_current_user)):
+    require_roles(user, ["管理员"])
+    with database.tx() as conn:
+        target = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
+        if target is None:
+            raise HTTPException(status_code=404, detail="客户不存在")
+        new_name = target["name"]
+        if payload.name is not None:
+            new_name = payload.name.strip()
+            if not new_name:
+                raise HTTPException(status_code=400, detail="请填写客户名称")
+        new_region = target["sales_region"]
+        if payload.sales_region is not None:
+            new_region = payload.sales_region.strip()
+            if not new_region:
+                raise HTTPException(status_code=400, detail="请填写销售地区")
+        new_contact = target["contact"]
+        if payload.contact is not None:
+            new_contact = payload.contact.strip()
+        new_phone = target["phone"]
+        if payload.phone is not None:
+            new_phone = payload.phone.strip()
+        new_address = target["address"]
+        if payload.address is not None:
+            new_address = payload.address.strip()
+        new_remark = target["remark"]
+        if payload.remark is not None:
+            new_remark = payload.remark.strip()
+        new_active = target["active"]
+        if payload.active is not None:
+            new_active = 1 if payload.active else 0
+
+        dup = conn.execute(
+            "SELECT id FROM customers WHERE sales_region=? AND name=? AND id<>?",
+            (new_region, new_name, target["id"]),
+        ).fetchone()
+        if dup is not None:
+            raise HTTPException(status_code=400, detail="该销售地区下已存在同名客户")
+
+        conn.execute(
+            """UPDATE customers
+               SET name=?, sales_region=?, contact=?, phone=?, address=?, remark=?, active=?
+               WHERE id=?""",
+            (
+                new_name, new_region, new_contact, new_phone,
+                new_address, new_remark, new_active, target["id"],
+            ),
+        )
+        database.log_action(conn, user, "修改客户", "%s（%s）" % (new_name, new_region))
+        row = conn.execute("SELECT * FROM customers WHERE id=?", (target["id"],)).fetchone()
+    return {"ok": True, "customer": _customer_dict(row)}

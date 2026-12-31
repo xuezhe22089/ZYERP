@@ -20,8 +20,10 @@ from .. import theme as T
 from ..api_client import ApiError
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
+from ..widgets.form_container import FormContainer
 from ..widgets.right_panel import RightPanel
 from ..widgets.product_combo import ProductCombo, product_name_kg_text
+from ..widgets.customer_combo import CustomerCombo
 from ..widgets.export_actions import ExportActionsMixin
 from ..widgets import dialogs
 from .. import printing
@@ -43,8 +45,10 @@ class OutboundPage(ExportActionsMixin, BasePage):
     def __init__(self, api, main_window):
         super(OutboundPage, self).__init__(api, main_window)
         self._lots = []
+        self._customers = []
         self._active_row = 0
         self._last_order = None
+        self._saved_form_state = None
         self._settings = {}
         self._active_right_panel = None
         self._build_ui()
@@ -77,7 +81,9 @@ class OutboundPage(ExportActionsMixin, BasePage):
         layout.addWidget(self.result_frame)
 
         # 表头表单
-        form = QGridLayout()
+        form_widget = QWidget()
+        form = QGridLayout(form_widget)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(8)
         form.setColumnStretch(1, 1)
         form.setColumnStretch(3, 1)
@@ -88,37 +94,56 @@ class OutboundPage(ExportActionsMixin, BasePage):
         self.order_date.setDisplayFormat("yyyy-MM-dd")
         self.order_date.setMaximumDate(QDate.currentDate())
         self.order_date.setDate(datetime.now().date())
+        self.order_date.setMaximumWidth(T.WIDTH_FIELD_DATE)
 
         self.sales_region_edit = QLineEdit()
+        self.sales_region_edit.setMaximumWidth(220)
         self.customer_edit = QLineEdit()
+        self.customer_edit.setMaximumWidth(300)
         self.contact_edit = QLineEdit()
+        self.contact_edit.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.phone_edit = QLineEdit()
+        self.phone_edit.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.handler_edit = QLineEdit()
+        self.handler_edit.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.keeper_edit = QLineEdit()
+        self.keeper_edit.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.remark_edit = QLineEdit()
+        self.remark_edit.setMaximumWidth(520)
 
-        form.addWidget(QLabel("出库日期"), 0, 0)
-        form.addWidget(self.order_date, 0, 1)
-        form.addWidget(QLabel("销售地区 *"), 0, 2)
-        form.addWidget(self.sales_region_edit, 0, 3)
-        form.addWidget(QLabel("企业名称 *"), 0, 4)
-        form.addWidget(self.customer_edit, 0, 5)
-        form.addWidget(QLabel("联系人"), 1, 0)
-        form.addWidget(self.contact_edit, 1, 1)
-        form.addWidget(QLabel("电话"), 1, 2)
-        form.addWidget(self.phone_edit, 1, 3)
-        form.addWidget(QLabel("经手人"), 1, 4)
-        form.addWidget(self.handler_edit, 1, 5)
-        form.addWidget(QLabel("保管员"), 2, 0)
-        form.addWidget(self.keeper_edit, 2, 1)
-        form.addWidget(QLabel("备注"), 2, 2)
-        form.addWidget(self.remark_edit, 2, 3, 1, 3)
-        layout.addLayout(form)
+        self.customer_combo = CustomerCombo()
+        self.customer_combo.setMaximumWidth(420)
+        self.customer_combo.set_customers([], empty_text="选择客户（可搜索名称或地区）")
+        self.customer_combo.customer_changed.connect(self._on_customer_selected)
+        self.sales_region_edit.textEdited.connect(self._on_customer_fields_edited)
+        self.customer_edit.textEdited.connect(self._on_customer_fields_edited)
+
+        form.addWidget(QLabel("选择客户"), 0, 0)
+        form.addWidget(self.customer_combo, 0, 1, 1, 5)
+        form.addWidget(QLabel("出库日期"), 1, 0)
+        form.addWidget(self.order_date, 1, 1)
+        form.addWidget(QLabel("销售地区 *"), 1, 2)
+        form.addWidget(self.sales_region_edit, 1, 3)
+        form.addWidget(QLabel("企业名称 *"), 1, 4)
+        form.addWidget(self.customer_edit, 1, 5)
+        form.addWidget(QLabel("联系人"), 2, 0)
+        form.addWidget(self.contact_edit, 2, 1)
+        form.addWidget(QLabel("电话"), 2, 2)
+        form.addWidget(self.phone_edit, 2, 3)
+        form.addWidget(QLabel("经手人"), 2, 4)
+        form.addWidget(self.handler_edit, 2, 5)
+        form.addWidget(QLabel("保管员"), 3, 0)
+        form.addWidget(self.keeper_edit, 3, 1)
+        form.addWidget(QLabel("备注"), 3, 2)
+        form.addWidget(self.remark_edit, 3, 3, 1, 3)
+        self.form_container = FormContainer(form_widget)
+        layout.addWidget(self.form_container)
 
         # 明细表格
         self.detail_table = QTableWidget(ROW_COUNT, len(DETAIL_COLUMNS))
         self.detail_table.setHorizontalHeaderLabels(DETAIL_COLUMNS)
-        self.detail_table.verticalHeader().setDefaultSectionSize(32)
+        self.detail_table.verticalHeader().setVisible(False)
+        self.detail_table.verticalHeader().setDefaultSectionSize(30)
         header = self.detail_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(False)
@@ -131,6 +156,7 @@ class OutboundPage(ExportActionsMixin, BasePage):
         self.detail_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.detail_table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.detail_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.detail_table.setMinimumHeight(180)
         for row in range(ROW_COUNT):
             self._build_row(row)
         layout.addWidget(self.detail_table, 1)
@@ -418,14 +444,44 @@ class OutboundPage(ExportActionsMixin, BasePage):
             self.handler_edit.setText(self._settings.get("default_handler") or "")
         if not self.keeper_edit.text():
             self.keeper_edit.setText(self._settings.get("default_keeper") or "")
+        self._reload_customers()
         self._reload_lots()
         self._refresh_orders()
         self._refresh_sales()
         self._refresh_right_panel()
 
+    def _reload_customers(self):
+        try:
+            rows = self.api.get("/api/customers")
+        except ApiError:
+            rows = []
+        self._customers = rows if isinstance(rows, list) else []
+        self.customer_combo.set_customers(
+            self._customers, empty_text="选择客户（可搜索名称或地区）"
+        )
+
+    def _on_customer_selected(self, customer):
+        if not isinstance(customer, dict):
+            return
+        self.sales_region_edit.setText(customer.get("sales_region") or "")
+        self.customer_edit.setText(customer.get("name") or "")
+        self.contact_edit.setText(customer.get("contact") or "")
+        self.phone_edit.setText(customer.get("phone") or "")
+
+    def _on_customer_fields_edited(self, *_args):
+        selected = self.customer_combo.current_customer()
+        if not isinstance(selected, dict):
+            return
+        if (
+            self.sales_region_edit.text().strip() != (selected.get("sales_region") or "")
+            or self.customer_edit.text().strip() != (selected.get("name") or "")
+        ):
+            self.customer_combo.clear_selection()
+
     def fill_order(self, sales_region, customer_name, items, contact="", phone="",
                    order_date="", handler="", keeper="", remark=""):
         """按既有单据回填表头与明细，items: [{finished_lot_id, bags, unit_price, remark}]。"""
+        self._saved_form_state = None
         self.sales_region_edit.setText(sales_region or "")
         self.customer_edit.setText(customer_name or "")
         self.contact_edit.setText(contact or "")
@@ -433,6 +489,19 @@ class OutboundPage(ExportActionsMixin, BasePage):
         self.handler_edit.setText(handler or self._settings.get("default_handler") or "")
         self.keeper_edit.setText(keeper or self._settings.get("default_keeper") or "")
         self.remark_edit.setText(remark or "")
+        matched = next(
+            (
+                c for c in self._customers
+                if isinstance(c, dict)
+                and (c.get("sales_region") or "") == (sales_region or "")
+                and (c.get("name") or "") == (customer_name or "")
+            ),
+            None,
+        )
+        if matched is not None:
+            self.customer_combo.set_customer_id(matched.get("id"))
+        else:
+            self.customer_combo.clear_selection()
         if order_date:
             self.order_date.setDate(datetime.strptime(order_date, "%Y-%m-%d").date())
         for row in range(ROW_COUNT):
@@ -555,6 +624,7 @@ class OutboundPage(ExportActionsMixin, BasePage):
         self._refresh_orders()
         self._refresh_sales()
         self._reload_lots()
+        self._saved_form_state = self._form_state_snapshot()
 
     def on_save_continue(self):
         self.on_save()
@@ -856,9 +926,36 @@ class OutboundPage(ExportActionsMixin, BasePage):
             return
         _dlg.info(self, "已导出：%s（%d 字节）" % (result["path"], result["size"]))
 
+    def _form_state_snapshot(self):
+        rows = []
+        for row in range(ROW_COUNT):
+            values = self._row_values(row)
+            lot = values["lot"]
+            rows.append((
+                lot.get("id") if lot else None,
+                values["bags"], values["price"], values["remark"],
+            ))
+        return (
+            self.order_date.date().toString("yyyy-MM-dd"),
+            self.sales_region_edit.text().strip(),
+            self.customer_edit.text().strip(),
+            self.contact_edit.text().strip(),
+            self.phone_edit.text().strip(),
+            self.handler_edit.text().strip(),
+            self.keeper_edit.text().strip(),
+            self.remark_edit.text().strip(),
+            tuple(rows),
+        )
+
     def has_unsaved(self):
+        has_content = False
         for row in range(ROW_COUNT):
             values = self._row_values(row)
             if values["lot"] and values["bags"] > 0:
-                return True
-        return False
+                has_content = True
+                break
+        if not has_content:
+            return False
+        if self._saved_form_state is not None and self._form_state_snapshot() == self._saved_form_state:
+            return False
+        return True

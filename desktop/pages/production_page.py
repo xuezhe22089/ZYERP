@@ -6,11 +6,12 @@ from PyQt5 import sip
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
     QLineEdit, QComboBox, QDateEdit, QLabel, QPushButton, QDoubleSpinBox,
-    QCheckBox, QMessageBox,
+    QCheckBox, QMessageBox, QScrollArea, QLayout,
 )
 
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
+from ..widgets.form_container import FormContainer
 from ..widgets.product_combo import ProductCombo
 from ..widgets.right_panel import RightPanel
 from ..widgets.export_actions import ExportActionsMixin
@@ -44,60 +45,93 @@ class ProductionPage(ExportActionsMixin, BasePage):
     # ----------------------------- 界面搭建 -----------------------------
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
-        root.setSpacing(T.SPACE_CARD_GAP)
+        # 页面外层使用滚动区域：小窗口时纵向滚动查看完整表单，
+        # 大窗口时表单保持自然高度，不在卡片内部被拉出大片空白。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(self._scroll)
+
+        content = QWidget()
+        self._scroll.setWidget(content)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.setSizeConstraint(QLayout.SetMinimumSize)
 
         form_box = QGroupBox("生产记录录入")
-        root.addWidget(form_box)
+        self.form_box = form_box
+        self.form_container = FormContainer(form_box)
+        root.addWidget(self.form_container)
+        root.addStretch(1)
         grid = QGridLayout(form_box)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
         self.production_date = QDateEdit()
         self.production_date.setCalendarPopup(True)
         self.production_date.setDisplayFormat("yyyy-MM-dd")
         self.production_date.setDate(QDate.currentDate())
+        self.production_date.setMaximumWidth(T.WIDTH_FIELD_DATE)
 
         self.product_combo = ProductCombo(display_formatter=_product_name_text)
         self.product_combo.setMinimumWidth(170)
+        self.product_combo.setMaximumWidth(T.WIDTH_FIELD_TEXT)
         self.product_combo.set_products([], empty_text="请选择产品")
         self.product_weight_combo = QComboBox()
         self.product_weight_combo.setMinimumWidth(100)
+        self.product_weight_combo.setMaximumWidth(120)
         self.product_weight_combo.addItem("请先选择产品", None)
         self.product_weight_combo.setEnabled(False)
         self.batch_no_edit = QLineEdit()
         self.batch_no_edit.setPlaceholderText("留空自动生成生产日期-1（同日期依次递增）")
+        self.batch_no_edit.setMaximumWidth(T.WIDTH_FIELD_TEXT)
 
         self.finished_tons_edit = QDoubleSpinBox()
         self.finished_tons_edit.setDecimals(3)
         self.finished_tons_edit.setRange(0, 99999)
         self.finished_tons_edit.setSingleStep(0.1)
+        self.finished_tons_edit.setMaximumWidth(T.WIDTH_FIELD_NUMBER)
 
         self.quality_manager_edit = QLineEdit()
+        self.quality_manager_edit.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.remark_edit = QLineEdit()
+        self.remark_edit.setMaximumWidth(T.WIDTH_FIELD_LONG)
 
         # 第一组原粮领用
         self.v1_combo = QComboBox()
+        self.v1_combo.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.lot1_combo = QComboBox()
+        self.lot1_combo.setMaximumWidth(T.WIDTH_FIELD_TEXT)
         self.input1_edit = QDoubleSpinBox()
         self.input1_edit.setDecimals(2)
         self.input1_edit.setRange(100, 100)
         self.input1_edit.setSingleStep(1)
         self.input1_edit.setSuffix(" %")
         self.input1_edit.setValue(100)
+        self.input1_edit.setMaximumWidth(120)
         self.used1_label = QLabel("扣减原粮：0.00 吨")
 
         # 第二组原粮领用
         self.use_second_check = QCheckBox("启用第二组原粮")
         self.v2_combo = QComboBox()
+        self.v2_combo.setMaximumWidth(T.WIDTH_FIELD_SHORT)
         self.lot2_combo = QComboBox()
+        self.lot2_combo.setMaximumWidth(T.WIDTH_FIELD_TEXT)
         self.input2_edit = QDoubleSpinBox()
         self.input2_edit.setDecimals(2)
         self.input2_edit.setRange(0, 100)
         self.input2_edit.setSingleStep(1)
         self.input2_edit.setSuffix(" %")
         self.input2_edit.setReadOnly(True)
+        self.input2_edit.setMaximumWidth(120)
         self.used2_label = QLabel("扣减原粮：0.00 吨")
 
         grid.addWidget(QLabel("生产日期"), 0, 0)
@@ -879,7 +913,7 @@ class ProductionPage(ExportActionsMixin, BasePage):
             panel.add_text("暂无可用原粮批次")
         else:
             panel.add_table(
-                "可用原粮批次", available,
+                "", available,
                 [
                     {"key": "batch_date", "title": "日期", "width": 90},
                     {"key": "batch_no", "title": "批次号", "width": 110},
@@ -895,7 +929,7 @@ class ProductionPage(ExportActionsMixin, BasePage):
             panel.add_text("暂无生产记录")
         else:
             panel.add_table(
-                "最近生产", recent,
+                "", recent,
                 [
                     {"key": "batch_no", "title": "批次号", "width": 110},
                     {"key": "product_name", "title": "产品", "width": 100},

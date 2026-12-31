@@ -1737,7 +1737,7 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>出库单 %(order_no)s</title>
 <style>
-  @page { size: A4 portrait; margin: 4mm 10mm 12mm; }
+  @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
   .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
@@ -1760,7 +1760,7 @@ def render_print_order(order, company_name="五常市志盈米业有限公司", 
   @media print {
     body { background: #fff; padding: 0; }
     .toolbar { display: none; }
-    .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+    .sheet { width: auto; max-width: none; padding: 4mm 10mm 12mm; box-shadow: none; }
   }
 </style>
 </head>
@@ -1883,7 +1883,7 @@ def render_print_ticket(ticket, company_name="五常市志盈米业有限公司"
 
     if for_web:
         page_css = """
-@page { size: A4 portrait; margin: 15mm 18mm; }
+@page { size: A4 portrait; margin: 0; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
 .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
@@ -1892,7 +1892,7 @@ body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family
 @media print {
   body { background: #fff; padding: 0; }
   .toolbar { display: none; }
-  .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+  .sheet { width: auto; max-width: none; padding: 15mm 18mm; box-shadow: none; }
 }
 """
         toolbar_html = (
@@ -2001,7 +2001,7 @@ table.sign td.sig-lbl { font-weight: 700; }
 # ----------------------------- 出厂检验中心 / 生产记录网页打印 -----------------------------
 
 _PRINT_WEB_COMMON_CSS = """
-@page { size: A4 portrait; margin: 18mm 16mm; }
+@page { size: A4 portrait; margin: 0; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family: "SimSun", "宋体", "Songti SC", serif; }
 .toolbar { width: 210mm; max-width: 96vw; margin: 0 auto 10px; display: flex; justify-content: space-between; align-items: center; font-family: "Microsoft YaHei", sans-serif; font-size: 13px; color: #34513f; }
@@ -2010,7 +2010,7 @@ body { margin: 0; padding: 16px 0; background: #eef2ef; color: #000; font-family
 @media print {
   body { background: #fff; padding: 0; }
   .toolbar { display: none; }
-  .sheet { width: auto; max-width: none; padding: 0; box-shadow: none; }
+  .sheet { width: auto; max-width: none; padding: 18mm 16mm; box-shadow: none; }
 }
 """
 

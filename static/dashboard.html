@@ -3,54 +3,60 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>看板 · 志盈米业 ERP</title>
+<title>经营看板 · 志盈米业 ERP</title>
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
 <div id="app-header"></div>
 <main class="container">
-  <div class="stats" id="statsBox">
-    <div class="stat"><div class="label">原粮库存</div><div class="value" id="stRaw">--</div></div>
-    <div class="stat"><div class="label">成品库存</div><div class="value" id="stFinished">--</div></div>
-    <div class="stat"><div class="label">今日原粮入库</div><div class="value" id="stInbound">--</div></div>
-    <div class="stat"><div class="label">今日生产入库</div><div class="value" id="stProd">--</div></div>
-    <div class="stat"><div class="label">今日出库金额</div><div class="value small" id="stSales">--</div></div>
+  <div class="card" id="todoCard">
+    <div class="card-head"><h2>待办提醒</h2><span class="hint" id="dashMeta"></span></div>
+    <div class="todo-row">
+      <div class="todo-item" id="todoRequests">待审批申请：-- 条</div>
+      <div class="todo-item" id="todoInspection">待检/待签发批次：-- 批</div>
+      <div class="todo-item" id="todoStock">库存预警：--</div>
+    </div>
+  </div>
+
+  <div class="stats" id="kpiBox">
+    <div class="stat"><div class="label">原粮库存</div><div class="value" id="stRaw">--</div><div class="sub" id="stRawSub"></div></div>
+    <div class="stat"><div class="label">成品库存</div><div class="value" id="stFinished">--</div><div class="sub" id="stFinishedSub"></div></div>
+    <div class="stat"><div class="label">今日生产</div><div class="value" id="stProd">--</div><div class="sub" id="stProdSub"></div></div>
+    <div class="stat"><div class="label">今日出库</div><div class="value" id="stOutbound">--</div><div class="sub" id="stOutboundSub"></div></div>
+    <div class="stat"><div class="label">今日销售额</div><div class="value small" id="stSales">--</div><div class="sub" id="stSalesSub"></div></div>
+    <div class="stat"><div class="label">本月销售额</div><div class="value small" id="stMonthSales">--</div><div class="sub" id="stMonthSalesSub"></div></div>
+  </div>
+
+  <div class="dash-grid">
+    <div class="card">
+      <div class="card-head"><h2>原粮库存</h2><span class="hint">按原粮品种汇总当前剩余库存，单位：吨</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>品种</th><th class="num">剩余(吨)</th><th class="num">批次数</th><th class="num">今日入库(吨)</th></tr></thead>
+        <tbody id="varietyBody"><tr><td colspan="4" class="empty">加载中...</td></tr></tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>成品库存</h2><span class="hint">同名产品合并显示，单位：吨</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>产品名称</th><th>规格</th><th class="num">库存(吨)</th><th class="num">可售(吨)</th><th class="num">待检/冻结(吨)</th></tr></thead>
+        <tbody id="finishedBody"><tr><td colspan="5" class="empty">加载中...</td></tr></tbody>
+      </table></div>
+    </div>
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>快捷入口</h2><span class="hint" id="todayText"></span></div>
-    <div class="form-actions" id="quickLinks"></div>
+    <div class="card-head"><h2>最近业务动态</h2><span class="hint">按时间倒序显示最近 8 条入库、生产和出库记录，点击可进入对应模块</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th class="center">类型</th><th>单号 / 批次</th><th>对象</th><th class="num">数量(吨)</th><th class="num">金额(元)</th><th class="center">状态</th></tr></thead>
+      <tbody id="recentBody"><tr><td colspan="7" class="empty">加载中...</td></tr></tbody>
+    </table></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="requestsCard">
     <div class="card-head"><h2>管理申请</h2><span class="hint" id="requestCountHint"></span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>申请时间</th><th>申请人</th><th>角色</th><th>类型</th><th>申请对象</th><th>摘要</th><th>申请原因</th><th class="center">状态</th><th class="center">操作</th></tr></thead>
       <tbody id="requestsBody"><tr><td colspan="9" class="empty">加载中...</td></tr></tbody>
-    </table></div>
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>原粮分品种库存</h2><span class="hint">单位：吨</span></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>原粮品种</th><th class="num">累计入库</th><th class="num">累计领用</th><th class="num">当前剩余</th></tr></thead>
-      <tbody id="varietyBody"></tbody>
-    </table></div>
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>最近出库单</h2><a class="btn btn-sm" href="/outbound">去出库单</a></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>出库单号</th><th>日期</th><th>销售地区</th><th>企业名称</th><th class="num">重量(吨)</th><th class="num">金额(元)</th></tr></thead>
-      <tbody id="ordersBody"></tbody>
-    </table></div>
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>最近生产记录</h2><a class="btn btn-sm" href="/production">去生产记录</a></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>序号</th><th>生产日期</th><th>批次号</th><th>产品</th><th class="num">成品(吨)</th></tr></thead>
-      <tbody id="prodBody"></tbody>
     </table></div>
   </div>
 </main>
@@ -58,37 +64,101 @@
 <script>
 (async function () {
   try {
-    var me = await ZY.initShell('dashboard');
+    await ZY.initShell('dashboard');
     if (!ZY.requireRole(['管理员'])) return;
-    document.getElementById('todayText').textContent = '今天：' + ZY.today();
-    var links = [];
-    if (me.role === '管理员') links.push('<a class="btn btn-primary" href="/inbound">原粮检斤入库</a><a class="btn" href="/production">录生产记录</a><a class="btn" href="/outbound">开出库单</a><a class="btn" href="/admin">系统管理</a><a class="btn" href="/records">导出 / 打印</a>');
-    document.getElementById('quickLinks').innerHTML = links.join('');
+
+    function setTodo(id, text, active) {
+      var el = document.getElementById(id);
+      el.textContent = text;
+      el.className = active ? 'todo-item alert' : 'todo-item';
+    }
+
+    function renderTodos(todos, meta) {
+      todos = todos || {};
+      var pendingRequests = Number(todos.pending_requests || 0);
+      var pendingInspection = Number(todos.pending_inspection || 0);
+      var alerts = todos.alerts || [];
+      var alertTexts = alerts.map(function (a) { return a.text || ''; }).filter(Boolean);
+      setTodo('todoRequests', '待审批申请：' + pendingRequests + ' 条', pendingRequests > 0);
+      setTodo('todoInspection', '待检/待签发批次：' + pendingInspection + ' 批', pendingInspection > 0);
+      setTodo('todoStock', '库存预警：' + (alertTexts.length ? alertTexts.join('；') : '无'), alerts.length > 0);
+      document.getElementById('dashMeta').textContent = '统计日期：' + (meta.today || '') +
+        ' ｜ 更新时间：' + (meta.generated_at || '');
+    }
+
+    function renderKpis(kpis) {
+      kpis = kpis || {};
+      var raw = kpis.raw_stock || {};
+      var finished = kpis.finished_stock || {};
+      var prod = kpis.today_production || {};
+      var outbound = kpis.today_outbound || {};
+      var todaySales = kpis.today_sales || {};
+      var monthSales = kpis.month_sales || {};
+      document.getElementById('stRaw').textContent = ZY.tons(raw.tons) + ' 吨';
+      document.getElementById('stRawSub').textContent = '批次数 ' + Number(raw.batch_count || 0) +
+        ' ｜ 今日入库 ' + ZY.tons(raw.today_inbound_tons) + ' 吨（' + Number(raw.today_inbound_count || 0) + ' 笔）';
+      document.getElementById('stFinished').textContent = ZY.tons(finished.tons) + ' 吨';
+      document.getElementById('stFinishedSub').textContent = '可售 ' + ZY.tons(finished.available_tons) +
+        ' 吨 ｜ 待检/冻结 ' + ZY.tons(finished.pending_tons) + ' 吨';
+      document.getElementById('stProd').textContent = ZY.tons(prod.tons) + ' 吨';
+      document.getElementById('stProdSub').textContent = '今日生产 ' + Number(prod.count || 0) + ' 批';
+      document.getElementById('stOutbound').textContent = ZY.tons(outbound.tons) + ' 吨';
+      document.getElementById('stOutboundSub').textContent = '今日出库 ' + Number(outbound.count || 0) + ' 单';
+      document.getElementById('stSales').textContent = '¥' + ZY.money(todaySales.amount);
+      document.getElementById('stSalesSub').textContent = '今日出库 ' + Number(todaySales.count || 0) + ' 单';
+      document.getElementById('stMonthSales').textContent = '¥' + ZY.money(monthSales.amount);
+      document.getElementById('stMonthSalesSub').textContent = '本月出库 ' + Number(monthSales.count || 0) + ' 单';
+    }
+
+    function renderRawStock(rows) {
+      var html = '';
+      (rows || []).forEach(function (v) {
+        html += '<tr><td>' + ZY.esc(v.name) + '</td><td class="num">' + ZY.tons(v.remaining) +
+          '</td><td class="num">' + Number(v.batch_count || 0) + '</td><td class="num">' + ZY.tons(v.today_inbound) + '</td></tr>';
+      });
+      document.getElementById('varietyBody').innerHTML = html || '<tr><td colspan="4" class="empty">暂无原粮库存</td></tr>';
+    }
+
+    function renderFinishedStock(rows) {
+      var html = '';
+      (rows || []).forEach(function (p) {
+        html += '<tr><td>' + ZY.esc(p.name) + '</td><td>' + ZY.esc(p.specs || '') + '</td><td class="num">' +
+          ZY.tons(p.tons) + '</td><td class="num">' + ZY.tons(p.available_tons) + '</td><td class="num">' +
+          ZY.tons(p.pending_tons) + '</td></tr>';
+      });
+      document.getElementById('finishedBody').innerHTML = html || '<tr><td colspan="5" class="empty">暂无成品库存</td></tr>';
+    }
+
+    function renderActivity(rows) {
+      var html = '';
+      (rows || []).forEach(function (item) {
+        var amount = item.amount === null || item.amount === undefined ? '' : ZY.money(item.amount);
+        var badge = 'badge';
+        if (item.status === '待检' || item.status === '冻结') badge = 'badge badge-warn';
+        else if (item.status === '不合格' || item.status === '已报废' || item.status === '已作废') badge = 'badge badge-danger';
+        html += '<tr data-module="' + ZY.esc(item.type_key || '') + '"><td class="hint">' + ZY.esc(item.time || '') +
+          '</td><td class="center">' + ZY.esc(item.type || '') + '</td><td>' + ZY.esc(item.target_no || '') +
+          '</td><td>' + ZY.esc(item.object || '') + '</td><td class="num">' + ZY.tons(item.quantity) +
+          '</td><td class="num">' + amount + '</td><td class="center"><span class="' + badge + '">' +
+          ZY.esc(item.status || '') + '</span></td></tr>';
+      });
+      document.getElementById('recentBody').innerHTML = html || '<tr><td colspan="7" class="empty">暂无业务记录</td></tr>';
+    }
+
+    document.getElementById('recentBody').addEventListener('click', function (e) {
+      var tr = e.target.closest ? e.target.closest('tr[data-module]') : null;
+      if (!tr) return;
+      var hrefs = { inbound: '/inbound', production: '/production', outbound: '/outbound' };
+      var href = hrefs[tr.getAttribute('data-module')];
+      if (href) location.href = href;
+    });
 
     var d = await ZY.api('/api/dashboard');
-    document.getElementById('stRaw').textContent = ZY.tons(d.raw_stock) + ' 吨';
-    document.getElementById('stFinished').textContent = ZY.tons(d.finished_stock) + ' 吨';
-    document.getElementById('stInbound').textContent = ZY.tons(d.today_inbound) + ' 吨';
-    document.getElementById('stProd').textContent = ZY.tons(d.today_production) + ' 吨';
-    document.getElementById('stSales').textContent = '¥' + ZY.money(d.today_sales);
-
-    var vhtml = '';
-    d.raw_by_variety.forEach(function (v) {
-      vhtml += '<tr><td>' + ZY.esc(v.name) + '</td><td class="num">' + ZY.tons(v.qty_in) + '</td><td class="num">' + ZY.tons(v.qty_used) + '</td><td class="num"><b>' + ZY.tons(v.remaining) + '</b></td></tr>';
-    });
-    document.getElementById('varietyBody').innerHTML = vhtml || '<tr><td colspan="4" class="empty">暂无原粮数据</td></tr>';
-
-    var ohtml = '';
-    d.recent_orders.forEach(function (o) {
-      ohtml += '<tr><td>' + ZY.esc(o.order_no) + '</td><td>' + ZY.esc(o.order_date) + '</td><td>' + ZY.esc(o.sales_region) + '</td><td>' + ZY.esc(o.customer_name) + '</td><td class="num">' + ZY.tons(o.total_weight) + '</td><td class="num">' + ZY.money(o.total_amount) + '</td></tr>';
-    });
-    document.getElementById('ordersBody').innerHTML = ohtml || '<tr><td colspan="6" class="empty">还没有出库单</td></tr>';
-
-    var phtml = '';
-    d.recent_production.forEach(function (p) {
-      phtml += '<tr><td>' + p.seq + '</td><td>' + ZY.esc(p.production_date) + '</td><td>' + ZY.esc(p.batch_no) + '</td><td>' + ZY.esc(p.product_name) + '</td><td class="num">' + ZY.tons(p.finished_tons) + '</td></tr>';
-    });
-    document.getElementById('prodBody').innerHTML = phtml || '<tr><td colspan="5" class="empty">还没有生产记录</td></tr>';
+    renderTodos(d.todos, d);
+    renderKpis(d.kpis);
+    renderRawStock(d.raw_stock_by_variety);
+    renderFinishedStock(d.finished_stock_by_product);
+    renderActivity(d.recent_activity);
 
     var requests = await ZY.api('/api/scrap-requests');
     var pendingCount = requests.filter(function (r) { return r.status === '待审批'; }).length;

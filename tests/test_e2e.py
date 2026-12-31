@@ -464,27 +464,36 @@ def main():
     status, _, chain = admin.get("/api/trace/order/%d" % order_id)
     check(status == 200 and len(chain["chains"]) >= 1, "出库单追溯详情")
 
-    # ---------------- 看板区间与分品种统计 ----------------
-    status, _, dash = admin.get("/api/dashboard?start_date=%s&end_date=%s" % (today, today))
-    check(status == 200, "看板区间查询成功")
-    for key in ("today", "start_date", "end_date", "total_inbound_tons", "total_inbound_count",
-                "today_inbound_count", "range_inbound_tons", "range_inbound_count", "range_days",
-                "range_avg_tons", "today_orders", "recent_tickets", "pending_inspection", "alerts",
-                "raw_by_variety"):
+    # ---------------- 经营看板 ----------------
+    status, _, dash = admin.get("/api/dashboard")
+    check(status == 200, "看板查询成功")
+    for key in ("today", "month", "generated_at", "todos", "kpis",
+                "raw_stock_by_variety", "finished_stock_by_product", "recent_activity"):
         check(key in dash, "看板含字段 %s" % key)
-    check(dash["start_date"] == today and dash["end_date"] == today, "看板区间参数生效")
-    check(dash["range_inbound_count"] == 2, "区间内入库 2 单")
-    check(dash["range_days"] == 1, "区间天数为 1")
-    check(len(dash["recent_tickets"]) >= 1, "看板含最近检斤单")
-    vrow = [v for v in dash["raw_by_variety"] if v["variety_id"] == variety_id][0]
-    for key in ("today_tons", "range_tons", "total_tons", "total_count", "ratio", "remaining", "qty_in", "qty_used", "yield_rate"):
-        check(key in vrow, "分品种行含字段 %s" % key)
-    check(abs(vrow["range_tons"] - 11.98) < 1e-6, "区间内该品种入库吨数正确")
-    check(0 <= vrow["ratio"] <= 1, "分品种占比在 0 到 1 之间")
-    status, _, dash3 = admin.get("/api/dashboard?end_date=%s" % today)
-    check(status == 200 and dash3["start_date"] == today, "只给 end_date 时 start=end")
-    status, _, _ = admin.get("/api/dashboard?start_date=bad-date")
-    check(status == 400, "看板非法日期返回 400")
+    check(dash["today"] == today and dash["month"] == today[:7], "看板统计日期和月份正确")
+    check(all(k in dash["kpis"] for k in (
+        "raw_stock", "finished_stock", "today_production", "today_outbound",
+        "today_sales", "month_sales")), "看板含全部核心指标")
+    raw_lot_rows = admin.get("/api/raw/lots")[2]
+    expected_raw = round(sum(float(l["qty_remaining"] or 0) for l in raw_lot_rows), 3)
+    ticket_rows = admin.get("/api/raw/inbound?include_voided=0")[2]
+    expected_today_in = round(sum(
+        float(t["net_weight"] or 0) for t in ticket_rows if t["inbound_date"] == today), 3)
+    check(abs(dash["kpis"]["raw_stock"]["tons"] - expected_raw) < 1e-6
+          and abs(dash["kpis"]["raw_stock"]["today_inbound_tons"] - expected_today_in) < 1e-6,
+          "看板原粮库存和今日入库与批次一致")
+    variety_rows = dash["raw_stock_by_variety"]
+    for key in ("variety_id", "name", "remaining", "batch_count", "today_inbound"):
+        check(all(key in row for row in variety_rows), "原粮库存行含字段 %s" % key)
+    check(abs(sum(float(row["remaining"]) for row in variety_rows) - expected_raw) < 1e-6
+          and abs(sum(float(row["today_inbound"]) for row in variety_rows) - expected_today_in) < 1e-6,
+          "原粮库存按品种汇总与总库存一致")
+    check(isinstance(dash["finished_stock_by_product"], list)
+          and isinstance(dash["recent_activity"], list)
+          and len(dash["recent_activity"]) >= 1
+          and all(a.get("type_key") in ("inbound", "production", "outbound")
+                  for a in dash["recent_activity"]),
+          "看板返回成品库存分组和最近业务动态")
 
     # ---------------- 系统配置 ----------------
     status, _, data = admin.put("/api/settings", {
@@ -1323,7 +1332,9 @@ def main():
         status, _, html = admin2.request("GET", "/" + page, raw=True)
         check(status == 200 and "app-header" in html.decode("utf-8"), "页面 /%s 可访问" % page)
     status, _, data = admin2.get("/api/dashboard")
-    check(status == 200 and data["counts"]["orders"] == 0, "看板清空后数据归零")
+    check(status == 200 and data["kpis"]["raw_stock"]["tons"] == 0
+          and data["kpis"]["today_outbound"]["count"] == 0
+          and data["recent_activity"] == [], "看板清空后数据归零")
 
     status, _, data = admin2.post("/api/logout")
     check(status == 200, "退出登录成功")

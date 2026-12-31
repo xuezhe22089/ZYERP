@@ -11,6 +11,7 @@ backups/
 out/
 dist/
 build/
+static/downloads/
 .spannercg/
 .claude/
 .signing/

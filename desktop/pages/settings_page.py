@@ -103,6 +103,7 @@ class SettingsPage(BasePage):
     def __init__(self, api, main_window):
         super(SettingsPage, self).__init__(api, main_window)
         self._products = []
+        self._customers = []
         self._standards = []
         self._varieties = []
         self._users = []
@@ -122,6 +123,7 @@ class SettingsPage(BasePage):
 
     def on_show(self):
         self._refresh_service_links()
+        self._refresh_logs()
         self._service_refresh_timer.start()
 
     def hideEvent(self, event):
@@ -135,9 +137,11 @@ class SettingsPage(BasePage):
         layout.setContentsMargins(T.SPACE_PAGE_X, T.SPACE_PAGE_Y, T.SPACE_PAGE_X, T.SPACE_PAGE_Y)
         layout.setSpacing(T.SPACE_CARD_GAP)
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
 
         self._build_products_tab()
+        self._build_customers_tab()
         self._build_standards_tab()
         self._build_varieties_tab()
         self._build_users_tab()
@@ -175,6 +179,39 @@ class SettingsPage(BasePage):
         ])
         vbox.addWidget(self.products_table, 1)
         self.tabs.addTab(page, "产品资料")
+
+    # 客户资料
+    def _build_customers_tab(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        self.btn_add_customer = QPushButton("新增客户")
+        self.btn_add_customer.clicked.connect(self._add_customer_dialog)
+        self.btn_edit_customer = QPushButton("编辑客户")
+        self.btn_edit_customer.clicked.connect(self._edit_customer_dialog)
+        self.btn_toggle_customer = QPushButton("启用 / 停用")
+        self.btn_toggle_customer.clicked.connect(self._toggle_customer)
+        bar.addWidget(self.btn_add_customer)
+        bar.addWidget(self.btn_edit_customer)
+        bar.addWidget(self.btn_toggle_customer)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+        hint = QLabel("出库销售选择客户后，自动带出销售地区、企业名称、联系人和电话；字段仍可手动修改。")
+        hint.setWordWrap(True)
+        vbox.addWidget(hint)
+        self.customers_table = DataTable(page)
+        self.customers_table.set_columns([
+            {"key": "id", "title": "ID", "width": 60, "align": "center"},
+            {"key": "name", "title": "客户名称", "width": 180},
+            {"key": "sales_region", "title": "销售地区", "width": 140},
+            {"key": "contact", "title": "联系人", "width": 110},
+            {"key": "phone", "title": "电话", "width": 130},
+            {"key": "address", "title": "地址", "width": 260},
+            {"key": "remark", "title": "备注", "width": 180},
+            {"key": "active", "title": "启用", "width": 70, "align": "center", "kind": "bool"},
+        ])
+        vbox.addWidget(self.customers_table, 1)
+        self.tabs.addTab(page, "客户资料")
 
     # 执行标准
     def _build_standards_tab(self):
@@ -422,9 +459,14 @@ class SettingsPage(BasePage):
 
     # ---------------- 数据加载 ----------------
 
+    def _on_tab_changed(self, index):
+        if self.tabs.tabText(index) == "操作日志":
+            self._refresh_logs()
+
     def refresh(self):
         self._refresh_standards()
         self._refresh_products()
+        self._refresh_customers()
         self._refresh_varieties()
         self._refresh_users()
         self._refresh_settings()
@@ -447,6 +489,14 @@ class SettingsPage(BasePage):
             rows = []
         self._products = rows if isinstance(rows, list) else []
         self.products_table.set_rows(self._products)
+
+    def _refresh_customers(self):
+        try:
+            rows = self.api.get("/api/customers", params={"include_inactive": 1})
+        except ApiError:
+            rows = []
+        self._customers = rows if isinstance(rows, list) else []
+        self.customers_table.set_rows(self._customers)
 
     def _refresh_varieties(self):
         try:
@@ -851,6 +901,114 @@ class SettingsPage(BasePage):
         values["active"] = not bool(row.get("active"))
         try:
             self.update_product(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+
+    # ---------------- 客户 ----------------
+
+    def add_customer(self, values):
+        result = self.api.post("/api/customers", values)
+        self._refresh_customers()
+        self.data_changed.emit()
+        return result
+
+    def update_customer(self, customer_id, values):
+        result = self.api.put("/api/customers/%d" % customer_id, values)
+        self._refresh_customers()
+        self.data_changed.emit()
+        return result
+
+    def _add_customer_dialog(self):
+        values = self._customer_dialog(None)
+        if values is None:
+            return
+        try:
+            self.add_customer(values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "客户已新增")
+
+    def _edit_customer_dialog(self):
+        row = self.customers_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择要编辑的客户")
+            return
+        values = self._customer_dialog(row)
+        if values is None:
+            return
+        try:
+            self.update_customer(row["id"], values)
+        except ApiError as exc:
+            dialogs.error(self, exc.message)
+            return
+        dialogs.info(self, "客户资料已更新")
+
+    def _customer_dialog(self, row):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("编辑客户" if row else "新增客户")
+        form = QGridLayout(dlg)
+        name_edit = QLineEdit((row or {}).get("name") or "")
+        region_edit = QLineEdit((row or {}).get("sales_region") or "")
+        contact_edit = QLineEdit((row or {}).get("contact") or "")
+        phone_edit = QLineEdit((row or {}).get("phone") or "")
+        address_edit = QLineEdit((row or {}).get("address") or "")
+        remark_edit = QLineEdit((row or {}).get("remark") or "")
+        active_check = QCheckBox("启用")
+        active_check.setChecked(bool(row.get("active")) if row else True)
+        form.addWidget(QLabel("客户名称 *"), 0, 0)
+        form.addWidget(name_edit, 0, 1)
+        form.addWidget(QLabel("销售地区 *"), 1, 0)
+        form.addWidget(region_edit, 1, 1)
+        form.addWidget(QLabel("联系人"), 2, 0)
+        form.addWidget(contact_edit, 2, 1)
+        form.addWidget(QLabel("电话"), 3, 0)
+        form.addWidget(phone_edit, 3, 1)
+        form.addWidget(QLabel("地址"), 4, 0)
+        form.addWidget(address_edit, 4, 1)
+        form.addWidget(QLabel("备注"), 5, 0)
+        form.addWidget(remark_edit, 5, 1)
+        form.addWidget(QLabel("状态"), 6, 0)
+        form.addWidget(active_check, 6, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addWidget(buttons, 7, 0, 1, 2)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        values = {
+            "name": name_edit.text().strip(),
+            "sales_region": region_edit.text().strip(),
+            "contact": contact_edit.text().strip(),
+            "phone": phone_edit.text().strip(),
+            "address": address_edit.text().strip(),
+            "remark": remark_edit.text().strip(),
+            "active": active_check.isChecked(),
+        }
+        if not values["name"]:
+            dialogs.error(self, "请填写客户名称")
+            return None
+        if not values["sales_region"]:
+            dialogs.error(self, "请填写销售地区")
+            return None
+        return values
+
+    def _toggle_customer(self):
+        row = self.customers_table.selected_row()
+        if row is None:
+            dialogs.warn(self, "请先选择客户")
+            return
+        values = {
+            "name": row.get("name") or "",
+            "sales_region": row.get("sales_region") or "",
+            "contact": row.get("contact") or "",
+            "phone": row.get("phone") or "",
+            "address": row.get("address") or "",
+            "remark": row.get("remark") or "",
+            "active": not bool(row.get("active")),
+        }
+        try:
+            self.update_customer(row["id"], values)
         except ApiError as exc:
             dialogs.error(self, exc.message)
 

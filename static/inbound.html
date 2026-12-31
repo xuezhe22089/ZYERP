@@ -779,6 +779,9 @@
         if (!mobile) await loadList();
         if (showTicketModal) openTicketModal(res, payload);
         ZY.toast('已入库：' + (res && res.ticket_no ? res.ticket_no : ''));
+        if (mobile && savedIdx === null) {
+          setTimeout(function () { window.location.reload(); }, 800);
+        }
       } catch (ex) {
         if (!ex || !ex.cancelled) ZY.toast(ex && ex.message ? ex.message : '保存失败');
       } finally {

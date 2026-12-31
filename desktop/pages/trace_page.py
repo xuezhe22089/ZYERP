@@ -67,6 +67,8 @@ class TraceWidget(ExportActionsMixin, QWidget):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["全链路追溯"])
         self.tree.setColumnCount(1)
+        self.tree.setWordWrap(True)
+        self.tree.setTextElideMode(Qt.ElideNone)
 
         self.detail_table = DataTable(self)
         self.detail_table.set_columns([

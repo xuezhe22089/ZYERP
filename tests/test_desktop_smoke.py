@@ -169,19 +169,22 @@ def main():
             page.refresh()
             ctx.app.processEvents()
             if key == "dashboard":
-                check(page.start_edit.date() == QDate(2025, 1, 1), "工作台起始日期默认 2025-01-01（未改动前）")
-                check(page.end_edit.date() == QDate.currentDate(), "工作台截止日期默认今天")
+                check(page.module_key == "dashboard" and hasattr(page, "kpi_value_labels")
+                      and hasattr(page, "raw_stock_table"),
+                      "工作台包含经营看板指标和库存表")
             pages[key] = page
 
-        # ---------------- 首页看板区间 ----------------
+        # ---------------- 首页看板字段 ----------------
         home = pages["dashboard"]
-        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
-        home.end_edit.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
         home.refresh()
         stats = home.stats
-        check(stats.get("start_date") == START_DATE and stats.get("end_date") == TODAY, "首页看板按日期区间请求")
-        check("range_inbound_tons" in stats and "range_avg_tons" in stats, "看板返回区间统计字段")
-        check(isinstance(stats.get("raw_by_variety"), list) and isinstance(stats.get("alerts"), list), "看板返回分品种统计与预警列表")
+        check(stats.get("today") == TODAY and stats.get("month") == TODAY[:7],
+              "首页看板按当天和当月统计数据")
+        check(isinstance(stats.get("kpis"), dict) and isinstance(stats.get("todos"), dict)
+              and isinstance(stats.get("raw_stock_by_variety"), list)
+              and isinstance(stats.get("finished_stock_by_product"), list)
+              and isinstance(stats.get("recent_activity"), list),
+              "看板返回统一指标、待办、库存和最近动态字段")
 
         # ---------------- 系统管理：新增产品 ----------------
         st = pages["settings"]
@@ -361,72 +364,58 @@ def main():
         pages["outbound"].refresh()
         _check_panel_live("回 outbound 刷新后")
 
-        # ---------------- 看板：两张入库单后的区间统计 ----------------
+        # ---------------- 看板：两张入库单后的统一指标与库存 ----------------
         win.switch_module("dashboard", force=True)
         home.refresh()
         check(win.current_key == "dashboard", "管理员进入后当前模块为工作台")
-        check(win.page_title_label.text() == "五常市志盈米业 · 入库统计看板", "工作台页面标题正确")
+        check(win.page_title_label.text() == "经营看板", "工作台页面标题为经营看板")
         subtitle = win.page_subtitle_label.text()
-        check(subtitle.startswith("数据来源：入库明细（净重 H 列）｜当前用户：") and "管理员" in subtitle
-              and ("统计日期：" + QDate.currentDate().toString("yyyy-MM-dd")) in subtitle,
-              "工作台副标题含数据来源、当前用户管理员与统计日期")
-        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
-        home.end_edit.setDate(QDate.fromString(TODAY, "yyyy-MM-dd"))
-        home.refresh()
+        check(subtitle.startswith("当前用户：") and "管理员" in subtitle
+              and ("统计日期：" + TODAY) in subtitle,
+              "工作台副标题含当前用户管理员与统计日期")
         stats = home.stats
-        check(stats.get("start_date") == START_DATE and stats.get("end_date") == TODAY,
-              "看板区间设为 %s 至 %s" % (START_DATE, TODAY))
-        check(stats.get("range_days") == 8, "看板区间天数为 8")
-        ml = home.metric_labels
-        check(ml["total_tons"].text() == "14.96", "看板总计入库重量 14.96 吨")
-        check(ml["total_count"].text() == "2", "看板总计入库笔数 2")
-        check(ml["today_tons"].text() == "14.96", "看板今日入库重量 14.96 吨")
-        check(ml["today_count"].text() == "2", "看板今日入库笔数 2")
-        check(ml["range_tons"].text() == "14.96", "看板区间入库重量 14.96 吨")
-        check(ml["range_count"].text() == "2", "看板区间入库笔数 2")
-        check(ml["range_avg"].text() == "1.87", "看板区间日均 14.960/8 = 1.87 吨")
-        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd").addDays(1))
-        ctx.app.processEvents()
-        check(home.stats.get("range_days") == 7, "起始日期后移一天后区间天数为 7")
-        check(ml["range_avg"].text() == "2.14", "区间日均 14.960/7 = 2.14 吨")
-        home.start_edit.setDate(QDate.fromString(START_DATE, "yyyy-MM-dd"))
-        ctx.app.processEvents()
-
-        # 分品种表
-        variety_titles = [home.variety_table._model.horizontalHeaderItem(i).text() for i in range(7)]
-        check(variety_titles == ["品种", "今日入库（吨）", "区间入库（吨）", "累计入库（吨）", "累计笔数", "占比", "库内剩余（吨）"],
-              "分品种表 7 列表头正确")
-        vrows = home.variety_table.rows()
-        check(len(vrows) == len(ctx.api.get("/api/raw-varieties")) + 1, "分品种表行数 = 品种数 + 1（合计行）")
-        total_row = vrows[-1]
-        check(total_row["name"] == "合计", "分品种表最后一行为合计")
-        check(total_row["today_tons"] == "14.96" and total_row["range_tons"] == "14.96" and total_row["total_tons"] == "14.96",
-              "合计行今日/区间/累计吨数均为 14.96")
-        check(total_row["total_count"] == "2" and total_row["ratio"] == "100.00%" and total_row["remaining"] == "14.96",
-              "合计行笔数 2、占比 100.00%、剩余 14.96")
-        filled = [r for r in vrows[:-1] if r["total_tons"] != "0.00"]
-        empty = [r for r in vrows[:-1] if r["total_tons"] == "0.00"]
-        check(len(filled) == 1 and filled[0]["ratio"] == "100.00%", "有入库的品种占比 100.00%")
-        check(all(r["ratio"] == "0.00%" for r in empty), "其余品种占比 0.00%")
-
-        # 看板不含快捷入口 / 任务卡片 / 最近单据
-        check(not hasattr(home, "orders_table") and not hasattr(home, "production_table") and not hasattr(home, "tickets_table"),
-              "看板无最近单据/角色任务表")
+        for key in ("today", "month", "todos", "kpis", "raw_stock_by_variety",
+                    "finished_stock_by_product", "recent_activity"):
+            check(key in stats, "看板返回字段 %s" % key)
+        ml = home.kpi_value_labels
+        check(ml["raw_stock"].text() == "14.96 吨", "看板原粮库存卡片 14.96 吨")
+        check("批次数 1" in home.kpi_sub_labels["raw_stock"].text()
+              and "今日入库 14.96 吨（2 笔）" in home.kpi_sub_labels["raw_stock"].text(),
+              "看板原粮库存副信息显示批次数和今日入库")
+        check(ml["finished_stock"].text() == "0.00 吨"
+              and "可售 0.00 吨" in home.kpi_sub_labels["finished_stock"].text()
+              and "待检/冻结 0.00 吨" in home.kpi_sub_labels["finished_stock"].text(),
+              "看板成品库存卡片显示可售与待检冻结拆分")
+        check(ml["today_production"].text() == "0.00 吨" and ml["today_outbound"].text() == "0.00 吨"
+              and ml["today_sales"].text() == "¥0.00" and ml["month_sales"].text() == "¥0.00",
+              "看板今日生产、今日出库、今日销售额和本月销售额初始为零")
+        raw_titles = [home.raw_stock_table._model.horizontalHeaderItem(i).text() for i in range(4)]
+        check(raw_titles == ["品种", "剩余(吨)", "批次数", "今日入库(吨)"],
+              "看板原粮库存表 4 列表头正确")
+        raw_rows = home.raw_stock_table.rows()
+        filled_raw = [r for r in raw_rows if r["remaining"] == "14.96"]
+        check(len(filled_raw) == 1 and filled_raw[0]["batch_count"] == "1"
+              and filled_raw[0]["today_inbound"] == "14.96",
+              "看板原粮库存表显示品种剩余、批次数和今日入库")
+        check(home.finished_stock_table.rows() == [], "看板成品库存表在无成品时显示为空")
+        check(len(home.activity_table.rows()) == 2
+              and all(r["type"] == "入库" for r in home.activity_table.rows()),
+              "看板最近业务动态显示两条入库记录")
+        check(not hasattr(home, "start_edit") and not hasattr(home, "end_edit")
+              and not hasattr(home, "variety_table") and not hasattr(home, "metric_labels")
+              and not hasattr(home, "regenerate_raw_ledger_to"),
+              "看板已移除旧日期区间和原粮记录生成控件")
         group_titles = [w.title() for w in home.findChildren(QGroupBox)]
-        check(set(group_titles) == {"日期筛选", "分品种入库重量", "管理申请"}, "看板分组框标题集合正确：%s" % group_titles)
+        check(set(group_titles) == {"原粮库存", "成品库存", "最近业务动态", "管理申请"},
+              "看板分组框标题集合正确：%s" % group_titles)
         check(hasattr(home, "requests_table") and hasattr(home, "approve_request_button")
               and hasattr(home, "reject_request_button"), "看板含管理申请表格与审批按钮")
         btn_texts = [w.text() for w in home.findChildren(QPushButton)]
-        check(btn_texts == ["同意并执行报废", "驳回申请", "刷新申请",
-                            "按入库明细重新生成《原粮记录》", "打开所在文件夹", "用 Excel 打开"],
+        check(btn_texts == ["同意并执行报废", "驳回申请", "刷新申请"],
               "看板按钮文本列表正确：%s" % btn_texts)
         home_code = strip_module_docstring(read_source("desktop/pages/home_page.py"))
-        check("快捷入口" not in home_code, "看板源码正文不残留快捷入口字样")
-
-        # 重新生成原粮记录
-        ledger_path = os.path.join(out_dir, "原粮记录.xlsm")
-        home.regenerate_raw_ledger_to(ledger_path)
-        check(os.path.getsize(ledger_path) > 5000 and sheets_of(ledger_path) == ["原粮记录"], "按入库明细重新生成原粮记录 xlsm（仅原粮记录表）")
+        check("快捷入口" not in home_code and "日期筛选" not in home_code
+              and "分品种入库重量" not in home_code, "看板源码不残留旧看板无效文案")
 
         # ---------------- 生产管理 ----------------
         prod_page = pages["production"]
@@ -652,7 +641,8 @@ def main():
         check("出库单" in ohtml and "测试购货企业" in ohtml and order["order_no"] in ohtml and "五常稻花香2号" in ohtml,
               "网页端出库单打印 HTML 含抬头、企业、单号与明细产品")
         check(
-            "margin: 4mm 10mm 12mm" in ohtml
+            "@page { size: A4 portrait; margin: 0; }" in ohtml
+            and "padding: 4mm 10mm 12mm" in ohtml
             and "width:19.5%" in ohtml and "width:19%" in ohtml and "width:23%" in ohtml and "width:28%" in ohtml
             and "日期" not in ohtml
             and ohtml.index("销售地区") < ohtml.index("企业名称") < ohtml.index("出库单号"),
@@ -669,7 +659,8 @@ def main():
             )
         ]
         check(captured_print_html and captured_print_html[0] == web_print_raw
-              and "margin: 4mm 10mm 12mm" in captured_print_html[0]
+              and "@page { size: A4 portrait; margin: 0; }" in captured_print_html[0]
+              and "padding: 4mm 10mm 12mm" in captured_print_html[0]
               and "五常稻花香2号" in captured_print_html[0] and "日期" not in captured_print_html[0],
               "电脑端出库单列表打印按钮通过网页端打印路由获取同版 HTML 并自动调起打印")
         captured_preview = capture_web_print(lambda: out.on_print_preview())
@@ -680,7 +671,8 @@ def main():
         print_order_data["items"] = d_items
         web_ohtml = excel_export.render_print_order(print_order_data, "五常市志盈米业有限公司", autoprint=True)
         check(
-            "margin: 4mm 10mm 12mm" in web_ohtml
+            "@page { size: A4 portrait; margin: 0; }" in web_ohtml
+            and "padding: 4mm 10mm 12mm" in web_ohtml
             and "日期" not in web_ohtml
             and "width:19%" in web_ohtml and "width:23%" in web_ohtml and "width:28%" in web_ohtml,
             "网页出库单打印上边距 4mm、单行信息与列宽更新且去除日期",

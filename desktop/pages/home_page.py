@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
-"""工作台：五常市志盈米业 · 入库统计看板。
+"""工作台经营看板。
 
-只展示入库统计相关内容：顶部四项统计、日期筛选、分品种入库重量、口径说明、
-按入库明细重新生成《原粮记录》。不包含角色任务卡片、快捷入口、最近单据等内容。
+桌面端与网页端共用 `/api/dashboard` 数据，按统一顺序展示待办提醒、
+核心指标、原粮库存、成品库存、最近业务动态和管理申请。
 """
 
-import os
-
-from PyQt5.QtCore import QDate, QSignalBlocker, Qt
+from PyQt5.QtCore import QDate
 from PyQt5.QtWidgets import (
-    QFrame, QGroupBox, QHBoxLayout, QLabel, QPushButton, QDateEdit,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
+    QGroupBox, QFrame, QScrollArea,
 )
 
 from .. import theme
 from ..api_client import ApiError
+from ..formatting import fmt_qty2 as _fmt_qty2
 from ..widgets.base_page import BasePage
 from ..widgets.data_table import DataTable
 from ..widgets import dialogs
@@ -34,28 +33,30 @@ def _as_int(value, default=0):
         return default
 
 
+def _fmt_money(value):
+    return "{:,.2f}".format(_as_float(value))
+
+
 class HomePage(BasePage):
-    """入库统计看板页面。"""
+    """经营看板页面。"""
 
     module_key = "dashboard"
 
     def __init__(self, api, main_window):
         super(HomePage, self).__init__(api, main_window)
         self.stats = {}
-        self._last_ledger_path = None
+        self._request_detail = None
         self._build_ui()
 
     # ----------------------------- 页面钩子 -----------------------------
 
     def header_info(self):
-        """返回 (标题, 副标题) 供主窗口顶部展示。"""
         user = self.api.user or {}
         name = user.get("display_name") or user.get("username") or ""
         role = user.get("role") or ""
-        today = QDate.currentDate().toString("yyyy-MM-dd")
-        subtitle = "数据来源：入库明细（净重 H 列）｜当前用户：%s（%s）｜统计日期：%s" % (
-            name, role, today)
-        return ("五常市志盈米业 · 入库统计看板", subtitle)
+        today = self.stats.get("today") or QDate.currentDate().toString("yyyy-MM-dd")
+        subtitle = "当前用户：%s（%s）｜ 统计日期：%s" % (name, role, today)
+        return ("经营看板", subtitle)
 
     # ----------------------------- 界面搭建 -----------------------------
 
@@ -76,90 +77,157 @@ class HomePage(BasePage):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(theme.SPACE_GROUP_GAP)
 
-        self.metric_labels = {}
+        body_layout.addWidget(self._build_todo_card())
+        body_layout.addLayout(self._build_kpi_grid())
+        body_layout.addLayout(self._build_inventory_row())
+        body_layout.addWidget(self._build_activity_box())
+        body_layout.addWidget(self._build_requests_box())
+        body_layout.addStretch(1)
 
-        # 顶部四项统计
-        stats_row = QHBoxLayout()
-        stats_row.setSpacing(theme.SPACE_CARD_GAP)
-        stat_defs = [
-            ("total_tons", "总计入库重量（吨）", "0.00"),
-            ("total_count", "总计入库笔数", "0"),
-            ("today_tons", "今日入库重量（吨）", "0.00"),
-            ("today_count", "今日入库笔数", "0"),
+    def _build_todo_card(self):
+        card = QFrame()
+        card.setProperty("card", "true")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_CARD_PADDING,
+                                  theme.SPACE_CARD_PADDING, theme.SPACE_CARD_PADDING)
+        layout.setSpacing(theme.SPACE_SM)
+        title = QLabel("待办提醒")
+        title.setProperty("typ", "groupTitle")
+        layout.addWidget(title)
+        row = QHBoxLayout()
+        row.setSpacing(theme.SPACE_CARD_GAP)
+        self.todo_labels = {}
+        for key, text in (
+            ("pending_requests", "待审批申请：0 条"),
+            ("pending_inspection", "待检/待签发批次：0 批"),
+            ("stock_alerts", "库存预警：无"),
+        ):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            self.todo_labels[key] = label
+            row.addWidget(label, 1)
+        layout.addLayout(row)
+        return card
+
+    def _build_kpi_grid(self):
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(theme.SPACE_CARD_GAP)
+        grid.setVerticalSpacing(theme.SPACE_CARD_GAP)
+        self.kpi_value_labels = {}
+        self.kpi_sub_labels = {}
+        cards = [
+            ("原粮库存", "raw_stock"),
+            ("成品库存", "finished_stock"),
+            ("今日生产", "today_production"),
+            ("今日出库", "today_outbound"),
+            ("今日销售额", "today_sales"),
+            ("本月销售额", "month_sales"),
         ]
-        for key, title, placeholder in stat_defs:
-            value_label = QLabel(placeholder)
-            value_label.setProperty("typ", "metric")
-            self.metric_labels[key] = value_label
-            stats_row.addWidget(self._make_stat_card(title, value_label), 1)
-        body_layout.addLayout(stats_row)
+        for index, (title, key) in enumerate(cards):
+            grid.addWidget(self._make_kpi_card(title, key), index // 3, index % 3)
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
+        return grid
 
-        # 日期筛选
-        date_box = QGroupBox("日期筛选")
-        date_layout = QVBoxLayout(date_box)
-        date_layout.setSpacing(theme.SPACE_CARD_GAP)
+    def _make_kpi_card(self, title, key):
+        card = QFrame()
+        card.setProperty("card", "true")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_MD,
+                                  theme.SPACE_CARD_PADDING, theme.SPACE_MD)
+        layout.setSpacing(theme.SPACE_XS)
+        title_label = QLabel(title)
+        title_label.setProperty("typ", "groupTitle")
+        value_label = QLabel("0.00 吨" if key not in ("today_sales", "month_sales") else "¥0.00")
+        value_label.setProperty("typ", "metric")
+        sub_label = QLabel("")
+        sub_label.setProperty("typ", "caption")
+        sub_label.setWordWrap(True)
+        layout.addWidget(title_label)
+        layout.addWidget(value_label)
+        layout.addWidget(sub_label)
+        self.kpi_value_labels[key] = value_label
+        self.kpi_sub_labels[key] = sub_label
+        return card
 
-        date_row = QHBoxLayout()
-        date_row.setSpacing(theme.SPACE_SM)
-        date_row.addWidget(QLabel("起始日期"))
-        self.start_edit = QDateEdit(QDate(2025, 1, 1))
-        self.start_edit.setCalendarPopup(True)
-        self.start_edit.setDisplayFormat("yyyy-MM-dd")
-        date_row.addWidget(self.start_edit)
-        date_row.addSpacing(theme.SPACE_SM)
-        date_row.addWidget(QLabel("截止日期"))
-        self.end_edit = QDateEdit(QDate.currentDate())
-        self.end_edit.setCalendarPopup(True)
-        self.end_edit.setDisplayFormat("yyyy-MM-dd")
-        date_row.addWidget(self.end_edit)
-        date_row.addSpacing(theme.SPACE_MD)
-        hint_label = QLabel("修改日期后自动重算")
-        hint_label.setProperty("typ", "caption")
-        date_row.addWidget(hint_label)
-        date_row.addStretch(1)
-        date_layout.addLayout(date_row)
+    def _build_inventory_row(self):
+        row = QHBoxLayout()
+        row.setSpacing(theme.SPACE_CARD_GAP)
 
-        range_row = QHBoxLayout()
-        range_row.setSpacing(theme.SPACE_CARD_GAP)
-        range_defs = [
-            ("range_tons", "区间入库重量（吨）", "0.00"),
-            ("range_count", "区间入库笔数", "0"),
-            ("range_avg", "区间日均（吨）", "0.00"),
-        ]
-        for key, title, placeholder in range_defs:
-            value_label = QLabel(placeholder)
-            value_label.setProperty("typ", "metric")
-            self.metric_labels[key] = value_label
-            range_row.addWidget(self._make_inline_stat(title, value_label), 1)
-        date_layout.addLayout(range_row)
-        body_layout.addWidget(date_box)
-
-        # 分品种入库重量
-        variety_box = QGroupBox("分品种入库重量")
-        variety_layout = QVBoxLayout(variety_box)
-        self.variety_table = DataTable(self)
-        self.variety_table.set_columns([
-            {"key": "name", "title": "品种", "width": 160},
-            {"key": "today_tons", "title": "今日入库（吨）", "align": "right", "width": 120},
-            {"key": "range_tons", "title": "区间入库（吨）", "align": "right", "width": 120},
-            {"key": "total_tons", "title": "累计入库（吨）", "align": "right", "width": 120},
-            {"key": "total_count", "title": "累计笔数", "align": "right", "width": 90},
-            {"key": "ratio", "title": "占比", "align": "right", "width": 100},
-            {"key": "remaining", "title": "库内剩余（吨）", "align": "right", "width": 120},
+        raw_box = QGroupBox("原粮库存")
+        raw_layout = QVBoxLayout(raw_box)
+        raw_layout.setSpacing(theme.SPACE_SM)
+        raw_hint = QLabel("按原粮品种汇总当前剩余库存，单位：吨")
+        raw_hint.setProperty("typ", "caption")
+        raw_layout.addWidget(raw_hint)
+        self.raw_stock_table = DataTable(self)
+        self.raw_stock_table.set_columns([
+            {"key": "name", "title": "品种", "width": 140},
+            {"key": "remaining", "title": "剩余(吨)", "width": 100, "align": "right"},
+            {"key": "batch_count", "title": "批次数", "width": 80, "align": "right"},
+            {"key": "today_inbound", "title": "今日入库(吨)", "width": 110, "align": "right"},
         ])
-        self.variety_table.verticalHeader().setVisible(False)
-        self.variety_table.verticalHeader().setDefaultSectionSize(28)
-        self.variety_table.horizontalHeader().setStretchLastSection(True)
-        variety_layout.addWidget(self.variety_table)
-        body_layout.addWidget(variety_box)
+        self.raw_stock_table.verticalHeader().setVisible(False)
+        self.raw_stock_table.verticalHeader().setDefaultSectionSize(28)
+        self.raw_stock_table.setMinimumHeight(180)
+        self.raw_stock_table.setMaximumHeight(240)
+        raw_layout.addWidget(self.raw_stock_table)
+        row.addWidget(raw_box, 1)
 
-        # 管理申请：管理员查看生产员/出库员提交的报废申请并审批
-        requests_box = QGroupBox("管理申请")
-        requests_layout = QVBoxLayout(requests_box)
-        requests_layout.setSpacing(theme.SPACE_SM)
+        finished_box = QGroupBox("成品库存")
+        finished_layout = QVBoxLayout(finished_box)
+        finished_layout.setSpacing(theme.SPACE_SM)
+        finished_hint = QLabel("同名产品合并显示，单位：吨")
+        finished_hint.setProperty("typ", "caption")
+        finished_layout.addWidget(finished_hint)
+        self.finished_stock_table = DataTable(self)
+        self.finished_stock_table.set_columns([
+            {"key": "name", "title": "产品名称", "width": 150},
+            {"key": "specs", "title": "规格", "width": 120},
+            {"key": "tons", "title": "库存(吨)", "width": 100, "align": "right"},
+            {"key": "available_tons", "title": "可售(吨)", "width": 100, "align": "right"},
+            {"key": "pending_tons", "title": "待检/冻结(吨)", "width": 120, "align": "right"},
+        ])
+        self.finished_stock_table.verticalHeader().setVisible(False)
+        self.finished_stock_table.verticalHeader().setDefaultSectionSize(28)
+        self.finished_stock_table.setMinimumHeight(180)
+        self.finished_stock_table.setMaximumHeight(240)
+        finished_layout.addWidget(self.finished_stock_table)
+        row.addWidget(finished_box, 1)
+        return row
+
+    def _build_activity_box(self):
+        box = QGroupBox("最近业务动态")
+        layout = QVBoxLayout(box)
+        layout.setSpacing(theme.SPACE_SM)
+        hint = QLabel("按时间倒序显示最近 8 条入库、生产和出库记录，双击可进入对应模块")
+        hint.setProperty("typ", "caption")
+        layout.addWidget(hint)
+        self.activity_table = DataTable(self)
+        self.activity_table.set_columns([
+            {"key": "time", "title": "时间", "width": 130},
+            {"key": "type", "title": "类型", "width": 70, "align": "center"},
+            {"key": "target_no", "title": "单号 / 批次", "width": 150},
+            {"key": "object", "title": "对象", "width": 180},
+            {"key": "quantity", "title": "数量(吨)", "width": 100, "align": "right"},
+            {"key": "amount", "title": "金额(元)", "width": 110, "align": "right"},
+            {"key": "status", "title": "状态", "width": 80, "align": "center"},
+        ])
+        self.activity_table.verticalHeader().setVisible(False)
+        self.activity_table.verticalHeader().setDefaultSectionSize(28)
+        self.activity_table.setMinimumHeight(210)
+        self.activity_table.setMaximumHeight(280)
+        self.activity_table.row_activated.connect(self._on_activity_activated)
+        layout.addWidget(self.activity_table)
+        return box
+
+    def _build_requests_box(self):
+        box = QGroupBox("管理申请")
+        layout = QVBoxLayout(box)
+        layout.setSpacing(theme.SPACE_SM)
         self.requests_count_label = QLabel("暂无报废申请")
         self.requests_count_label.setProperty("typ", "caption")
-        requests_layout.addWidget(self.requests_count_label)
+        layout.addWidget(self.requests_count_label)
         self.requests_table = DataTable(self)
         self.requests_table.set_columns([
             {"key": "created_at", "title": "申请时间", "width": 150},
@@ -173,16 +241,15 @@ class HomePage(BasePage):
         ])
         self.requests_table.verticalHeader().setVisible(False)
         self.requests_table.verticalHeader().setDefaultSectionSize(28)
-        self.requests_table.horizontalHeader().setStretchLastSection(True)
         self.requests_table.setMaximumHeight(190)
         self.requests_table.selectionModel().selectionChanged.connect(
             lambda *_: self._on_request_selected()
         )
-        requests_layout.addWidget(self.requests_table)
+        layout.addWidget(self.requests_table)
         self.request_detail_label = QLabel("选择一条申请查看详情")
         self.request_detail_label.setProperty("typ", "caption")
         self.request_detail_label.setWordWrap(True)
-        requests_layout.addWidget(self.request_detail_label)
+        layout.addWidget(self.request_detail_label)
         request_buttons = QHBoxLayout()
         request_buttons.setSpacing(theme.SPACE_SM)
         self.approve_request_button = QPushButton("同意并执行报废")
@@ -197,95 +264,8 @@ class HomePage(BasePage):
         request_buttons.addWidget(self.reject_request_button)
         request_buttons.addWidget(self.refresh_requests_button)
         request_buttons.addStretch(1)
-        requests_layout.addLayout(request_buttons)
-        body_layout.addWidget(requests_box)
-
-        # 口径说明
-        note_card = QFrame()
-        note_card.setProperty("card", "true")
-        note_layout = QVBoxLayout(note_card)
-        note_layout.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_CARD_PADDING,
-                                       theme.SPACE_CARD_PADDING, theme.SPACE_CARD_PADDING)
-        note_layout.setSpacing(theme.SPACE_XS)
-        note_one = QLabel("分品种统计口径：按原粮品种汇总入库明细净重（净重 = 毛重 − 皮重），"
-                          "占比 = 该品种累计入库 ÷ 总入库。")
-        note_one.setProperty("typ", "caption")
-        note_one.setWordWrap(True)
-        note_two = QLabel("库内剩余 = 累计入库 − 生产原粮领用；原粮用量 = 成品数量 × 投放比例 ÷ 出米率，单品种投放比例固定 100%。")
-        note_two.setProperty("typ", "caption")
-        note_two.setWordWrap(True)
-        note_layout.addWidget(note_one)
-        note_layout.addWidget(note_two)
-        body_layout.addWidget(note_card)
-
-        # 快捷操作：只保留「按入库明细重新生成《原粮记录》」一个按钮
-        action_box = QFrame()
-        action_box.setProperty("card", "true")
-        action_layout = QVBoxLayout(action_box)
-        action_layout.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_MD,
-                                       theme.SPACE_CARD_PADDING, theme.SPACE_MD)
-        action_layout.setSpacing(theme.SPACE_SM)
-
-        self.regenerate_button = QPushButton("按入库明细重新生成《原粮记录》")
-        self.regenerate_button.setCursor(Qt.PointingHandCursor)
-        self.regenerate_button.clicked.connect(self._on_regenerate)
-        self.regenerate_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        action_layout.addWidget(self.regenerate_button, 0, Qt.AlignLeft)
-
-        result_row = QHBoxLayout()
-        result_row.setSpacing(theme.SPACE_SM)
-        self.result_label = QLabel("")
-        self.result_label.setProperty("typ", "caption")
-        self.result_label.setWordWrap(True)
-        result_row.addWidget(self.result_label, 1)
-        self.open_folder_button = QPushButton("打开所在文件夹")
-        self.open_folder_button.setVisible(False)
-        self.open_folder_button.setCursor(Qt.PointingHandCursor)
-        self.open_folder_button.clicked.connect(self._open_folder)
-        self.open_excel_button = QPushButton("用 Excel 打开")
-        self.open_excel_button.setVisible(False)
-        self.open_excel_button.setCursor(Qt.PointingHandCursor)
-        self.open_excel_button.clicked.connect(self._open_excel)
-        result_row.addWidget(self.open_folder_button)
-        result_row.addWidget(self.open_excel_button)
-        action_layout.addLayout(result_row)
-        body_layout.addWidget(action_box)
-
-        body_layout.addStretch(1)
-
-        # 日期变化自动重算；初始化阶段屏蔽信号避免重复触发
-        with QSignalBlocker(self.start_edit):
-            self.start_edit.dateChanged.connect(self.refresh)
-        with QSignalBlocker(self.end_edit):
-            self.end_edit.dateChanged.connect(self.refresh)
-
-    def _make_stat_card(self, title, value_label):
-        card = QFrame()
-        card.setProperty("card", "true")
-        vbox = QVBoxLayout(card)
-        vbox.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_MD,
-                                theme.SPACE_CARD_PADDING, theme.SPACE_MD)
-        vbox.setSpacing(theme.SPACE_XS)
-        title_label = QLabel(title)
-        title_label.setProperty("typ", "groupTitle")
-        vbox.addWidget(title_label)
-        vbox.addWidget(value_label)
-        return card
-
-    def _make_inline_stat(self, title, value_label):
-        """区间三项的紧凑卡片：标题在左、数值在右。"""
-        card = QFrame()
-        card.setProperty("card", "true")
-        hbox = QHBoxLayout(card)
-        hbox.setContentsMargins(theme.SPACE_CARD_PADDING, theme.SPACE_SM,
-                                theme.SPACE_CARD_PADDING, theme.SPACE_SM)
-        hbox.setSpacing(theme.SPACE_SM)
-        title_label = QLabel(title)
-        title_label.setProperty("typ", "groupTitle")
-        hbox.addWidget(title_label, 0, Qt.AlignVCenter)
-        hbox.addStretch(1)
-        hbox.addWidget(value_label, 0, Qt.AlignVCenter)
-        return card
+        layout.addLayout(request_buttons)
+        return box
 
     # ----------------------------- 数据加载 -----------------------------
 
@@ -293,73 +273,116 @@ class HomePage(BasePage):
         self.refresh()
 
     def refresh(self):
-        start = self.start_edit.date().toString("yyyy-MM-dd")
-        end = self.end_edit.date().toString("yyyy-MM-dd")
         try:
-            self.stats = self.api.get("/api/dashboard", {"start_date": start, "end_date": end}) or {}
+            self.stats = self.api.get("/api/dashboard") or {}
         except ApiError as exc:
             self.stats = {}
             self.status_message.emit("看板加载失败: %s" % exc.message)
-        self._render_stats()
-        self._render_variety()
+        self._render_todos()
+        self._render_kpis()
+        self._render_raw_stock()
+        self._render_finished_stock()
+        self._render_activity()
         self._load_scrap_requests()
 
-    def _render_stats(self):
-        stats = self.stats
-        total_tons = _as_float(stats.get("total_inbound_tons"))
-        total_count = _as_int(stats.get("total_inbound_count"))
-        today_tons = _as_float(stats.get("today_inbound"))
-        today_count = _as_int(stats.get("today_inbound_count"))
-        range_tons = _as_float(stats.get("range_inbound_tons"))
-        range_count = _as_int(stats.get("range_inbound_count"))
+    def _render_todos(self):
+        todos = self.stats.get("todos") or {}
+        pending_requests = _as_int(todos.get("pending_requests"))
+        pending_inspection = _as_int(todos.get("pending_inspection"))
+        alerts = todos.get("alerts") or []
+        self.todo_labels["pending_requests"].setText("待审批申请：%d 条" % pending_requests)
+        self.todo_labels["pending_inspection"].setText("待检/待签发批次：%d 批" % pending_inspection)
+        if alerts:
+            alert_texts = [str(a.get("text") or "") for a in alerts if isinstance(a, dict)]
+            self.todo_labels["stock_alerts"].setText("库存预警：" + "；".join(t for t in alert_texts if t))
+        else:
+            self.todo_labels["stock_alerts"].setText("库存预警：无")
+        active_map = {
+            "pending_requests": pending_requests > 0,
+            "pending_inspection": pending_inspection > 0,
+            "stock_alerts": bool(alerts),
+        }
+        for key, active in active_map.items():
+            self.todo_labels[key].setStyleSheet(
+                "color: %s; font-weight: 600;" % theme.COLOR_DANGER if active else ""
+            )
 
-        days = max(1, (self.end_edit.date().toPyDate() - self.start_edit.date().toPyDate()).days + 1)
-        range_avg = range_tons / days if days > 0 else 0.0
+    def _render_kpis(self):
+        kpis = self.stats.get("kpis") or {}
+        raw = kpis.get("raw_stock") or {}
+        finished = kpis.get("finished_stock") or {}
+        production = kpis.get("today_production") or {}
+        outbound = kpis.get("today_outbound") or {}
+        today_sales = kpis.get("today_sales") or {}
+        month_sales = kpis.get("month_sales") or {}
 
-        self.metric_labels["total_tons"].setText("%.2f" % total_tons)
-        self.metric_labels["total_count"].setText(str(total_count))
-        self.metric_labels["today_tons"].setText("%.2f" % today_tons)
-        self.metric_labels["today_count"].setText(str(today_count))
-        self.metric_labels["range_tons"].setText("%.2f" % range_tons)
-        self.metric_labels["range_count"].setText(str(range_count))
-        self.metric_labels["range_avg"].setText("%.2f" % range_avg)
+        self.kpi_value_labels["raw_stock"].setText(_fmt_qty2(raw.get("tons")) + " 吨")
+        self.kpi_sub_labels["raw_stock"].setText(
+            "批次数 %d ｜ 今日入库 %s 吨（%d 笔）" % (
+                _as_int(raw.get("batch_count")), _fmt_qty2(raw.get("today_inbound_tons")),
+                _as_int(raw.get("today_inbound_count")),
+            )
+        )
+        self.kpi_value_labels["finished_stock"].setText(_fmt_qty2(finished.get("tons")) + " 吨")
+        self.kpi_sub_labels["finished_stock"].setText(
+            "可售 %s 吨 ｜ 待检/冻结 %s 吨" % (
+                _fmt_qty2(finished.get("available_tons")), _fmt_qty2(finished.get("pending_tons")),
+            )
+        )
+        self.kpi_value_labels["today_production"].setText(_fmt_qty2(production.get("tons")) + " 吨")
+        self.kpi_sub_labels["today_production"].setText("今日生产 %d 批" % _as_int(production.get("count")))
+        self.kpi_value_labels["today_outbound"].setText(_fmt_qty2(outbound.get("tons")) + " 吨")
+        self.kpi_sub_labels["today_outbound"].setText("今日出库 %d 单" % _as_int(outbound.get("count")))
+        self.kpi_value_labels["today_sales"].setText("¥" + _fmt_money(today_sales.get("amount")))
+        self.kpi_sub_labels["today_sales"].setText("今日出库 %d 单" % _as_int(today_sales.get("count")))
+        self.kpi_value_labels["month_sales"].setText("¥" + _fmt_money(month_sales.get("amount")))
+        self.kpi_sub_labels["month_sales"].setText("本月出库 %d 单" % _as_int(month_sales.get("count")))
 
-    def _render_variety(self):
-        stats = self.stats
-        varieties = stats.get("raw_by_variety") or []
-        total_inbound = _as_float(stats.get("total_inbound_tons"))
-
+    def _render_raw_stock(self):
         rows = []
-        sum_remaining = 0.0
-        for item in varieties:
-            today_tons = _as_float(item.get("today_tons"))
-            range_tons = _as_float(item.get("range_tons"))
-            total_tons = _as_float(item.get("total_tons"))
-            total_count = _as_int(item.get("total_count"))
-            remaining = _as_float(item.get("remaining"))
-            ratio = (total_tons / total_inbound * 100.0) if total_inbound > 0 else 0.0
+        for item in self.stats.get("raw_stock_by_variety") or []:
             rows.append({
                 "name": item.get("name") or "",
-                "today_tons": "%.2f" % today_tons,
-                "range_tons": "%.2f" % range_tons,
-                "total_tons": "%.2f" % total_tons,
-                "total_count": str(total_count),
-                "ratio": "%.2f%%" % ratio,
-                "remaining": "%.2f" % remaining,
+                "remaining": _fmt_qty2(item.get("remaining")),
+                "batch_count": str(_as_int(item.get("batch_count"))),
+                "today_inbound": _fmt_qty2(item.get("today_inbound")),
             })
-            sum_remaining += remaining
+        self.raw_stock_table.set_rows(rows)
 
-        total_count = _as_int(stats.get("total_inbound_count"))
-        rows.append({
-            "name": "合计",
-            "today_tons": "%.2f" % _as_float(stats.get("today_inbound")),
-            "range_tons": "%.2f" % _as_float(stats.get("range_inbound_tons")),
-            "total_tons": "%.2f" % total_inbound,
-            "total_count": str(total_count),
-            "ratio": "100.00%" if total_inbound > 0 else "0.00%",
-            "remaining": "%.2f" % sum_remaining,
-        })
-        self.variety_table.set_rows(rows)
+    def _render_finished_stock(self):
+        rows = []
+        for item in self.stats.get("finished_stock_by_product") or []:
+            rows.append({
+                "name": item.get("name") or "",
+                "specs": item.get("specs") or "",
+                "tons": _fmt_qty2(item.get("tons")),
+                "available_tons": _fmt_qty2(item.get("available_tons")),
+                "pending_tons": _fmt_qty2(item.get("pending_tons")),
+            })
+        self.finished_stock_table.set_rows(rows)
+
+    def _render_activity(self):
+        rows = []
+        for item in self.stats.get("recent_activity") or []:
+            amount = item.get("amount")
+            rows.append({
+                "time": item.get("time") or "",
+                "type": item.get("type") or "",
+                "type_key": item.get("type_key") or "",
+                "target_no": item.get("target_no") or "",
+                "object": item.get("object") or "",
+                "quantity": _fmt_qty2(item.get("quantity")),
+                "amount": "" if amount is None else _fmt_money(amount),
+                "status": item.get("status") or "",
+            })
+        self.activity_table.set_rows(rows)
+
+    def _on_activity_activated(self, row):
+        module = (row or {}).get("type_key")
+        if module in ("inbound", "production", "outbound"):
+            switch = getattr(self.main_window, "switch_module", None)
+            if callable(switch):
+                switch(module)
 
     # ----------------------------- 管理申请 -----------------------------
 
@@ -492,7 +515,7 @@ class HomePage(BasePage):
         ):
             return
         try:
-            result = self.api.post("/api/scrap-requests/%d/approve" % int(row["id"]), {})
+            self.api.post("/api/scrap-requests/%d/approve" % int(row["id"]), {})
         except ApiError as exc:
             dialogs.error(self, exc.message, "审批失败")
             return
@@ -522,49 +545,3 @@ class HomePage(BasePage):
             return
         self.refresh()
         self.status_message.emit("报废申请已驳回")
-
-    # ----------------------------- 原粮记录生成 -----------------------------
-
-    @staticmethod
-    def _out_dir():
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        return os.path.join(root, "out")
-
-    def regenerate_raw_ledger_to(self, path):
-        """不弹框直接下载到指定路径，返回 {"path", "size"}。"""
-        parent = os.path.dirname(os.path.abspath(path))
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent)
-        result = self.api.download("/api/export/raw-ledger", save_path=path)
-        return {"path": result.get("path") or path, "size": result.get("size", 0)}
-
-    def _on_regenerate(self):
-        out_dir = self._out_dir()
-        if not os.path.isdir(out_dir):
-            os.makedirs(out_dir)
-        file_name = "原粮收购记录_%s.xlsm" % QDate.currentDate().toString("yyyyMMdd")
-        path = os.path.join(out_dir, file_name)
-        try:
-            result = self.regenerate_raw_ledger_to(path)
-        except ApiError as exc:
-            dialogs.error(self, exc.message, "原粮记录")
-            self.status_message.emit("原粮记录生成失败: %s" % exc.message)
-            return
-        except Exception as exc:
-            dialogs.error(self, "生成失败：%s" % exc, "原粮记录")
-            self.status_message.emit("原粮记录生成失败: %s" % exc)
-            return
-        self._last_ledger_path = result.get("path") or path
-        size = _as_int(result.get("size"))
-        self.result_label.setText("已生成：%s（%d 字节）" % (self._last_ledger_path, size))
-        self.open_folder_button.setVisible(True)
-        self.open_excel_button.setVisible(True)
-        dialogs.info(self, "已生成：%s" % self._last_ledger_path, "原粮记录")
-
-    def _open_folder(self):
-        if self._last_ledger_path:
-            dialogs.open_folder(os.path.dirname(os.path.normpath(self._last_ledger_path)))
-
-    def _open_excel(self):
-        if self._last_ledger_path:
-            dialogs.open_file(self._last_ledger_path)

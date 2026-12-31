@@ -1434,103 +1434,125 @@ def test_G_inventory_trace_dashboard():
               "%s: %s" % (type(exc).__name__, exc), "最新已签发报告")
 
     # 看板口径
-    start, end = D_SPLIT, D_ORDER
-    st, _, dash, _ = admin.call("GET", "/api/dashboard", params={"start_date": start, "end_date": end})
-    required_keys = ["today", "start_date", "end_date", "total_inbound_tons", "total_inbound_count",
-                     "today_inbound_count", "range_inbound_tons", "range_inbound_count", "range_days",
-                     "range_avg_tons", "today_orders", "recent_tickets", "pending_inspection", "alerts",
-                     "raw_by_variety"]
-    check("G-DASH-01", "看板返回全部口径字段",
+    today = datetime.now().strftime("%Y-%m-%d")
+    month = today[:7]
+    st, _, dash, _ = admin.call("GET", "/api/dashboard")
+    required_keys = ["today", "month", "generated_at", "todos", "kpis",
+                     "raw_stock_by_variety", "finished_stock_by_product", "recent_activity"]
+    check("G-DASH-01", "看板返回统一数据字段",
           st == 200 and all(k in dash for k in required_keys),
           {"status": st, "keys": sorted(dash.keys()) if isinstance(dash, dict) else dash}, required_keys)
 
-    total_tons = round(db_one("SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets")["s"], 3)
-    total_count = db_one("SELECT COUNT(*) AS c FROM weigh_tickets")["c"]
-    range_tons = round(db_one(
-        "SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ?",
-        (start, end))["s"], 3)
-    range_count = db_one(
-        "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ?", (start, end))["c"]
-    days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(start, "%Y-%m-%d")).days + 1
-    check("G-DASH-02", "看板总计入库/区间入库吨数与笔数、区间天数/日均与数据库一致",
-          approx(dash.get("total_inbound_tons"), total_tons, 1e-6)
-          and dash.get("total_inbound_count") == total_count
-          and approx(dash.get("range_inbound_tons"), range_tons, 1e-6)
-          and dash.get("range_inbound_count") == range_count
-          and dash.get("range_days") == days
-          and approx(dash.get("range_avg_tons"), round(range_tons / days, 2), 1e-9),
-          {k: dash.get(k) for k in ("total_inbound_tons", "total_inbound_count", "range_inbound_tons",
-                                    "range_inbound_count", "range_days", "range_avg_tons")},
-          {"total": total_tons, "count": total_count, "range": range_tons, "rcount": range_count,
-           "days": days, "avg": round(range_tons / days, 2)})
-
-    today = datetime.now().strftime("%Y-%m-%d")
     raw_stock = round(db_one("SELECT COALESCE(SUM(qty_remaining),0) AS s FROM raw_lots")["s"], 3)
-    fin_stock = round(db_one("SELECT COALESCE(SUM(qty_remaining),0) AS s FROM finished_lots")["s"], 3)
-    today_in = round(db_one("SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets WHERE inbound_date=?",
-                            (today,))["s"], 3)
-    today_in_cnt = db_one("SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date=?", (today,))["c"]
-    today_orders = db_one("SELECT COUNT(*) AS c FROM orders WHERE order_date=?", (today,))["c"]
-    today_sales = round(db_one("SELECT COALESCE(SUM(total_amount),0) AS s FROM orders WHERE order_date=?",
-                               (today,))["s"], 2)
-    pending = db_one("SELECT COUNT(*) AS c FROM finished_lots WHERE qty_remaining>0.0005 AND inspection_status<>'合格'")["c"]
-    check("G-DASH-03", "看板库存/今日/待检/计数口径与数据库一致",
-          approx(dash.get("raw_stock"), raw_stock, 1e-6)
-          and approx(dash.get("finished_stock"), fin_stock, 1e-6)
-          and approx(dash.get("today_inbound"), today_in, 1e-6)
-          and dash.get("today_inbound_count") == today_in_cnt
-          and dash.get("today_orders") == today_orders
-          and approx(dash.get("today_sales"), today_sales, 1e-6)
-          and dash.get("pending_inspection") == pending
-          and dash.get("counts", {}).get("orders") == db_one("SELECT COUNT(*) AS c FROM orders")["c"]
-          and dash.get("counts", {}).get("productions") == db_one("SELECT COUNT(*) AS c FROM production_records")["c"]
-          and dash.get("counts", {}).get("raw_tickets") == total_count,
-          {k: dash.get(k) for k in ("raw_stock", "finished_stock", "today_inbound", "today_inbound_count",
-                                    "today_orders", "today_sales", "pending_inspection", "counts")},
-          {"raw_stock": raw_stock, "finished_stock": fin_stock, "today_inbound": today_in,
-           "today_inbound_count": today_in_cnt, "today_orders": today_orders, "today_sales": today_sales,
-           "pending_inspection": pending})
+    raw_batch_count = db_one(
+        "SELECT COUNT(*) AS c FROM raw_lots WHERE qty_remaining > 0.0005")["c"]
+    today_in = round(db_one(
+        "SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided,0)=0",
+        (today,))["s"], 3)
+    today_in_cnt = db_one(
+        "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided,0)=0",
+        (today,))["c"]
+    raw_kpi = dash.get("kpis", {}).get("raw_stock", {})
+    check("G-DASH-02", "看板原粮库存、批次数和今日入库与数据库一致",
+          approx(raw_kpi.get("tons"), raw_stock, 1e-6)
+          and raw_kpi.get("batch_count") == raw_batch_count
+          and approx(raw_kpi.get("today_inbound_tons"), today_in, 1e-6)
+          and raw_kpi.get("today_inbound_count") == today_in_cnt,
+          raw_kpi, {"tons": raw_stock, "batch_count": raw_batch_count,
+                    "today_inbound_tons": today_in, "today_inbound_count": today_in_cnt})
 
-    vrows = dash.get("raw_by_variety", [])
-    varieties = admin.call("GET", "/api/raw-varieties")[2]
-    v_bad = []
-    for v in vrows:
-        vid = v.get("variety_id")
-        exp_total = round(db_one("SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets WHERE variety_id=?",
-                                 (vid,))["s"], 3)
-        exp_range = round(db_one(
-            "SELECT COALESCE(SUM(net_weight),0) AS s FROM weigh_tickets WHERE variety_id=? AND inbound_date BETWEEN ? AND ?",
-            (vid, start, end))["s"], 3)
-        exp_cnt = db_one("SELECT COUNT(*) AS c FROM weigh_tickets WHERE variety_id=?", (vid,))["c"]
-        exp_rem = round(db_one("SELECT COALESCE(SUM(qty_remaining),0) AS s FROM raw_lots WHERE variety_id=?",
-                               (vid,))["s"], 3)
-        if not (approx(v.get("total_tons"), exp_total, 1e-6) and approx(v.get("range_tons"), exp_range, 1e-6)
-                and v.get("total_count") == exp_cnt and approx(v.get("remaining"), exp_rem, 1e-6)):
-            v_bad.append({"row": v, "exp": [exp_total, exp_range, exp_cnt, exp_rem]})
-    ratio_sum = round(sum(float(v.get("ratio", 0)) for v in vrows), 4)
-    check("G-DASH-04", "分品种入库/区间/累计/笔数/剩余与数据库一致且占比合计约 1",
-          len(vrows) == len(varieties) and not v_bad and approx(ratio_sum, 1.0, 0.002),
-          {"rows": len(vrows), "mismatch": v_bad, "ratio_sum": ratio_sum}, "all match/ratio=1")
+    vrows = dash.get("raw_stock_by_variety", [])
+    v_keys = ("variety_id", "name", "remaining", "batch_count", "today_inbound")
+    check("G-DASH-03", "看板原粮库存按品种汇总且与总库存一致",
+          all(all(k in v for k in v_keys) for v in vrows)
+          and approx(sum(float(v.get("remaining", 0)) for v in vrows), raw_stock, 1e-6)
+          and approx(sum(float(v.get("today_inbound", 0)) for v in vrows), today_in, 1e-6),
+          {"rows": len(vrows), "sum_remaining": sum(float(v.get("remaining", 0)) for v in vrows),
+           "sum_today_inbound": sum(float(v.get("today_inbound", 0)) for v in vrows)},
+          {"remaining": raw_stock, "today_inbound": today_in})
 
-    # 预警阈值与日期参数
+    fin_avail = round(db_one(
+        "SELECT COALESCE(SUM(qty_remaining),0) AS s FROM finished_lots "
+        "WHERE qty_remaining > 0.0005 AND COALESCE(lot_status,'正常')='正常' "
+        "AND COALESCE(inspection_status,'待检')='合格'")["s"], 3)
+    fin_lot_total = round(db_one(
+        "SELECT COALESCE(SUM(qty_remaining),0) AS s FROM finished_lots WHERE qty_remaining > 0.0005")["s"], 3)
+    frozen = round(db_one(
+        "SELECT COALESCE(SUM(frozen_qty),0) AS s FROM scrap_requests "
+        "WHERE request_type='production' AND status='待审批'")["s"], 3)
+    fin_total = round(fin_lot_total + frozen, 3)
+    fin_pending = round(max(fin_total - fin_avail, 0), 3)
+    fin_kpi = dash.get("kpis", {}).get("finished_stock", {})
+    fin_rows = dash.get("finished_stock_by_product", [])
+    check("G-DASH-04", "看板成品库存拆分可售与待检冻结，并按产品名称合并",
+          approx(fin_kpi.get("tons"), fin_total, 1e-6)
+          and approx(fin_kpi.get("available_tons"), fin_avail, 1e-6)
+          and approx(fin_kpi.get("pending_tons"), fin_pending, 1e-6)
+          and all(all(k in p for k in ("name", "specs", "tons", "available_tons", "pending_tons"))
+                  for p in fin_rows)
+          and approx(sum(float(p.get("tons", 0)) for p in fin_rows), fin_total, 1e-6)
+          and approx(sum(float(p.get("available_tons", 0)) for p in fin_rows), fin_avail, 1e-6),
+          {"kpi": fin_kpi, "rows": fin_rows},
+          {"tons": fin_total, "available_tons": fin_avail, "pending_tons": fin_pending})
+
+    today_prod = round(db_one(
+        "SELECT COALESCE(SUM(finished_tons),0) AS s FROM production_records "
+        "WHERE production_date=? AND COALESCE(business_status,'正常')='正常'", (today,))["s"], 3)
+    today_prod_cnt = db_one(
+        "SELECT COUNT(*) AS c FROM production_records "
+        "WHERE production_date=? AND COALESCE(business_status,'正常')='正常'", (today,))["c"]
+    today_out = round(db_one(
+        "SELECT COALESCE(SUM(total_weight),0) AS s FROM orders "
+        "WHERE order_date=? AND COALESCE(voided,0)=0", (today,))["s"], 3)
+    today_out_cnt = db_one(
+        "SELECT COUNT(*) AS c FROM orders WHERE order_date=? AND COALESCE(voided,0)=0", (today,))["c"]
+    today_sales = round(db_one(
+        "SELECT COALESCE(SUM(total_amount),0) AS s FROM orders "
+        "WHERE order_date=? AND COALESCE(voided,0)=0", (today,))["s"], 2)
+    month_sales = round(db_one(
+        "SELECT COALESCE(SUM(total_amount),0) AS s FROM orders "
+        "WHERE order_date BETWEEN ? AND ? AND COALESCE(voided,0)=0",
+        (today[:8] + "01", today))["s"], 2)
+    kpis = dash.get("kpis", {})
+    check("G-DASH-05", "看板生产、出库、今日销售额和本月销售额与数据库一致",
+          approx(kpis.get("today_production", {}).get("tons"), today_prod, 1e-6)
+          and kpis.get("today_production", {}).get("count") == today_prod_cnt
+          and approx(kpis.get("today_outbound", {}).get("tons"), today_out, 1e-6)
+          and kpis.get("today_outbound", {}).get("count") == today_out_cnt
+          and approx(kpis.get("today_sales", {}).get("amount"), today_sales, 1e-6)
+          and approx(kpis.get("month_sales", {}).get("amount"), month_sales, 1e-6),
+          kpis, {"today_prod": today_prod, "today_out": today_out, "today_sales": today_sales,
+                 "month_sales": month_sales})
+
+    pending_requests = db_one("SELECT COUNT(*) AS c FROM scrap_requests WHERE status='待审批'")["c"]
+    pending_insp = db_one(
+        "SELECT COUNT(*) AS c FROM finished_lots WHERE qty_remaining > 0.0005 "
+        "AND COALESCE(lot_status,'正常')='正常' AND COALESCE(inspection_status,'待检')<>'合格'")["c"]
+    todos = dash.get("todos", {})
+    check("G-DASH-06", "看板待办数量与数据库一致",
+          todos.get("pending_requests") == pending_requests
+          and todos.get("pending_inspection") == pending_insp,
+          todos, {"pending_requests": pending_requests, "pending_inspection": pending_insp})
+
     admin.call("PUT", "/api/settings", {"stock_warn_raw_tons": "1000", "stock_warn_finished_tons": "100"})
-    st, _, dash2, _ = admin.call("GET", "/api/dashboard", params={"start_date": start, "end_date": end})
-    alerts = dash2.get("alerts", []) if isinstance(dash2, dict) else []
-    check("G-DASH-05", "库存低于预警阈值时看板 alerts 返回原粮与成品预警",
+    st, _, dash2, _ = admin.call("GET", "/api/dashboard")
+    alerts = dash2.get("todos", {}).get("alerts", []) if isinstance(dash2, dict) else []
+    check("G-DASH-07", "库存低于预警阈值时看板返回原粮与成品预警",
           st == 200 and any("原粮库存" in a.get("text", "") and "低于预警阈值" in a.get("text", "") for a in alerts)
           and any("成品库存" in a.get("text", "") and "低于预警阈值" in a.get("text", "") for a in alerts),
           alerts, "两条 warn")
     admin.call("PUT", "/api/settings", {"stock_warn_raw_tons": "", "stock_warn_finished_tons": ""})
-    st, _, d, _ = admin.call("GET", "/api/dashboard", params={"start_date": "bad-date"})
-    check("G-DASH-06", "看板非法日期返回 400", st == 400, {"status": st, "body": d}, 400)
-    st, _, dash3, _ = admin.call("GET", "/api/dashboard", params={"end_date": D_ORDER})
-    check("G-DASH-07", "只给 end_date 时 start_date=end_date",
-          st == 200 and dash3.get("start_date") == D_ORDER and dash3.get("end_date") == D_ORDER,
-          {k: dash3.get(k) for k in ("start_date", "end_date")}, D_ORDER)
-    st, _, dash4, _ = admin.call("GET", "/api/dashboard", params={"start_date": D_ORDER})
-    check("G-DASH-08", "只给 start_date 时 end_date=start_date",
-          st == 200 and dash4.get("start_date") == D_ORDER and dash4.get("end_date") == D_ORDER,
-          {k: dash4.get(k) for k in ("start_date", "end_date")}, D_ORDER)
+
+    activity = dash.get("recent_activity", [])
+    activity_fields = ("time", "type", "type_key", "target_no", "object", "quantity", "amount", "status")
+    activity_times = [a.get("time", "") for a in activity]
+    check("G-DASH-08", "看板最近业务动态字段完整且按时间倒序，统计周期字段正确",
+          dash.get("today") == today and dash.get("month") == month
+          and bool(dash.get("generated_at"))
+          and all(all(k in a for k in activity_fields) for a in activity)
+          and activity_times == sorted(activity_times, reverse=True),
+          {"today": dash.get("today"), "month": dash.get("month"),
+           "activity_count": len(activity), "times": activity_times}, "字段完整且倒序")
 
 
 # ----------------------------- C-02 / C-05 / C-06 桌面 UI 计算器与拆车 -----------------------------

@@ -345,8 +345,11 @@ def main():
 
     # 看板统计排除作废单
     status, _, board = admin.get("/api/dashboard")
-    check(status == 200 and board["counts"]["raw_tickets"] == 2 and board["counts"]["orders"] == 0
-          and board["counts"]["productions"] == 0, "看板计数排除作废检斤单、作废出库单、作废与报废生产")
+    activity_keys = [a.get("type_key") for a in board.get("recent_activity", [])]
+    check(status == 200 and len(activity_keys) == 2 and all(k == "inbound" for k in activity_keys)
+          and board.get("kpis", {}).get("today_production", {}).get("count") == 0
+          and board.get("kpis", {}).get("today_outbound", {}).get("count") == 0,
+          "看板最近动态和今日统计排除作废检斤单、作废出库单、作废与报废生产")
 
     print("\nALL VOID/SCRAP TESTS PASSED")
 

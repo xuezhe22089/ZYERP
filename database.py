@@ -339,6 +339,19 @@ CREATE TABLE IF NOT EXISTS products (
     UNIQUE(name, spec_kg)
 );
 
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    sales_region TEXT NOT NULL,
+    contact TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    remark TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    UNIQUE(sales_region, name)
+);
+
 CREATE TABLE IF NOT EXISTS raw_lots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     variety_id INTEGER NOT NULL REFERENCES raw_varieties(id),

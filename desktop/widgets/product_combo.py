@@ -36,11 +36,13 @@ class ProductCombo(QComboBox):
         self._empty_text = None
         self._last_selection_key = "__unset__"
         self._display_formatter = display_formatter
+        self._popup_open = False
         self.setCompleter(QCompleter(self))
         self.lineEdit().installEventFilter(self)
         self.currentIndexChanged.connect(self._on_index_changed)
         self.activated[int].connect(self._on_activated)
         self.editTextChanged.connect(self._on_text_changed)
+        self.view().clicked.connect(self._on_view_clicked)
 
     def set_products(self, products, empty_text=None):
         """重设产品列表；empty_text 不为 None 时第一项为可清空的占位项。"""
@@ -190,6 +192,14 @@ class ProductCombo(QComboBox):
         self.setEditText(self.itemText(idx))
         self.hidePopup()
 
+    def showPopup(self):
+        self._popup_open = True
+        super(ProductCombo, self).showPopup()
+
+    def hidePopup(self):
+        self._popup_open = False
+        super(ProductCombo, self).hidePopup()
+
     def eventFilter(self, obj, event):
         if obj is self.lineEdit() and event.type() == QEvent.KeyPress:
             key = event.key()
@@ -210,8 +220,13 @@ class ProductCombo(QComboBox):
         # 用户从下拉列表明确选中一项（即使索引未变化也要按选中处理）
         self._emit_selection(idx)
 
+    def _on_view_clicked(self, index):
+        # 鼠标直接点选列表项时同步完成选中并收起弹层，避免只改视图当前行但控件值未更新
+        if index is not None and index.isValid():
+            self._select_index(index.row())
+
     def _on_text_changed(self, text):
-        if self._loading:
+        if self._loading or self._popup_open:
             return
         keyword = text or ""
         # 选中下拉项/程序设置显示文本时 QComboBox 会回写编辑框，

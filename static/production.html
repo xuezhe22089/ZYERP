@@ -496,6 +496,7 @@
           clearForm();
           await loadLots();
           if (!mobile) await loadList();
+          else setTimeout(function () { window.location.reload(); }, 800);
         } catch (ex) {
           ZY.toast(ex.message);
           okBtn.disabled = false; okBtn.textContent = '确认保存';

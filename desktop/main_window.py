@@ -76,7 +76,7 @@ class MainWindow(QMainWindow):
         self._last_tab = {}
         self._nav_buttons = {}
         self.stop_backend = None
-        self._panel_collapsed = False
+        self._panel_collapsed = True
         self._dirty_pages = set()
         self._hide_to_tray = False
         self._allow_close = False
@@ -312,12 +312,15 @@ class MainWindow(QMainWindow):
         content_h.addWidget(self.stack, 1)
 
         self.panel_container = QWidget()
-        self.panel_container.setFixedWidth(T.WIDTH_RIGHT_COLUMN)
+        self.panel_container.setFixedWidth(T.WIDTH_RIGHT_COLLAPSED)
         panel_layout = QVBoxLayout(self.panel_container)
-        panel_layout.setContentsMargins(T.SPACE_PAGE_X, 0, T.SPACE_PAGE_X, T.SPACE_MD)
+        panel_layout.setContentsMargins(5, 0, 5, T.SPACE_MD)
         panel_layout.setSpacing(T.SPACE_SM)
-        self.panel_toggle = QPushButton("收起 ▸")
+        self.panel_toggle = QPushButton("◂")
         self.panel_toggle.setProperty("btnRole", "ghost")
+        self.panel_toggle.setFixedSize(30, 30)
+        self.panel_toggle.setStyleSheet("padding: 0px;")
+        self.panel_toggle.setToolTip("展开参考栏")
         self.panel_toggle.setCursor(Qt.PointingHandCursor)
         self.panel_toggle.clicked.connect(self._toggle_panel)
         panel_layout.addWidget(self.panel_toggle, 0, Qt.AlignRight)
@@ -326,10 +329,11 @@ class MainWindow(QMainWindow):
         self.panel_body_layout.setContentsMargins(0, 0, 0, 0)
         self.panel_body_layout.setSpacing(0)
         panel_layout.addWidget(self.panel_body, 1)
+        self.panel_body.setVisible(False)
         self.panel_container.setVisible(False)
         content_h.addWidget(self.panel_container)
 
-        body_layout.addLayout(content_h, 1)
+        body_layout.addLayout(content_h, 4)
 
         # 底部标签栏（有底部标签的页面才显示）
         self.bottom_tabs_wrap = QWidget()
@@ -340,7 +344,11 @@ class MainWindow(QMainWindow):
         self.bottom_tabs.tabBar().setFixedHeight(34)
         tabs_wrap_layout.addWidget(self.bottom_tabs)
         self.bottom_tabs_wrap.setVisible(False)
-        body_layout.addWidget(self.bottom_tabs_wrap)
+        self.bottom_tabs_wrap.setMinimumHeight(220)
+        body_layout.addWidget(self.bottom_tabs_wrap, 3)
+        self._body_layout = body_layout
+        self._bottom_stretch_idx = body_layout.indexOf(self.bottom_tabs_wrap)
+        self._content_stretch_idx = self._bottom_stretch_idx - 1
         self._bottom_tab_conn = None
         return body
 
@@ -361,8 +369,11 @@ class MainWindow(QMainWindow):
     def _toggle_panel(self):
         self._panel_collapsed = not self._panel_collapsed
         self.panel_body.setVisible(not self._panel_collapsed)
-        self.panel_toggle.setText("展开 ◂" if self._panel_collapsed else "收起 ▸")
-        self.panel_container.setFixedWidth(96 if self._panel_collapsed else T.WIDTH_RIGHT_COLUMN)
+        self.panel_toggle.setText("◂" if self._panel_collapsed else "▸")
+        self.panel_toggle.setToolTip("展开参考栏" if self._panel_collapsed else "收起参考栏")
+        self.panel_container.setFixedWidth(
+            T.WIDTH_RIGHT_COLLAPSED if self._panel_collapsed else T.WIDTH_RIGHT_COLUMN
+        )
 
     # ---------------- 模块切换 ----------------
 
@@ -373,6 +384,27 @@ class MainWindow(QMainWindow):
         role = user.get("role") or ""
         return "%d年%d月%d日 星期%s · %s %s" % (
             now.year, now.month, now.day, _WEEKDAYS[now.weekday()], role, name)
+
+    def resizeEvent(self, event):
+        super(MainWindow, self).resizeEvent(event)
+        if (getattr(self, "current_key", None) == "production"
+                and hasattr(self, "_body_layout")):
+            self._apply_production_stretch()
+
+    def _apply_production_stretch(self):
+        """按生产表单自然高度分配上下区域，表单不截断、下方不留大片空白。"""
+        body = self._body_layout.parentWidget()
+        body_h = body.height() if body is not None else 0
+        page = self.pages.get("production")
+        form = getattr(page, "form_box", None) if page is not None else None
+        form_h = form.sizeHint().height() if form is not None else 340
+        if body_h > 0:
+            top = min(max(form_h + 100, 350), max(body_h - 240, 300))
+            bottom = max(body_h - top, 1)
+        else:
+            top, bottom = 360, 480
+        self._body_layout.setStretch(self._content_stretch_idx, top)
+        self._body_layout.setStretch(self._bottom_stretch_idx, bottom)
 
     def switch_module(self, key, force=False):
         if key not in PAGE_CLASSES:
@@ -402,6 +434,11 @@ class MainWindow(QMainWindow):
             self._dirty_pages.discard(key)
         self.current_key = key
         self.stack.setCurrentWidget(page)
+        if key == "production":
+            self._apply_production_stretch()
+        else:
+            self._body_layout.setStretch(self._content_stretch_idx, 4)
+            self._body_layout.setStretch(self._bottom_stretch_idx, 3)
         self._set_nav_selected(key)
         self._refresh_header(key, page)
 
@@ -558,12 +595,19 @@ class MainWindow(QMainWindow):
                 panel = None
         if panel is not None:
             self.panel_body_layout.addWidget(panel)
-            self._panel_collapsed = False
-            self.panel_body.setVisible(True)
-            self.panel_toggle.setText("收起 ▸")
-            self.panel_container.setFixedWidth(T.WIDTH_RIGHT_COLUMN)
+            # 右侧参考栏默认收起为窄条，需要时由用户点击箭头展开
+            self._panel_collapsed = True
+            self.panel_body.setVisible(False)
+            self.panel_toggle.setText("◂")
+            self.panel_toggle.setToolTip("展开参考栏")
+            self.panel_container.setFixedWidth(T.WIDTH_RIGHT_COLLAPSED)
             self.panel_container.setVisible(True)
         else:
+            self._panel_collapsed = True
+            self.panel_body.setVisible(False)
+            self.panel_toggle.setText("◂")
+            self.panel_toggle.setToolTip("展开参考栏")
+            self.panel_container.setFixedWidth(T.WIDTH_RIGHT_COLLAPSED)
             self.panel_container.setVisible(False)
 
     def _refresh_page_buttons(self, page):

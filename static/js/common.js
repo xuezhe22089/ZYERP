@@ -48,7 +48,7 @@
 
   ZY.api = async function (path, options) {
     options = options || {};
-    var fetchOpts = { method: options.method || 'GET', credentials: 'same-origin', headers: {} };
+    var fetchOpts = { method: options.method || 'GET', credentials: 'same-origin', headers: {}, cache: 'no-store' };
     if (options.json !== undefined) {
       fetchOpts.headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(options.json);
@@ -86,7 +86,7 @@
   ZY.downloadExport = async function (url, fallbackName, options) {
     options = options || {};
     try {
-      var fetchOpts = { method: options.method || 'GET', credentials: 'same-origin', headers: {} };
+      var fetchOpts = { method: options.method || 'GET', credentials: 'same-origin', headers: {}, cache: 'no-store' };
       if (options.json !== undefined) {
         fetchOpts.headers['Content-Type'] = 'application/json';
         fetchOpts.body = JSON.stringify(options.json);

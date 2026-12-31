@@ -16,6 +16,7 @@ from auth import get_current_user, require_roles
 from common import (get_settings_dict, parse_date_or_400,
                     xlsx_response, xlsm_response)
 from schemas import CombinedExportIn
+from services.dashboard import build_dashboard
 from services.queries import fetch_order_detail, fetch_production_rows
 
 router = APIRouter()
@@ -54,160 +55,13 @@ def list_stock_ledger(limit: int = 300, item_type: str = "", user: Dict[str, Any
 
 
 @router.get("/api/dashboard")
-def dashboard(start_date: str = "", end_date: str = "", user: Dict[str, Any] = Depends(get_current_user)):
+def dashboard(user: Dict[str, Any] = Depends(get_current_user)):
     require_roles(user, ["管理员"])
     conn = database.connect()
     try:
-        today = database.today_str()
-        start = start_date.strip() or today
-        end = end_date.strip() or today
-        if start_date.strip() and not end_date.strip():
-            end = start
-        if end_date.strip() and not start_date.strip():
-            start = end
-        for label, text in (("起始日期", start), ("截止日期", end)):
-            try:
-                datetime.strptime(text, "%Y-%m-%d")
-            except ValueError:
-                raise HTTPException(status_code=400, detail="%s 格式应为 YYYY-MM-DD" % label)
-        range_days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(start, "%Y-%m-%d")).days + 1
-        range_days = max(1, range_days)
-
-        raw_stock = conn.execute("SELECT COALESCE(SUM(qty_remaining), 0) AS s FROM raw_lots").fetchone()["s"]
-        finished_stock = conn.execute("SELECT COALESCE(SUM(qty_remaining), 0) AS s FROM finished_lots").fetchone()["s"]
-        today_inbound = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided, 0)=0", (today,)
-        ).fetchone()["s"]
-        today_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date=? AND COALESCE(voided, 0)=0", (today,)
-        ).fetchone()["c"]
-        today_prod = conn.execute(
-            "SELECT COALESCE(SUM(finished_tons), 0) AS s FROM production_records WHERE production_date=? AND COALESCE(business_status, '正常')='正常'", (today,)
-        ).fetchone()["s"]
-        today_sales = conn.execute(
-            "SELECT COALESCE(SUM(total_amount), 0) AS s FROM orders WHERE order_date=? AND COALESCE(voided, 0)=0", (today,)
-        ).fetchone()["s"]
-        today_orders = conn.execute(
-            "SELECT COUNT(*) AS c FROM orders WHERE order_date=? AND COALESCE(voided, 0)=0", (today,)
-        ).fetchone()["c"]
-        total_inbound_tons = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE COALESCE(voided, 0)=0"
-        ).fetchone()["s"]
-        total_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE COALESCE(voided, 0)=0"
-        ).fetchone()["c"]
-        range_inbound_tons = conn.execute(
-            "SELECT COALESCE(SUM(net_weight), 0) AS s FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ? AND COALESCE(voided, 0)=0",
-            (start, end),
-        ).fetchone()["s"]
-        range_inbound_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM weigh_tickets WHERE inbound_date BETWEEN ? AND ? AND COALESCE(voided, 0)=0",
-            (start, end),
-        ).fetchone()["c"]
-        range_avg_tons = round(float(range_inbound_tons) / range_days, 2)
-
-        counts = {
-            "orders": conn.execute("SELECT COUNT(*) AS c FROM orders WHERE COALESCE(voided, 0)=0").fetchone()["c"],
-            "productions": conn.execute(
-                "SELECT COUNT(*) AS c FROM production_records WHERE COALESCE(business_status, '正常')='正常'"
-            ).fetchone()["c"],
-            "raw_tickets": conn.execute("SELECT COUNT(*) AS c FROM weigh_tickets WHERE COALESCE(voided, 0)=0").fetchone()["c"],
-        }
-
-        variety_rows = conn.execute(
-            """SELECT v.id AS variety_id, v.name, v.yield_rate,
-                      COALESCE(SUM(l.qty_remaining), 0) AS remaining,
-                      COALESCE(SUM(l.qty_in), 0) AS qty_in,
-                      COALESCE(SUM(l.qty_used), 0) AS qty_used,
-                      (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id AND w.inbound_date=? AND COALESCE(w.voided, 0)=0) AS today_tons,
-                      (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id AND w.inbound_date BETWEEN ? AND ? AND COALESCE(w.voided, 0)=0) AS range_tons,
-                      (SELECT COALESCE(SUM(w.net_weight), 0) FROM weigh_tickets w
-                       WHERE w.variety_id=v.id AND COALESCE(w.voided, 0)=0) AS total_tons,
-                      (SELECT COUNT(*) FROM weigh_tickets w WHERE w.variety_id=v.id AND COALESCE(w.voided, 0)=0) AS total_count
-               FROM raw_varieties v LEFT JOIN raw_lots l ON l.variety_id = v.id
-               GROUP BY v.id ORDER BY v.id""",
-            (today, start, end),
-        ).fetchall()
-        raw_by_variety = []
-        for r in variety_rows:
-            d = dict(r)
-            total_tons = float(d["total_tons"])
-            ratio = round(total_tons / float(total_inbound_tons), 4) if float(total_inbound_tons) > 0 else 0
-            d["ratio"] = ratio
-            raw_by_variety.append(d)
-
-        recent_orders = conn.execute(
-            "SELECT id, order_no, customer_name, sales_region, total_weight, total_amount, order_date, created_at FROM orders WHERE COALESCE(voided, 0)=0 ORDER BY id DESC LIMIT 5"
-        ).fetchall()
-        recent_production = conn.execute(
-            "SELECT id, seq, batch_no, product_name, finished_tons, production_date FROM production_records WHERE COALESCE(business_status, '正常')='正常' ORDER BY id DESC LIMIT 5"
-        ).fetchall()
-        recent_tickets = conn.execute(
-            """SELECT w.id, w.ticket_no, w.inbound_date, w.farmer_name, w.net_weight, v.name AS variety_name
-               FROM weigh_tickets w JOIN raw_varieties v ON v.id = w.variety_id
-               WHERE COALESCE(w.voided, 0)=0
-               ORDER BY w.id DESC LIMIT 5"""
-        ).fetchall()
-
-        pending_inspection = conn.execute(
-            "SELECT COUNT(*) AS c FROM finished_lots WHERE qty_remaining > 0.0005 AND COALESCE(lot_status, '正常')='正常' AND inspection_status <> '合格'"
-        ).fetchone()["c"]
-
-        settings = get_settings_dict(conn)
-        alerts = []
-        raw_threshold = _parse_stock_warn(settings.get("stock_warn_raw_tons", ""))
-        finished_threshold = _parse_stock_warn(settings.get("stock_warn_finished_tons", ""))
-        if raw_threshold is not None:
-            if float(raw_stock) <= 0:
-                alerts.append({"level": "red", "text": "原粮库存为 0"})
-            elif float(raw_stock) < raw_threshold:
-                alerts.append({"level": "warn", "text": "原粮库存 %.2f 吨，低于预警阈值 %.2f 吨" % (float(raw_stock), raw_threshold)})
-        if finished_threshold is not None:
-            if float(finished_stock) <= 0:
-                alerts.append({"level": "red", "text": "成品库存为 0"})
-            elif float(finished_stock) < finished_threshold:
-                alerts.append({"level": "warn", "text": "成品库存 %.2f 吨，低于预警阈值 %.2f 吨" % (float(finished_stock), finished_threshold)})
-
-        return {
-            "today": today,
-            "start_date": start,
-            "end_date": end,
-            "raw_stock": round(float(raw_stock), 3),
-            "finished_stock": round(float(finished_stock), 3),
-            "today_inbound": round(float(today_inbound), 3),
-            "today_inbound_count": today_inbound_count,
-            "today_production": round(float(today_prod), 3),
-            "today_sales": round(float(today_sales), 2),
-            "today_orders": today_orders,
-            "total_inbound_tons": round(float(total_inbound_tons), 3),
-            "total_inbound_count": total_inbound_count,
-            "range_inbound_tons": round(float(range_inbound_tons), 3),
-            "range_inbound_count": range_inbound_count,
-            "range_days": range_days,
-            "range_avg_tons": range_avg_tons,
-            "counts": counts,
-            "raw_by_variety": raw_by_variety,
-            "recent_orders": [dict(r) for r in recent_orders],
-            "recent_production": [dict(r) for r in recent_production],
-            "recent_tickets": [dict(r) for r in recent_tickets],
-            "pending_inspection": pending_inspection,
-            "alerts": alerts,
-        }
+        return build_dashboard(conn)
     finally:
         conn.close()
-
-
-def _parse_stock_warn(text):
-    text = (text or "").strip()
-    if not text:
-        return None
-    try:
-        value = float(text)
-    except ValueError:
-        return None
-    return value if value > 0 else None
 
 
 def get_order_for_output(conn, order_id):

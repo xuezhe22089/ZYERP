@@ -115,10 +115,13 @@ class ReportsPage(ExportActionsMixin, BasePage):
         trace_bar = QHBoxLayout()
         self.trace_keyword_edit = QLineEdit()
         self.trace_keyword_edit.setPlaceholderText("检斤单号 / 批次号 / 报告编号 / 出库单号 / 客户名称")
+        self.trace_keyword_edit.setMinimumWidth(320)
+        self.trace_keyword_edit.setMaximumWidth(420)
         self.btn_trace_export = QPushButton("按关键词导出批次追溯报告 .xlsm")
         self.btn_trace_export.clicked.connect(self._export_trace)
-        trace_bar.addWidget(self.trace_keyword_edit, 1)
+        trace_bar.addWidget(self.trace_keyword_edit)
         trace_bar.addWidget(self.btn_trace_export)
+        trace_bar.addStretch(1)
         prod_grid.addLayout(trace_bar, 2, 0, 1, 2)
         self.btn_map["trace"] = self.btn_trace_export
         scroll_layout.addWidget(group_prod)
@@ -138,7 +141,7 @@ class ReportsPage(ExportActionsMixin, BasePage):
             {"key": "total_weight", "title": "重量(吨)", "width": 100, "align": "right", "kind": "qty"},
             {"key": "total_amount", "title": "金额(元)", "width": 110, "align": "right", "kind": "money"},
         ])
-        self.orders_table.setMinimumHeight(170)
+        self.orders_table.setMinimumHeight(230)
         order_layout.addWidget(self.orders_table, 1)
         order_bar = QHBoxLayout()
         self.btn_order_single = QPushButton("导出单张")

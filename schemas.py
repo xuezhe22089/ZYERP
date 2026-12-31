@@ -82,6 +82,26 @@ class ProductUpdateIn(BaseModel):
     active: Optional[bool] = None
 
 
+class CustomerIn(BaseModel):
+    name: str
+    sales_region: str
+    contact: str = ""
+    phone: str = ""
+    address: str = ""
+    remark: str = ""
+    active: bool = True
+
+
+class CustomerUpdateIn(BaseModel):
+    name: Optional[str] = None
+    sales_region: Optional[str] = None
+    contact: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    remark: Optional[str] = None
+    active: Optional[bool] = None
+
+
 class StandardIn(BaseModel):
     name: str
     quality_grade: str = ""

@@ -27,6 +27,8 @@ def _format_value(kind, value, fmt=None):
     if value is None:
         return ""
     if kind == "bool":
+        if isinstance(value, str):
+            return "是" if value.strip().lower() in ("是", "true", "1", "yes", "y") else "否"
         return "是" if value else "否"
     if kind == "int":
         try:
@@ -67,6 +69,8 @@ class DataTable(QTableView):
         self.multi_select = multi_select
         self._columns = []
         self._rows = []
+        self._natural_widths = {}
+        self._fitting_widths = False
 
         self._model = QStandardItemModel(0, 0, self)
         self.setModel(self._model)
@@ -81,9 +85,11 @@ class DataTable(QTableView):
         self.setWordWrap(False)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.horizontalHeader().setDefaultSectionSize(120)
+        self.horizontalHeader().setStretchLastSection(False)
         self.verticalHeader().setDefaultSectionSize(32)
         self.verticalHeader().setDefaultSectionSize(32)
         self.horizontalHeader().setFixedHeight(34)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setShowGrid(True)
         self.doubleClicked.connect(self._on_double_clicked)
         self.clicked.connect(self._on_clicked)
@@ -106,6 +112,8 @@ class DataTable(QTableView):
                 self.setColumnWidth(idx, int(width))
             if col.get("kind") == "action":
                 self.setItemDelegateForColumn(idx, _ActionDelegate(self))
+        self._natural_widths = self._measure_natural_widths()
+        self._apply_auto_widths()
         self._relayout_empty()
 
     def set_rows(self, rows):
@@ -131,6 +139,8 @@ class DataTable(QTableView):
                     item.setCheckState(Qt.Unchecked)
                 items.append(item)
             self._model.appendRow(items)
+        self._natural_widths = self._measure_natural_widths()
+        self._apply_auto_widths()
         self._relayout_empty()
 
     def rows(self):
@@ -212,7 +222,83 @@ class DataTable(QTableView):
 
     def resizeEvent(self, event):
         super(DataTable, self).resizeEvent(event)
+        self._apply_auto_widths()
         self._relayout_empty()
+
+    def _measure_natural_widths(self):
+        """按表头与单元格实际文字测量列宽，避免文字被截断或表格缩在左侧。"""
+        widths = {}
+        if not self._columns:
+            return widths
+        fm = self.fontMetrics()
+        hfm = self.horizontalHeader().fontMetrics()
+        row_count = self._model.rowCount()
+        for idx, col in enumerate(self._columns):
+            if self.isColumnHidden(idx):
+                continue
+            kind = col.get("kind") or "text"
+            min_width = 78 if kind == "action" else 54
+            header_w = hfm.horizontalAdvance(str(col.get("title") or "")) + 34
+            cell_w = 0
+            if row_count:
+                # 大表抽样测量前/中/后段，控制耗时同时覆盖主要长度
+                if row_count <= 300:
+                    sample_rows = range(row_count)
+                else:
+                    sample_rows = sorted(set(
+                        list(range(0, 60)) + list(range(0, row_count, max(1, row_count // 120)))
+                        + list(range(max(0, row_count - 40), row_count))
+                    ))
+                for row_idx in sample_rows:
+                    item = self._model.item(row_idx, idx)
+                    if item is None:
+                        continue
+                    text = item.text()
+                    if text:
+                        cell_w = max(cell_w, fm.horizontalAdvance(text))
+            natural = max(min_width, header_w, cell_w + 12)
+            if self.checkable and idx == 0:
+                natural += 22
+            widths[idx] = int(natural)
+        return widths
+
+    def _apply_auto_widths(self):
+        """列宽自适应：内容能放下时铺满表格宽度，放不下时保留横向滚动。"""
+        if self._fitting_widths or not self._columns:
+            return
+        if not self._natural_widths:
+            self._natural_widths = self._measure_natural_widths()
+        visible = [(idx, self._natural_widths.get(idx, 0))
+                   for idx in range(len(self._columns)) if not self.isColumnHidden(idx)]
+        if not visible:
+            return
+        avail = self.viewport().width()
+        if avail <= 0:
+            avail = max(0, self.width() - 4)
+        if avail <= 0:
+            return
+        widths = dict(visible)
+        total = sum(widths.values())
+        if total < avail:
+            extra = avail - total
+            distributed = 0
+            for idx, base in visible:
+                add = int(extra * base / total) if total else 0
+                widths[idx] = base + add
+                distributed += add
+            remainder = avail - total - distributed
+            if remainder > 0:
+                # 余数给内容最宽的列，避免最后一列突然过宽
+                widest = max(visible, key=lambda x: x[1])[0]
+                widths[widest] += remainder
+        self._fitting_widths = True
+        try:
+            self.horizontalHeader().setStretchLastSection(False)
+            for idx, width in widths.items():
+                if width > 0 and self.columnWidth(idx) != width:
+                    self.setColumnWidth(idx, width)
+        finally:
+            self._fitting_widths = False
 
     def _relayout_empty(self):
         has = self._model.rowCount() > 0

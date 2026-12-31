@@ -12,6 +12,7 @@
   <div class="card">
     <div class="card-head"><h2>新建出库单</h2><span class="hint">最多 8 行；每行手动选择成品批次，保存时自动扣减成品库存并生成销售记录</span></div>
     <div class="form-grid">
+      <div class="field span4"><label>选择客户</label><button type="button" id="customerPickerBtn" class="btn" style="width:100%;text-align:left;white-space:normal;line-height:1.4;">选择客户（可搜索名称或地区）</button></div>
       <div class="field"><label>出库日期</label><input type="date" id="order_date" required></div>
       <div class="field"><label>销售地区 <span style="color:#c0392b">*</span></label><input type="text" id="sales_region" placeholder="如：黑龙江省哈尔滨市"></div>
       <div class="field span2"><label>企业名称 <span style="color:#c0392b">*</span></label><input type="text" id="customer_name" placeholder="购货单位名称"></div>
@@ -59,6 +60,103 @@
     var settings = await ZY.api('/api/settings');
     document.getElementById('handler').value = settings.default_handler || '';
     document.getElementById('keeper').value = settings.default_keeper || '';
+    var customers = [];
+    var selectedCustomer = null;
+    var customerPickerBtn = document.getElementById('customerPickerBtn');
+    function customerLabel(c) {
+      var region = String((c && c.sales_region) || '').trim();
+      var name = String((c && c.name) || '').trim();
+      if (region && name) return region + ' · ' + name;
+      return name || region;
+    }
+    function sortedCustomers() {
+      return customers.slice().sort(function (a, b) {
+        return customerLabel(a).localeCompare(customerLabel(b), 'zh-CN');
+      });
+    }
+    function syncCustomerPickerBtn() {
+      customerPickerBtn.textContent = selectedCustomer
+        ? customerLabel(selectedCustomer)
+        : '选择客户（可搜索名称或地区）';
+    }
+    function clearCustomerSelection() {
+      selectedCustomer = null;
+      syncCustomerPickerBtn();
+    }
+    function applyCustomer(c) {
+      selectedCustomer = c;
+      document.getElementById('sales_region').value = c.sales_region || '';
+      document.getElementById('customer_name').value = c.name || '';
+      document.getElementById('contact').value = c.contact || '';
+      document.getElementById('phone').value = c.phone || '';
+      syncCustomerPickerBtn();
+    }
+    function openCustomerPicker() {
+      var html = '<div class="modal-head"><h3>选择客户</h3><button type="button" class="modal-close" id="custPickCloseX">&times;</button></div>' +
+        '<input type="text" id="custPickSearch" placeholder="输入客户名称或销售地区搜索" autocomplete="off" style="margin-bottom:10px;">' +
+        '<div class="pick-list" id="custPickList"></div>';
+      var mask = ZY.showModal(html);
+      mask.classList.add('customer-pick-mask');
+      var close = function () {
+        mask.classList.remove('open');
+        mask.classList.remove('customer-pick-mask');
+      };
+      mask.onclick = function (e) {
+        if (e.target === mask) mask.classList.remove('customer-pick-mask');
+      };
+      document.getElementById('custPickCloseX').addEventListener('click', close);
+      var search = document.getElementById('custPickSearch');
+      var listEl = document.getElementById('custPickList');
+      function render() {
+        var kw = search.value.trim().toLowerCase();
+        var list = sortedCustomers().filter(function (c) {
+          if (!kw) return true;
+          var hay = [c.name || '', c.sales_region || '', customerLabel(c)].join(' ').toLowerCase();
+          return hay.indexOf(kw) >= 0;
+        });
+        if (!list.length) {
+          listEl.innerHTML = '<div class="empty">没有匹配的客户</div>';
+          return;
+        }
+        listEl.innerHTML = list.map(function (c) {
+          var sub = [];
+          if (c.contact) sub.push('联系人：' + c.contact);
+          if (c.phone) sub.push('电话：' + c.phone);
+          return '<button type="button" class="pick-item" data-cid="' + c.id + '"><b>' + ZY.esc(customerLabel(c)) + '</b>' +
+            (sub.length ? '<span class="sub">' + ZY.esc(sub.join('　')) + '</span>' : '') + '</button>';
+        }).join('');
+        Array.prototype.forEach.call(listEl.querySelectorAll('.pick-item'), function (btn) {
+          btn.addEventListener('click', function () {
+            var cid = btn.getAttribute('data-cid');
+            var c = customers.find(function (x) { return String(x.id) === String(cid); });
+            if (c) applyCustomer(c);
+            close();
+          });
+        });
+      }
+      search.addEventListener('input', render);
+      render();
+      setTimeout(function () { search.focus(); }, 30);
+    }
+    customerPickerBtn.addEventListener('click', openCustomerPicker);
+    ['sales_region', 'customer_name'].forEach(function (id) {
+      document.getElementById(id).addEventListener('input', function () {
+        if (!selectedCustomer) return;
+        var region = document.getElementById('sales_region').value.trim();
+        var name = document.getElementById('customer_name').value.trim();
+        if (region !== String(selectedCustomer.sales_region || '').trim() ||
+            name !== String(selectedCustomer.name || '').trim()) {
+          clearCustomerSelection();
+        }
+      });
+    });
+    syncCustomerPickerBtn();
+    try {
+      var customerRows = await ZY.api('/api/customers');
+      customers = Array.isArray(customerRows) ? customerRows : [];
+    } catch (e) {
+      customers = [];
+    }
 
     function formatSpec(value) {
       if (value === null || value === undefined || value === '') return '';
@@ -406,6 +504,7 @@
       ['sales_region', 'customer_name', 'contact', 'phone', 'remark'].forEach(function (id) {
         document.getElementById(id).value = '';
       });
+      clearCustomerSelection();
       document.getElementById('handler').value = settings.default_handler || '';
       document.getElementById('keeper').value = settings.default_keeper || '';
       lines = [emptyLine()];
